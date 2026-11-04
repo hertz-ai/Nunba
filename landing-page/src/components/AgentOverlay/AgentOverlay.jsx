@@ -46,6 +46,11 @@ const PERSIST_TYPES = new Set(['checkout', 'approval', 'form', 'meet_copilot', '
 // the period the phone's Later uses (Android PersonAskSurface.LATER_MS).
 export const ASK_LATER_MS = 5 * 60 * 1000;
 
+// The HARTOS shell's own HOME composition (LiquidUIService.compose_home ->
+// HartHome.compose).  The web app has no HOME to compose, so these are never a
+// card; they used to show their payload as raw JSON.
+const SHELL_HOME_TYPES = ['home_compose', 'home'];
+
 // The card's frosted surface is the ONE HART glass (src/theme/hartGlass,
 // mirroring HARTOS theme_service.py's emitted shell values), so an overlay
 // card, the floating companion window and the HART OS shell are the same
@@ -1475,6 +1480,22 @@ export function OverlayContent({ data, onDismiss, navigate, onAction, onLater, i
       };
       return <NotificationCard data={oauthData} navigate={navigate} onDismiss={onDismiss} />;
     }
+    case 'app_installed': {
+      // HARTOS's shell pins a desktop icon and toasts "Installed"
+      // (app_installer._push_desktop_icon).  The web app has no desktop
+      // icons, so it shows the same notice as a notification.
+      const installedData = {
+        title: 'Installed',
+        message: `${data.title || data.id || 'App'} was installed.`,
+        severity: 'info',
+      };
+      return <NotificationCard data={installedData} navigate={navigate} onDismiss={onDismiss} />;
+    }
+    case 'home_compose':
+    case 'home':
+      // HOME composition for the HARTOS shell (SHELL_HOME_TYPES): nothing to
+      // show here, including as a layout child.
+      return null;
     case 'product_card': return <ProductCardOverlay data={data} onAction={onAction} />;
     case 'cart': return <CartOverlay data={data} onAction={onAction} />;
     case 'checkout': return <CheckoutOverlay data={data} onAction={onAction} />;
@@ -2101,6 +2122,9 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     // this overlay has no card for them: the default branch drew a second
     // one under the type's name with the payload as raw JSON.
     if (type === 'agent_contact_request' || type === 'agent_message') return;
+
+    // A HOME composition is for the HARTOS shell, not a card (SHELL_HOME_TYPES).
+    if (SHELL_HOME_TYPES.includes(type)) return;
 
     // Navigate type: orchestrate page navigation, don't render overlay
     if (type === 'navigate' && navigate && payload.target) {
