@@ -742,45 +742,49 @@ class LlamaConfig:
     def _chat_model_goes_to_gpu(self) -> bool:
         """Whether a start of the chat model lands on the GPU: the rule the
         start itself applies (it turns use_gpu on when the binary and the
-        hardware both support it, then offloads)."""
+        hardware both support it, then offloads).  A cloud chat model starts
+        nothing here.  The installer learns what its binary supports only
+        when it looks for it (is_installed -> find_llama_server), so it is
+        asked to look first: on a fresh LlamaConfig the flag is False on
+        every machine (review of 66aa8fd2: the hold never came on at boot)."""
         try:
+            if self.get_llm_mode() == 'cloud':
+                return False
+            self.installer.is_installed()
             return bool(self.installer.binary_supports_gpu
                         and self.installer.gpu_available != "none")
         except Exception:
             logger.debug("chat model placement not read", exc_info=True)
             return False
 
-    def say_where_the_chat_model_goes(self) -> None:
-        """Tell the shared VRAM manager where the chat model is going,
-        before its start: on the GPU, room is held for it until its server
-        books its row, so a voice or a face that asks first does not take
-        it (live 28 Nov 2026 19:51 IST, 8 GB card: a 3.8 GB voice was
-        placed on the GPU six seconds before the two llama-servers)."""
+    def say_where_the_chat_model_goes(self) -> bool:
+        """Tell the shared VRAM manager a start of the chat model is under
+        way and whether it lands on the GPU.  On the GPU, room is held for
+        it until the start ends, so a voice or a face that asks first does
+        not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a 3.8 GB voice
+        was placed on the GPU six seconds before the two llama-servers).
+        True when it was said: _chat_model_start_ended is then owed once."""
         vm = self._get_vram_manager()
-        if vm is None or not hasattr(vm, 'expect_llm_on_gpu'):
-            return
+        if vm is None or not hasattr(vm, 'llm_start_began'):
+            return False
         try:
-            if self._chat_model_goes_to_gpu():
-                vm.expect_llm_on_gpu()
-            else:
-                vm.llm_not_on_gpu()
+            vm.llm_start_began(self._chat_model_goes_to_gpu())
+            return True
         except Exception:
             logger.debug("chat model placement not said", exc_info=True)
+            return False
 
     def _chat_model_start_ended(self, started: bool) -> None:
-        """Close what say_where_the_chat_model_goes opened.  A server on
-        the GPU has booked its row by now, which ends the hold on its own;
-        a start that failed, or one that reused a server whose row is not
-        ours to book, stops holding room (measured free VRAM already shows
-        a server that is up)."""
+        """Close one say_where_the_chat_model_goes.  The manager ends the
+        hold when the last start under way has ended, whatever the ledger
+        row says."""
         vm = self._get_vram_manager()
-        if vm is None or not hasattr(vm, 'llm_placement_unknown'):
+        if vm is None or not hasattr(vm, 'llm_start_ended'):
             return
         try:
-            if started and not self._chat_model_goes_to_gpu():
-                vm.llm_not_on_gpu()
-            elif vm.llm_reserve_gb() > 0:
-                vm.llm_placement_unknown()
+            vm.llm_start_ended(
+                bool(started),
+                on_gpu=bool(started) and self._chat_model_goes_to_gpu())
         except Exception:
             logger.debug("chat model placement not closed", exc_info=True)
 
@@ -1997,6 +2001,20 @@ class LlamaConfig:
                 logger.debug(f"Failed to write status to {status_path}: {e}")
 
     def start_server(self, model_preset: ModelPreset | None = None, force_new_port: bool = False) -> bool:
+        """Start the llama.cpp server (_start_server_once), saying to the
+        VRAM manager that a start is under way for as long as it is: every
+        way out of the start, the wait on another starter included, closes
+        what was said."""
+        said = self.say_where_the_chat_model_goes()
+        started = False
+        try:
+            started = bool(self._start_server_once(model_preset, force_new_port))
+            return started
+        finally:
+            if said:
+                self._chat_model_start_ended(started)
+
+    def _start_server_once(self, model_preset: ModelPreset | None = None, force_new_port: bool = False) -> bool:
         """
         Start the llama.cpp server with automatic port conflict resolution
 
@@ -2041,13 +2059,9 @@ class LlamaConfig:
         except Exception:
             pass
 
-        self.say_where_the_chat_model_goes()
-        started = False
         try:
-            started = self._do_start_server(model_preset, force_new_port)
-            return started
+            return self._do_start_server(model_preset, force_new_port)
         finally:
-            self._chat_model_start_ended(bool(started))
             try:
                 lock_file.unlink(missing_ok=True)
             except Exception:

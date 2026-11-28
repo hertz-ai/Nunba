@@ -41,12 +41,28 @@ def vm(tmp_path, monkeypatch):
     return m
 
 
-def _config(vm, tmp_path, *, gpu=True, start=None):
+class _Installer:
+    """As LlamaInstaller is: what the binary supports is unknown (False)
+    until it has been looked for.  Review of 66aa8fd2: a stub that started
+    at True hid that the hold never came on."""
+
+    def __init__(self, gpu):
+        self._gpu = gpu
+        self.binary_supports_gpu = False
+        self.gpu_available = 'nvidia' if gpu else 'none'
+        self.looked = 0
+
+    def is_installed(self):
+        self.looked += 1
+        self.binary_supports_gpu = self._gpu
+        return True
+
+
+def _config(vm, tmp_path, *, gpu=True, start=None, mode='local'):
     cfg = LlamaConfig.__new__(LlamaConfig)
-    cfg.config = {}
+    cfg.config = {'llm_mode': mode}
     cfg.config_dir = tmp_path
-    cfg.installer = types.SimpleNamespace(
-        binary_supports_gpu=gpu, gpu_available='nvidia' if gpu else 'none')
+    cfg.installer = _Installer(gpu)
     cfg._get_vram_manager = lambda: vm
     seen = {}
 
@@ -58,26 +74,33 @@ def _config(vm, tmp_path, *, gpu=True, start=None):
     return cfg, seen
 
 
-def test_said_at_boot_holds_room_before_any_start(vm, tmp_path):
+def test_a_fresh_config_on_a_gpu_machine_says_gpu(vm, tmp_path):
+    """The installer has not looked for its binary yet: it is asked to."""
     cfg, _ = _config(vm, tmp_path)
-    assert vm.llm_reserve_gb() == 0.0
-    cfg.say_where_the_chat_model_goes()
+    assert cfg.installer.binary_supports_gpu is False
+    assert cfg.say_where_the_chat_model_goes() is True
+    assert cfg.installer.looked == 1
     assert vm.llm_reserve_gb() == HELD
     with pytest.MonkeyPatch.context() as mp:
         mp.setitem(vmod.VRAM_BUDGETS, 'a_voice', (3.8, 3.8))
         assert vm.can_fit('a_voice') is False
 
 
-def test_a_gpu_start_holds_room_until_the_server_books_its_row(vm, tmp_path):
+def test_a_gpu_start_holds_room_until_it_ends(vm, tmp_path):
     def _start(m):
         book_llm_vram(m, 2.84)
         return True
 
-    cfg, seen = _config(vm, tmp_path, start=_start)
+    cfg, seen = _config(vm, tmp_path, start=lambda m: True)
     assert cfg.start_server() is True
     assert seen['held_during_start'] == HELD
     assert vm.llm_reserve_gb() == 0.0
+    assert vm.llm_placement() == vmod.LLM_PLACEMENT_ON_GPU
+
+    cfg, seen = _config(vm, tmp_path, start=_start)
+    assert cfg.start_server() is True
     assert vm.get_allocations()['llm'] == 2.84
+    assert vm.llm_reserve_gb() == 0.0
 
 
 def test_a_failed_start_stops_holding_room(vm, tmp_path):
@@ -96,14 +119,43 @@ def test_a_start_that_raises_stops_holding_room(vm, tmp_path):
     with pytest.raises(RuntimeError):
         cfg.start_server()
     assert vm.llm_reserve_gb() == 0.0
+    assert vm._llm_starts == 0
 
 
-def test_a_reused_server_that_booked_nothing_stops_holding_room(vm, tmp_path):
-    """A server already on the port, not ours to size: it is up, measured
-    free VRAM shows it, and holding its room as well would count it twice
-    for the whole session."""
-    cfg, _ = _config(vm, tmp_path, start=lambda m: True)
-    assert cfg.start_server() is True
+def test_a_start_that_waits_on_another_starter_closes_its_own_hold(vm, tmp_path):
+    """Review of 66aa8fd2: the wait on another starter returned before
+    anything was closed.  Here the other starter's server comes up while
+    this start waits; it returns True and holds nothing after."""
+    cfg, seen = _config(vm, tmp_path)
+    (tmp_path / '.server_starting.lock').write_text('1')
+    cfg.is_llm_available = lambda: True
+    with pytest.MonkeyPatch.context() as mp:
+        import llama.llama_config as lc
+        mp.setattr(lc.time, 'sleep', lambda s: None)
+        assert cfg.start_server() is True
+    assert 'held_during_start' not in seen      # it never started one itself
+    assert vm._llm_starts == 0
+    assert vm.llm_reserve_gb() == 0.0
+    assert vm.llm_placement() == vmod.LLM_PLACEMENT_ON_GPU
+
+
+def test_boot_and_its_start_together_hold_until_boot_closes(vm, tmp_path):
+    """main.py: said before any thread, then the boot thread's start, then
+    the thread's own close."""
+    cfg, seen = _config(vm, tmp_path)
+    assert cfg.say_where_the_chat_model_goes() is True      # boot
+    assert cfg.start_server() is True                       # boot thread
+    assert seen['held_during_start'] == HELD
+    assert vm.llm_reserve_gb() == HELD                      # boot not closed
+    cfg._chat_model_start_ended(True)                       # thread's finally
+    assert vm.llm_reserve_gb() == 0.0
+    assert vm.llm_placement() == vmod.LLM_PLACEMENT_ON_GPU
+
+
+def test_already_running_at_boot_ends_what_boot_said(vm, tmp_path):
+    cfg, _ = _config(vm, tmp_path)
+    cfg.say_where_the_chat_model_goes()
+    cfg._chat_model_start_ended(True)        # main.py's "already running"
     assert vm.llm_reserve_gb() == 0.0
 
 
@@ -114,19 +166,21 @@ def test_a_cpu_start_never_holds_room(vm, tmp_path):
     assert vm.llm_placement() == vmod.LLM_PLACEMENT_NOT_ON_GPU
 
 
-def test_already_running_at_boot_ends_what_boot_said(vm, tmp_path):
-    cfg, _ = _config(vm, tmp_path)
+def test_a_cloud_chat_model_holds_no_room(vm, tmp_path):
+    """Review of 66aa8fd2: boot said "GPU" whatever the chat model's mode."""
+    cfg, _ = _config(vm, tmp_path, mode='cloud')
     cfg.say_where_the_chat_model_goes()
-    cfg._chat_model_start_ended(True)        # main.py's "already running"
     assert vm.llm_reserve_gb() == 0.0
+    assert cfg.installer.looked == 0
 
 
 def test_an_older_manager_without_the_calls_is_left_alone(tmp_path):
     old = types.SimpleNamespace()
     cfg, _ = _config(old, tmp_path)
     cfg._do_start_server = lambda *a, **k: True
-    cfg.say_where_the_chat_model_goes()
+    assert cfg.say_where_the_chat_model_goes() is False
     cfg._chat_model_start_ended(True)
+    assert cfg.start_server() is True
 
 
 # ── A voice is not unloaded for room that unloading cannot make ───────
@@ -142,12 +196,12 @@ def _swap_helps(vm, need_gb, total_gb=8.0):
 def test_no_swap_when_the_held_room_alone_rules_the_voice_out(vm):
     """8 GB card, 4.3 GB held: 3.7 GB is all there can ever be, so a
     3.8 GB voice gains nothing from unloading another one."""
-    vm.expect_llm_on_gpu()
+    vm.llm_start_began(on_gpu=True)
     assert _swap_helps(vm, 3.8) is False
 
 
 def test_a_swap_is_still_tried_when_it_could_help(vm):
-    vm.expect_llm_on_gpu()
+    vm.llm_start_began(on_gpu=True)
     assert _swap_helps(vm, 3.0) is True
 
 
@@ -191,7 +245,7 @@ def _gate(vm, monkeypatch, need_gb, total_gb=8.0):
 def test_the_gate_unloads_nothing_when_the_held_room_rules_the_voice_out(
         vm, monkeypatch, caplog):
     import tts.tts_engine as te
-    vm.expect_llm_on_gpu()
+    vm.llm_start_began(on_gpu=True)
     with caplog.at_level('INFO', logger=te.logger.name):
         allowed, asked = _gate(vm, monkeypatch, 3.8)
     assert allowed is False
@@ -201,7 +255,7 @@ def test_the_gate_unloads_nothing_when_the_held_room_rules_the_voice_out(
 
 
 def test_the_gate_still_asks_for_an_unload_that_could_help(vm, monkeypatch):
-    vm.expect_llm_on_gpu()
+    vm.llm_start_began(on_gpu=True)
     vm.get_free_vram = lambda: 5.0          # 0.7 GB left beside the held room
     _, asked = _gate(vm, monkeypatch, 3.0)
     assert asked == ['a_voice']

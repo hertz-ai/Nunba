@@ -738,17 +738,9 @@ def _deferred_platform_init():
             _boot_draft = True  # safe default if detection fails
 
     _boot_main = _main_env != '0' if _main_env else True
-
-    if _boot_main:
-        # Said here, before any boot thread starts: the voice warm-up and
-        # the face ask for GPU room seconds before the chat model's server
-        # is up, and must be told that room is spoken for.
-        try:
-            from llama.llama_config import LlamaConfig
-            LlamaConfig().say_where_the_chat_model_goes()
-        except Exception:
-            logging.debug("chat model placement not said at boot",
-                          exc_info=True)
+    if not _boot_main:
+        # Said before this thread started, and no boot follows: closed here.
+        _close_chat_model_boot(False)
 
     if _boot_draft:
         def _boot_draft_server():
@@ -770,6 +762,7 @@ def _deferred_platform_init():
 
     if _boot_main:
         def _boot_main_server():
+            _served = False
             try:
                 from llama.llama_config import LlamaConfig
                 cfg = LlamaConfig()
@@ -801,11 +794,11 @@ def _deferred_platform_init():
                     except Exception:
                         pass
                 if _already_running:
-                    # No start follows, so nothing else ends the hold; the
-                    # server is up and measured free VRAM already shows it.
-                    cfg._chat_model_start_ended(True)
+                    # The server is up: measured free VRAM already shows it.
+                    _served = True
                     return
                 ok = cfg.start_server()
+                _served = bool(ok)
                 if ok:
                     logging.info(
                         f"Main LLM server ready on port {main_port} "
@@ -816,12 +809,71 @@ def _deferred_platform_init():
                         "first /chat request will cold-start it")
             except Exception as e:
                 logging.warning(f"Main LLM boot failed: {e}")
+            finally:
+                # Whatever happened above, what boot said is closed once.
+                _close_chat_model_boot(_served)
 
         threading.Thread(target=_boot_main_server, daemon=True,
                          name='main-llm-boot').start()
+        # From here the boot thread closes it (its finally).
+        _chat_model_boot['handed_over'] = True
 
-threading.Thread(target=_deferred_platform_init, daemon=True,
-                 name='platform-init').start()
+
+
+def _say_chat_model_boot() -> bool:
+    """Tell the VRAM manager a chat model start is coming, on this thread,
+    before any boot thread exists: the voice warm-up and the face ask for
+    GPU room seconds before the chat model's server is up (28 Nov 2026
+    19:51 IST: a 3.8 GB voice took the room six seconds ahead of it).
+    True when it was said, and then _close_chat_model_boot is owed once."""
+    eager = (os.environ.get('HEVOLVE_EAGER_LLM', '').strip()
+             or ('0' if os.environ.get('NUNBA_DISABLE_LLAMA_AUTOSTART') == '1'
+                 else ''))
+    if eager == '0':
+        return False
+    try:
+        from llama.llama_config import LlamaConfig
+        return bool(LlamaConfig().say_where_the_chat_model_goes())
+    except Exception:
+        logging.debug("chat model placement not said at boot", exc_info=True)
+        return False
+
+
+def _close_chat_model_boot(served: bool) -> None:
+    """Close what _say_chat_model_boot said, once: the first caller closes
+    it, every later call does nothing."""
+    with _chat_model_boot_lock:
+        owed, _chat_model_boot['owed'] = _chat_model_boot['owed'], False
+    if not owed:
+        return
+    try:
+        from llama.llama_config import LlamaConfig
+        LlamaConfig()._chat_model_start_ended(served)
+    except Exception:
+        logging.debug("chat model boot hold not closed", exc_info=True)
+
+
+def _platform_init_then_close_boot():
+    """_deferred_platform_init, and if it ends without having handed the
+    boot say to the chat model's boot thread (it raised first, or does not
+    boot one), the say is closed here: no hold outlives its start."""
+    try:
+        _deferred_platform_init()
+    finally:
+        if not _chat_model_boot['handed_over']:
+            _close_chat_model_boot(False)
+
+
+_chat_model_boot_lock = threading.Lock()
+_chat_model_boot = {'owed': False, 'handed_over': False}
+_chat_model_boot['owed'] = _say_chat_model_boot()
+
+try:
+    threading.Thread(target=_platform_init_then_close_boot, daemon=True,
+                     name='platform-init').start()
+except Exception:
+    _close_chat_model_boot(False)
+    raise
 
 # CORS is handled manually via the after_request handler and handle_preflight
 # below. This avoids duplicate/conflicting headers from flask-cors CORS() init.
