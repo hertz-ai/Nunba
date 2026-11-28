@@ -346,6 +346,11 @@ def test_the_check_does_not_hold_up_the_start(state_path, machine, monkeypatch):
     ('ta', {'ta', 'hi'}, 'ta'),         # the voice speaks the desktop's own
     ('ta', {'fr', 'de'}, 'de'),         # no English either: one it does list
     ('ta', set(), 'ta'),                # languages not known: as before
+    # Assamese and Maithili have no test phrase; Bengali has one.  Without
+    # this the handshake would read its English greeting in an Assamese
+    # voice and pass on bytes and duration (review of 733f7ff9).
+    ('en', {'as', 'mai', 'bn'}, 'bn'),
+    ('en', {'as', 'mai'}, 'en'),        # no phrase for any: as before
 ])
 def test_the_check_is_in_a_language_the_voice_speaks(
         state_path, machine, monkeypatch, desktop, voice_lists, checked_in):

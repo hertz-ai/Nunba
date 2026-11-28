@@ -2226,7 +2226,20 @@ class TTSEngine:
             listed = set()
         if not listed or own in listed or _normalize_lang(own) in listed:
             return own
-        return 'en' if 'en' in listed else sorted(listed)[0]
+        # Only a language the test has a phrase for.  With no phrase the
+        # handshake falls back to its English greeting whatever language was
+        # named, so a voice that lists no English would be read English and
+        # pass on bytes and duration alone (review of 733f7ff9).  When none
+        # of the voice's languages has a phrase, the engine's own language
+        # is kept, as before.
+        try:
+            from core.constants import GREETINGS
+            speakable = sorted(code for code in listed if code in GREETINGS)
+        except Exception:
+            speakable = []
+        if not speakable:
+            return own
+        return 'en' if 'en' in speakable else speakable[0]
 
     def _check_and_heal(self, backend, progress=None):
         """One real synthesis decides whether ``backend`` can be used; when
