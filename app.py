@@ -1162,6 +1162,25 @@ if getattr(sys, 'frozen', False):
     if not _HERMETIC_GATE:
         if os.path.isdir(_user_sp) and _user_sp not in sys.path:
             sys.path.insert(0, _user_sp)
+        # Before anything imports from an overlay: copies there that break
+        # what this build ships are moved aside (28 Nov 2026: an optional
+        # setup's huggingface_hub 0.28.1 took every transformers voice out).
+        # The same two overlays python-embed's sitecustomize puts on every
+        # child's path: the home one, and D:'s when it is private to this user.
+        try:
+            from tts._overlay_bundle import sweep as _overlay_sweep
+            from tts._private_dir import is_private_dir as _is_private
+            _sweep_sites = [_user_sp]
+            _d_root = os.path.join('D:\\', '.nunba')
+            _d_sp = os.path.join(_d_root, 'site-packages')
+            if (os.path.isdir(_d_sp) and _is_private(_d_root)
+                    and _is_private(_d_sp)):
+                _sweep_sites.append(_d_sp)
+            _overlay_sweep(os.path.join(
+                os.path.dirname(os.path.abspath(sys.executable)),
+                'python-embed', 'Lib', 'site-packages'), _sweep_sites)
+        except Exception:
+            pass  # a sweep that cannot run leaves the overlays as they were
         # Windows: torch needs its lib/ dir in DLL search path for CUDA DLLs
         _torch_lib = os.path.join(_user_sp, 'torch', 'lib')
         if os.path.isdir(_torch_lib):
