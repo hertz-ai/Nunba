@@ -201,3 +201,17 @@ def test_synthesize_still_sends_another_script_down_the_multilingual_path():
                               speed=1.0) == '/tmp/x.wav'
     segs = m_multi.call_args[0][0]
     assert [s['lang'] for s in segs] == ['ta']
+
+
+@pytest.mark.parametrize('text, language, first_words', [
+    # review of 2f567da2: the '5' was dropped, so the price was never said
+    ('5 euros por favor. நன்றி', 'es', '5 euros por favor.'),
+    ('5 euros por favor. நன்றி', None, '5 euros por favor.'),
+    ('2026 was a good year.', 'en', '2026 was a good year.'),
+    ('"Hola" dijo ella.', 'es', '"Hola" dijo ella.'),
+])
+def test_a_number_or_mark_before_the_first_letter_is_spoken(
+        text, language, first_words):
+    spoken = _speech(text, language)
+    assert spoken[0][1] == first_words
+    assert ''.join(t for _, t in spoken).replace(' ', '') == text.replace(' ', '')

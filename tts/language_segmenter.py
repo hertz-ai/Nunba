@@ -249,7 +249,11 @@ def _segment_speech(text: str, language=None) -> list:
 
         if current_script is None:
             current_script = script
-            current_chunk = char
+            # Added, not assigned: a number or mark before the first letter
+            # ('5 euros por favor.') is already in the chunk and belongs to
+            # this run.  Assigning dropped it, so the '5' was never spoken
+            # (review of 2f567da2).
+            current_chunk += char
         elif script != current_script:
             if current_chunk.strip():
                 script_chunks.append((current_chunk.strip(), current_script))
