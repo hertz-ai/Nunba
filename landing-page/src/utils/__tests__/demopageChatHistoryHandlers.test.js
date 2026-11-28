@@ -21,7 +21,7 @@
  */
 import { mergeRestoredMessages } from '../mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../normalizeRestoredMessages';
-import { holdsAgentChat, isSetupCard, restoreServerHistory } from '../serverChatHistory';
+import { holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../serverChatHistory';
 
 import fs from 'fs';
 import path from 'path';
@@ -72,12 +72,14 @@ function chatPage({rows = [], open = 54, userId = '10202'} = {}) {
     return Promise.resolve({ok: true, json: () => Promise.resolve(page.rows)});
   };
   const names = ['holdsAgentChat', 'restoreServerHistory', 'normalizeRestoredMessages', 'currentAgent',
-    'currentAgentRef', 'effectiveUserId', 'localStorage', 'logger', 'console', 'fetch', 'setMessages'];
+    'currentAgentRef', 'effectiveUserId', 'localStorage', 'logger', 'console', 'fetch', 'setMessages',
+    'settleLlmSetupCards'];
   // eslint-disable-next-line no-new-func
   const handlers = new Function(...names,
     `${STORAGE_CODE}\nreturn {saveMessagesToStorage, readLocalMessages, loadMessagesFromStorage};`,
   )(holdsAgentChat, restoreServerHistory, normalizeRestoredMessages, page.currentAgentRef.current,
-    page.currentAgentRef, userId, page.localStorage, quiet, quiet, page.fetch, page.setMessages);
+    page.currentAgentRef, userId, page.localStorage, quiet, quiet, page.fetch, page.setMessages,
+    settleLlmSetupCards);
   Object.assign(page, handlers);
   // eslint-disable-next-line no-new-func
   const restore = new Function('loadMessagesFromStorage', 'savedAgent', 'setMessages', 'mergeRestoredMessages',
@@ -131,7 +133,10 @@ describe('loadMessagesFromStorage and the agents-fetch restore, run', () => {
     await page.settle();
     expect(page.gets).toEqual(['/conversation?user_id=10202&topic=agent_54&limit=1000']);
     expect(chatText(page.state)).toEqual(['next', 'Page 2.', 'next', 'Page 3.']);
-    expect(page.state.slice(-2).every(isSetupCard)).toBe(true);
+    // The stored progress card comes back after the chat; a stored LLM setup card is stale and
+    // is dropped (#45, owner 28 Nov: the live status check decides it again on every load).
+    expect(page.state.slice(-1).every(isSetupCard)).toBe(true);
+    expect(page.state.some((m) => m.type === 'llm_setup_card')).toBe(false);
   });
 
   test('a message sent before the agent list returned stays, after the stored chat', async () => {
@@ -169,12 +174,19 @@ describe('loadMessagesFromStorage and the agents-fetch restore, run', () => {
 
 describe('isGlobalSetupCard, run', () => {
   // eslint-disable-next-line no-new-func
-  const isGlobalSetupCard = new Function('isSetupCard', `${CARD_RULE_CODE}\nreturn isGlobalSetupCard;`)(isSetupCard);
+  const isGlobalSetupCard = new Function('isSetupCard', 'isLlmAnswerCard',
+    `${CARD_RULE_CODE}\nreturn isGlobalSetupCard;`)(isSetupCard, isLlmAnswerCard);
 
   test('an agent switch carries live setup cards and nothing else', () => {
     expect(isGlobalSetupCard({type: 'setup_progress'})).toBe(true);
     expect(isGlobalSetupCard({type: 'llm_setup_card'})).toBe(true);
     expect(isGlobalSetupCard({type: 'setup_progress', dismissed: true})).toBe(false);
     expect(isGlobalSetupCard({type: 'assistant', content: 'setup_progress'})).toBe(false);
+  });
+
+  test('a /chat answer card stays with the agent whose question it answered', () => {
+    // Review of #45: carried, it was settled into the next agent's stored history.
+    expect(isGlobalSetupCard({type: 'llm_setup_card',
+                              setupCard: {model_type: 'llm', model_name: 'Qwen3.5-2B VL'}})).toBe(false);
   });
 });

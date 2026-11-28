@@ -39,7 +39,7 @@ import { afterVideoError, idleLinkOf } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
 import { mergeRestoredMessages } from '../utils/mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../utils/normalizeRestoredMessages';
-import { holdsAgentChat, isSetupCard, restoreServerHistory } from '../utils/serverChatHistory';
+import { holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../utils/serverChatHistory';
 import VoiceVisualizer from '../components/VoiceVisualizer';
 import { decrypt, encrypt } from '../utils/encryption';
 import useAuthSession, { setGuestIdentity, clearAuth, silentGuestRefresh } from '../hooks/useAuthSession';
@@ -136,7 +136,9 @@ const UNPROMPTED_MIC = 'unprompted';
 // The caller filters out dismissed cards before carrying, so a user-dismissed
 // card is never resurrected.
 function isGlobalSetupCard(message) {
-  return isSetupCard(message) && !message.dismissed;
+  // A /chat answer card belongs to the agent whose question it answered
+  // (isLlmAnswerCard): carried, it was settled into the next agent's history.
+  return isSetupCard(message) && !message.dismissed && !isLlmAnswerCard(message);
 }
 
 function setupCardKey(message) {
@@ -1159,6 +1161,25 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   }, [loading, engineReady, agentsLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── A local engine that became ready settles the LLM setup cards on screen ──
+  // (owner 2026-11-28: "when a task uses the same model at runtime, why show
+  // that card").  engineReady is the session-long status poll
+  // (hooks/useLocalEngineReady); its turn to ready -- after an auto-setup, a
+  // card's own Auto Setup, or the server simply finishing its load -- is the
+  // moment a card about a missing or failed LLM stops being true.  Not while a
+  // request is in flight: the thinking row counts replies across a request,
+  // and a card is one of them (it waits for the request to end).
+  const settleSetupCardsRef = useRef(false);
+  const engineWasReadyRef = useRef(engineReady);
+  useEffect(() => {
+    if (engineReady && !engineWasReadyRef.current) settleSetupCardsRef.current = true;
+    if (!engineReady) settleSetupCardsRef.current = false;
+    engineWasReadyRef.current = engineReady;
+    if (!settleSetupCardsRef.current || isRequestInFlight) return;
+    settleSetupCardsRef.current = false;
+    setMessages((prev) => settleLlmSetupCards(prev));
+  }, [engineReady, isRequestInFlight]);
+
   // ── Safety: force-drain a stuck queue ──
   // The normal drain (effect above) only runs when `!loading && engineReady`.
   // If the queue can't drain because a request is still in flight (loading) OR
@@ -1786,7 +1807,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // them on screen (isGlobalSetupCard), and a save inside the switch wrote
     // them over the agent's stored conversation: 2026-11-04, agents 54,
     // local_assistant, 49 and 1793365100141 (utils/serverChatHistory).
+    // Asked of the list as it is on screen, before any card is settled into
+    // a plain line (review of #45: a settled line would pass this guard).
     if (!promptId || !holdsAgentChat(messages)) return;
+    // An LLM setup card is never kept as it stood: the live status check
+    // decides it again on every load (utils/serverChatHistory
+    // settleLlmSetupCards), for the localStorage copy and the /conversation
+    // row alike.
+    const kept = settleLlmSetupCards(messages);
 
     try {
       const storageKey = getChatStorageKey(promptId);
@@ -1794,11 +1822,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         agentId: promptId,
         agentName: name,
         lastUpdated: new Date().toISOString(),
-        messageCount: messages.length,
-        messages: messages,
+        messageCount: kept.length,
+        messages: kept,
       };
       localStorage.setItem(storageKey, JSON.stringify(chatData));
-      logger.log(`Saved ${messages.length} messages for agent ${promptId}`);
+      logger.log(`Saved ${kept.length} messages for agent ${promptId}`);
     } catch (error) {
       console.error('Failed to save messages to localStorage:', error);
     }
@@ -1806,8 +1834,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // Also persist to server DB (survives app reinstall/WebView reset)
     try {
       const uid = effectiveUserId || localStorage.getItem('guest_user_id') || 'guest';
-      const last = messages[messages.length - 1];
-      const prev = messages.length >= 2 ? messages[messages.length - 2] : null;
+      const last = kept[kept.length - 1];
+      const prev = kept.length >= 2 ? kept[kept.length - 2] : null;
       if (last) {
         fetch('/conversation', {
           method: 'POST',
@@ -1862,7 +1890,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         logger.log(
           `📥 Loaded ${sanitized.length} messages for agent ${promptId}`
         );
-        return normalizeRestoredMessages(sanitized);
+        // A stored LLM setup card is stale whatever it said (settleLlmSetupCards).
+        return normalizeRestoredMessages(settleLlmSetupCards(sanitized));
       }
     } catch (error) {
       console.error('Failed to load messages from localStorage:', error);

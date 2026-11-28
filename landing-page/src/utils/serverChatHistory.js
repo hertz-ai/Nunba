@@ -48,6 +48,54 @@ const textOf = (m) => {
   return typeof t === 'string' ? t.trim() : '';
 };
 
+/**
+ * The list with its LLM setup cards settled.  Owner 2026-11-28, seeing a
+ * card from 2026-10-29 ("Server failed to start (Qwen3.5-4B VL ...)") in
+ * seven agents' stored chats while that model served: "when a task uses the
+ * same model at runtime, why show that card and confuse the user?"
+ *
+ * A card the page's status check or auto-setup added (Demopage) reported the
+ * local LLM's state at that moment.  The live check (Demopage's status check,
+ * hooks/useLocalEngineReady) decides it again on every load and adds a fresh
+ * card when one is still needed, so a kept copy is always stale: dropped.
+ * A card that answered a /chat question (isLlmAnswerCard) is that
+ * question's answer from the past: it stays as a plain line saying so,
+ * without the Auto Setup button its own words pointed at ("Click below").
+ */
+export const ASKED_WITHOUT_LOCAL_AI = 'No local AI was running when this was asked.';
+
+/**
+ * True for the card /chat answers a question with when no LLM is reachable
+ * (routes/chatbot_routes.py: its setupCard is one of the missing models and
+ * carries model_type).  The page's status check and auto-setup build theirs
+ * from the recommendation, which has none.  It belongs to the agent whose
+ * question it answered, unlike the status cards, which are system-wide.
+ */
+export function isLlmAnswerCard(message) {
+  return !!message && message.type === 'llm_setup_card' &&
+    !!(message.setupCard && message.setupCard.model_type);
+}
+
+export function settleLlmSetupCards(messages) {
+  if (!Array.isArray(messages)) return [];
+  if (!messages.some((m) => m && m.type === 'llm_setup_card')) return messages;
+  const out = [];
+  messages.forEach((m) => {
+    if (!m || m.type !== 'llm_setup_card') {
+      out.push(m);
+      return;
+    }
+    if (isLlmAnswerCard(m)) {
+      out.push({
+        type: 'system',
+        content: ASKED_WITHOUT_LOCAL_AI,
+        ...(m.timestamp !== undefined ? {timestamp: m.timestamp} : {}),
+      });
+    }
+  });
+  return out;
+}
+
 const rowMs = (r) => timeOf({timestamp: r.created_date}) || 0;
 
 const fieldText = (v) => (typeof v === 'string' ? v.trim() : '');
