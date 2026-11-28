@@ -458,7 +458,12 @@ _LANG_CAPABLE_BACKENDS: dict[str, frozenset[str]] = {
     'lo': frozenset({BACKEND_MMS_TTS}),
     'my': frozenset({BACKEND_MMS_TTS}),
     'lv': frozenset({BACKEND_MMS_TTS}),
-    'sr': frozenset({BACKEND_CHATTERBOX_ML}),
+    # Serbian: MMS has no model for it (checked 2026-11-28), and Chatterbox
+    # Multilingual, which this row named until then, does not list it
+    # either.  No backend in this file speaks it: its own empty row, as
+    # Kashmiri and Sinhala below, so a Serbian line is told there is no
+    # voice instead of starting a 14 GB engine that cannot say it.
+    'sr': frozenset(),
     # Kashmiri: MMS has no model for it (checked 2026-11-28) and no other
     # backend in this file lists it.  Its own row, as Sinhala below.
     'ks': frozenset(),
@@ -675,7 +680,6 @@ _FALLBACK_LANG_ENGINE_PREFERENCE = {
     'lo': [BACKEND_MMS_TTS],
     'my': [BACKEND_MMS_TTS],
     'lv': [BACKEND_MMS_TTS],
-    'sr': [BACKEND_CHATTERBOX_ML],
     # NB: 'zh-cn' is intentionally NOT keyed here. _normalize_lang()
     # collapses 'zh-cn' / 'zh-CN' / 'zh_TW' to 'zh' before the ladder
     # lookup, so any 'zh-cn' entry would be dead-code AND would also
