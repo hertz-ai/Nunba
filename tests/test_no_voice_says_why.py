@@ -76,6 +76,19 @@ def test_voices_set_aside_answer_no_voice_available_with_the_reason(
     assert engine.asked == ['ja']
 
 
+def test_a_voice_that_failed_on_this_line_is_a_fault_not_no_voice(
+        client, monkeypatch):
+    tried = [{'backend': 'piper', 'why': 'failed_on_this_line',
+              'failures_in_a_row': 1, 'demoted': False},
+             {'backend': 'melotts', 'why': 'demoted', 'failures': 1}]
+    monkeypatch.setattr(te, '_engine', _EngineThatKnows(tried))
+    resp = client.post('/tts/synthesize',
+                       json={'text': 'Hello', 'language': 'en'})
+    assert resp.status_code == 500
+    assert resp.get_json() == {'error': 'Synthesis failed',
+                               'spoken_text': 'Hello'}
+
+
 def test_nothing_set_aside_is_still_a_synthesis_failure(client, monkeypatch):
     monkeypatch.setattr(te, '_engine', _EngineThatKnows([]))
     resp = client.post('/tts/synthesize',

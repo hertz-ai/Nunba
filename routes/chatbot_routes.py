@@ -1391,7 +1391,13 @@ def tts_synthesize():
             except Exception:
                 logger.debug("tts_synthesize: no set-aside reason",
                              exc_info=True)
-            if set_aside:
+            # Only voices kept out beforehand (demoted, no GPU memory) make
+            # this "no voice available".  A voice that was tried on this
+            # very line and failed is a fault, and stays a 500: a bug in
+            # the one ready voice must not read as "nothing installed"
+            # (review of 83e0259e).
+            if set_aside and all(
+                    e.get('why') in ('demoted', 'vram') for e in set_aside):
                 return jsonify({"error": "No voice available",
                                 "language": lang,
                                 "reason": reason,
