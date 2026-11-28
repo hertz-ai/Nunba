@@ -833,7 +833,13 @@ def _say_chat_model_boot() -> bool:
         return False
     try:
         from llama.llama_config import LlamaConfig
-        return bool(LlamaConfig().say_where_the_chat_model_goes())
+        cfg = LlamaConfig()
+        said = bool(cfg.say_where_the_chat_model_goes())
+        if said:
+            # The close uses the config that said it: it never has to build
+            # one, so a build that fails later cannot lose the close.
+            _chat_model_boot['config'] = cfg
+        return said
     except Exception:
         logging.debug("chat model placement not said at boot", exc_info=True)
         return False
@@ -847,10 +853,9 @@ def _close_chat_model_boot(served: bool) -> None:
     if not owed:
         return
     try:
-        from llama.llama_config import LlamaConfig
-        LlamaConfig()._chat_model_start_ended(served)
+        _chat_model_boot['config']._chat_model_start_ended(served)
     except Exception:
-        logging.debug("chat model boot hold not closed", exc_info=True)
+        logging.warning("chat model boot hold not closed", exc_info=True)
 
 
 def _platform_init_then_close_boot():
@@ -865,7 +870,7 @@ def _platform_init_then_close_boot():
 
 
 _chat_model_boot_lock = threading.Lock()
-_chat_model_boot = {'owed': False, 'handed_over': False}
+_chat_model_boot = {'owed': False, 'handed_over': False, 'config': None}
 _chat_model_boot['owed'] = _say_chat_model_boot()
 
 try:

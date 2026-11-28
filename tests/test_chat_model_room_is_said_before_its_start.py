@@ -166,12 +166,130 @@ def test_a_cpu_start_never_holds_room(vm, tmp_path):
     assert vm.llm_placement() == vmod.LLM_PLACEMENT_NOT_ON_GPU
 
 
-def test_a_cloud_chat_model_holds_no_room(vm, tmp_path):
-    """Review of 66aa8fd2: boot said "GPU" whatever the chat model's mode."""
-    cfg, _ = _config(vm, tmp_path, mode='cloud')
-    cfg.say_where_the_chat_model_goes()
+def test_a_start_holds_room_whatever_the_chat_models_mode(vm, tmp_path):
+    """Review of 479c110b: the start does not read the mode, and boot starts
+    the local model whatever it is, so a node set to cloud with a model on
+    disk spawns on the GPU.  The say reads what the start reads."""
+    cfg, seen = _config(vm, tmp_path, mode='cloud')
+    assert cfg.start_server() is True
+    assert seen['held_during_start'] == HELD
     assert vm.llm_reserve_gb() == 0.0
-    assert cfg.installer.looked == 0
+
+
+def test_a_close_that_cannot_read_the_placement_still_closes(vm, tmp_path):
+    """Review of 479c110b: reading where it landed sat inside the close's
+    own try, so a failure there left the count of starts above 0 and the
+    room held all session."""
+    cfg, _ = _config(vm, tmp_path)
+    assert cfg.say_where_the_chat_model_goes() is True
+    assert vm.llm_reserve_gb() == HELD
+
+    def _blind():
+        raise RuntimeError('installer gone')
+
+    cfg.installer.is_installed = _blind
+    cfg._chat_model_start_ended(True)
+    assert vm.llm_reserve_gb() == 0.0
+
+
+# ── main.py's boot block, run as written ──────────────────────────────
+
+def _boot_block(cfg_factory, platform_init, env=None):
+    """Execute main.py's own boot say/close source (the three functions and
+    the module lines after them) with stand-ins for what they reach."""
+    import ast
+    import logging
+    import os
+    import threading
+
+    src_path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'main.py')
+    with open(src_path, encoding='utf-8') as fh:
+        src = fh.read()
+    tree = ast.parse(src)
+    wanted = ('_say_chat_model_boot', '_close_chat_model_boot',
+              '_platform_init_then_close_boot')
+    body = tree.body
+    first = next(i for i, n in enumerate(body)
+                 if isinstance(n, ast.FunctionDef) and n.name == wanted[0])
+    last = next(i for i, n in enumerate(body)
+                if isinstance(n, ast.Try) and i > first
+                and '_platform_init_then_close_boot' in ast.unparse(n))
+    block = ast.Module(body=body[first:last + 1], type_ignores=[])
+    names = [n.name for n in block.body if isinstance(n, ast.FunctionDef)]
+    assert names == list(wanted), names
+
+    order = []
+
+    class _Thread:
+        def __init__(self, target=None, daemon=None, name=None):
+            self.target = target
+
+        def start(self):
+            order.append('thread')
+            self.target()
+
+    fake_threading = types.SimpleNamespace(Thread=_Thread,
+                                           Lock=threading.Lock)
+    fake_os = types.SimpleNamespace(environ=dict(env or {}))
+    module = types.ModuleType('llama.llama_config')
+
+    def _factory():
+        order.append('config')
+        return cfg_factory()
+
+    module.LlamaConfig = _factory
+    ns = {'os': fake_os, 'logging': logging, 'threading': fake_threading,
+          '_deferred_platform_init': lambda: platform_init(ns)}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(sys.modules, 'llama.llama_config', module)
+        exec(compile(block, src_path, 'exec'), ns)
+    return ns, order
+
+
+def test_boot_says_it_before_the_platform_thread_starts(vm, tmp_path):
+    cfg, _ = _config(vm, tmp_path)
+    held_when_the_thread_ran = []
+    ns, order = _boot_block(
+        lambda: cfg,
+        lambda ns: held_when_the_thread_ran.append(vm.llm_reserve_gb()))
+    assert order.index('config') < order.index('thread')
+    assert held_when_the_thread_ran == [HELD]
+    # The platform thread handed nothing over, so its end closed the say.
+    assert vm.llm_reserve_gb() == 0.0
+
+
+def test_boots_close_builds_no_config_and_closes_once(vm, tmp_path):
+    cfg, _ = _config(vm, tmp_path)
+    built = []
+
+    def _factory():
+        built.append(1)
+        if len(built) > 1:
+            raise RuntimeError('config cannot be built any more')
+        return cfg
+
+    def _init(ns):
+        ns['_chat_model_boot']['handed_over'] = True
+
+    ns, _ = _boot_block(_factory, _init)
+    assert vm.llm_reserve_gb() == HELD          # handed over, still owed
+    vm.llm_start_began(on_gpu=True)             # a second start under way
+    ns['_close_chat_model_boot'](False)
+    ns['_close_chat_model_boot'](False)         # a second close is nothing
+    assert built == [1]
+    assert vm.llm_reserve_gb() == HELD          # the other start still holds
+    vm.llm_start_ended(False)
+    assert vm.llm_reserve_gb() == 0.0
+
+
+def test_boot_says_nothing_when_no_chat_model_boots(vm, tmp_path):
+    cfg, _ = _config(vm, tmp_path)
+    ns, order = _boot_block(lambda: cfg, lambda ns: None,
+                            env={'HEVOLVE_EAGER_LLM': '0'})
+    assert 'config' not in order
+    assert ns['_chat_model_boot']['owed'] is False
+    assert vm.llm_reserve_gb() == 0.0
 
 
 def test_an_older_manager_without_the_calls_is_left_alone(tmp_path):

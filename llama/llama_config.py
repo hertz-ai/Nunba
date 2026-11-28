@@ -742,14 +742,15 @@ class LlamaConfig:
     def _chat_model_goes_to_gpu(self) -> bool:
         """Whether a start of the chat model lands on the GPU: the rule the
         start itself applies (it turns use_gpu on when the binary and the
-        hardware both support it, then offloads).  A cloud chat model starts
-        nothing here.  The installer learns what its binary supports only
+        hardware both support it, then offloads).  The start does not read
+        the chat model's mode, and boot starts it whatever the mode, so this
+        does not read it either: a node set to cloud with a local model on
+        disk spawns it on the GPU like any other (review of 479c110b).  The
+        installer learns what its binary supports only
         when it looks for it (is_installed -> find_llama_server), so it is
         asked to look first: on a fresh LlamaConfig the flag is False on
         every machine (review of 66aa8fd2: the hold never came on at boot)."""
         try:
-            if self.get_llm_mode() == 'cloud':
-                return False
             self.installer.is_installed()
             return bool(self.installer.binary_supports_gpu
                         and self.installer.gpu_available != "none")
@@ -781,12 +782,15 @@ class LlamaConfig:
         vm = self._get_vram_manager()
         if vm is None or not hasattr(vm, 'llm_start_ended'):
             return
+        # Where it landed is read first and apart: a failure to read it must
+        # never keep the close from reaching the manager, or the count of
+        # starts under way never returns to 0 and the room stays held for
+        # the whole session (review of 479c110b).
+        on_gpu = bool(started) and self._chat_model_goes_to_gpu()
         try:
-            vm.llm_start_ended(
-                bool(started),
-                on_gpu=bool(started) and self._chat_model_goes_to_gpu())
+            vm.llm_start_ended(bool(started), on_gpu=on_gpu)
         except Exception:
-            logger.debug("chat model placement not closed", exc_info=True)
+            logger.warning("chat model placement not closed", exc_info=True)
 
     def _moe_args(self, model_path) -> list:
         """llama.cpp flags placing a mixture of experts' experts in RAM.
