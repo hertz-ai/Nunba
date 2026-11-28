@@ -106,6 +106,82 @@ def test_a_hardware_build_is_never_swept(sites):
     assert (home / 'torch').is_dir()
 
 
+def test_a_torch_folder_with_no_dist_info_still_replaces_the_shipped_torch(sites):
+    """Review of 6ffab568, live on the owner's desktop: the home overlay
+    holds torch/ (CUDA 2.6.0) with no torch dist-info, beside sympy 1.13.1,
+    which that torch pins.  The shipped torch 2.10.0 is not the torch that
+    runs, so its sympy>=1.13.3 must not move the sympy the running one needs."""
+    bundle, home, d_site = sites
+    _dist(bundle, 'torch', '2.10.0+cpu', requires=['sympy>=1.13.3'],
+          tops=['torch', 'functorch', 'torchgen'])
+    _dist(bundle, 'sympy', '1.14.0')
+    (home / 'torch').mkdir()
+    (home / 'torch' / '__init__.py').write_text('__version__ = "2.6.0+cu124"\n')
+    _dist(home, 'sympy', '1.13.1')
+
+    assert pi.sweep_overlays_against_bundle() == []
+    assert (home / 'sympy').is_dir()
+
+
+def test_the_overlays_are_one_path(sites):
+    """The replacing torch in one overlay, the sympy it needs in the other."""
+    bundle, home, d_site = sites
+    _dist(bundle, 'torch', '2.10.0+cpu', requires=['sympy>=1.13.3'])
+    _dist(bundle, 'sympy', '1.14.0')
+    (d_site / 'torch').mkdir()
+    _dist(home, 'sympy', '1.13.1')
+
+    assert pi.sweep_overlays_against_bundle() == []
+    assert (home / 'sympy').is_dir()
+
+
+def test_only_a_hardware_tag_is_exempt(sites):
+    """+cu124 is a hardware build; +local on a name the app ships untagged
+    is judged like any other copy."""
+    bundle, home, d_site = sites
+    _ship_transformers(bundle)
+    _dist(home, 'huggingface_hub', '0.28.1+local')
+
+    assert pi.sweep_overlays_against_bundle() == ['huggingface-hub 0.28.1+local']
+
+
+def test_what_the_sweep_said_is_kept_for_the_log(sites):
+    """It runs before logging is set up; the installer module logs it later."""
+    bundle, home, d_site = sites
+    _ship_transformers(bundle)
+    _dist(bundle, 'torch', '2.10.0+cpu')
+    _dist(home, 'huggingface_hub', '0.28.1')
+    _dist(home, 'torch', '2.6.0+cu124')
+    ob.drain_report()
+
+    pi.sweep_overlays_against_bundle()
+    ob.note('overlay sweep: stopped by X')
+
+    lines = [m for _level, m in ob.drain_report()]
+    assert any('huggingface-hub 0.28.1 was moved' in m for m in lines)
+    assert any('torch' in m and 'hardware build' in m for m in lines)
+    assert lines[-1] == 'overlay sweep: stopped by X'
+    assert ob.drain_report() == []
+
+
+def test_packaging_comes_from_the_shipped_site_when_not_yet_imported(tmp_path, monkeypatch):
+    import sys
+    shipped = tmp_path / 'shipped'
+    for sub in ('requirements', 'specifiers', 'version'):
+        (shipped / 'packaging').mkdir(parents=True, exist_ok=True)
+        (shipped / 'packaging' / f'{sub}.py').write_text(
+            'Requirement = SpecifierSet = Version = "shipped"\n')
+    (shipped / 'packaging' / '__init__.py').write_text('')
+    for name in [n for n in sys.modules if n == 'packaging' or n.startswith('packaging.')]:
+        monkeypatch.delitem(sys.modules, name)
+    before = list(sys.path)
+
+    assert ob._packaging(str(shipped)) == ('shipped', 'shipped', 'shipped')
+    assert sys.path == before, "the shipped site is not left on the path"
+    for name in [n for n in sys.modules if n == 'packaging' or n.startswith('packaging.')]:
+        monkeypatch.delitem(sys.modules, name)
+
+
 def test_a_shadowed_shipped_copy_does_not_speak(sites):
     """torchaudio is replaced in the overlay too, so the shipped
     torchaudio's ``torch==`` is not a need of the running set."""
@@ -233,11 +309,12 @@ def test_the_sweep_module_imports_nothing_of_the_app():
             roots |= {a.name.split('.')[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             roots.add((node.module or '').split('.')[0])
-    assert roots <= {'importlib', 'logging', 'os', 're', 'time', 'hashlib'}
+    assert roots <= {'importlib', 'logging', 'os', 're', 'sys', 'time', 'hashlib'}
     app_src = open(os.path.join(os.path.dirname(os.path.dirname(ob.__file__)),
                                 'app.py'), encoding='utf-8').read()
-    assert 'from tts._overlay_bundle import sweep' in app_src
-    assert 'from tts.package_installer import sweep' not in app_src
+    assert 'from tts import _overlay_bundle as _ob' in app_src
+    assert '_ob.sweep(' in app_src
+    assert 'from tts.package_installer import' not in app_src.split('_ob.sweep(')[0][-1500:]
 
 
 # ── the constraints file (prevents it at install) ──────────────────────

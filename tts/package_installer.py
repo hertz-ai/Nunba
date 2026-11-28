@@ -34,6 +34,7 @@ from tts._overlay_bundle import (
     _packaging,
     _site_dists,
 )
+from tts._overlay_bundle import drain_report as _drain_sweep_report
 from tts._overlay_bundle import sweep as _overlay_sweep
 from tts._torch_probe import probe_err_path
 
@@ -955,7 +956,7 @@ def _drop_specs_the_bundle_contradicts(args: list) -> list:
     choice, not a downgrade.
     """
     bundle_sp = _bundle_site()
-    tools = _packaging()
+    tools = _packaging(bundle_sp) if bundle_sp else None
     if not bundle_sp or tools is None:
         return args
     Requirement, _SpecifierSet, Version = tools
@@ -998,6 +999,11 @@ def sweep_overlays_against_bundle() -> list:
     except Exception:
         pass
     return _overlay_sweep(bundle_sp, sites)
+
+
+# The sweep app.py ran at start said its lines before logging was set up.
+for _level, _line in _drain_sweep_report():
+    logger.log(_level, _line)
 
 
 def _verify_user_site_imports(success_line: str | None, args: list,

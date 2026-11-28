@@ -8,6 +8,7 @@ import importlib
 import logging
 import os
 import re
+import sys
 import time
 
 logger = logging.getLogger(__name__)
@@ -48,17 +49,35 @@ def _site_dists(site_dir: str) -> dict:
     return found
 
 
-def _packaging():
-    """(Requirement, SpecifierSet, Version) or None when no copy imports."""
-    for root in ('packaging', 'pip._vendor.packaging'):
-        try:
-            req = importlib.import_module(root + '.requirements')
-            spec = importlib.import_module(root + '.specifiers')
-            ver = importlib.import_module(root + '.version')
-            return req.Requirement, spec.SpecifierSet, ver.Version
-        except Exception:
-            continue
-    return None
+def _packaging(shipped_site=None):
+    """(Requirement, SpecifierSet, Version) or None when no copy imports.
+
+    With ``shipped_site`` (the sweep passes the bundle's site-packages) a
+    copy not yet imported is taken from there: the sweep runs before the
+    overlays are on the path, and must not judge an overlay with the
+    overlay's own ``packaging``.
+    """
+    added = False
+    if (shipped_site and 'packaging' not in sys.modules
+            and shipped_site not in sys.path):
+        sys.path.insert(0, shipped_site)
+        added = True
+    try:
+        for root in ('packaging', 'pip._vendor.packaging'):
+            try:
+                req = importlib.import_module(root + '.requirements')
+                spec = importlib.import_module(root + '.specifiers')
+                ver = importlib.import_module(root + '.version')
+                return req.Requirement, spec.SpecifierSet, ver.Version
+            except Exception:
+                continue
+        return None
+    finally:
+        if added:
+            try:
+                sys.path.remove(shipped_site)
+            except ValueError:
+                pass
 
 
 def _bundle_needs(bundle_sp: str, bundle: dict, skip_from=()) -> dict | None:
@@ -76,8 +95,12 @@ def _bundle_needs(bundle_sp: str, bundle: dict, skip_from=()) -> dict | None:
       * a bound the shipped copy of that very name does not meet (the
         bundle runs like that today; it is not a truth to enforce).
     None when no ``packaging`` imports: nothing can be judged.
+
+    What this cannot see: a need a library has but does not declare.  A
+    bound with no upper limit (``numpy>=1.23``) is met by a numpy 2.x that
+    breaks extensions built for 1.x.  Only declared bounds are enforced.
     """
-    tools = _packaging()
+    tools = _packaging(bundle_sp)
     if tools is None:
         return None
     Requirement, _SpecifierSet, Version = tools
@@ -121,15 +144,21 @@ def _bundle_needs(bundle_sp: str, bundle: dict, skip_from=()) -> dict | None:
     return needs
 
 
-def _sweep_stamp(overlay: dict, bundle: dict) -> str:
+def _sweep_stamp(listings: list, bundle: dict) -> str:
+    """One hash of every overlay's top-level listing and the bundle's
+    distributions: what the sweep's verdict depends on."""
     import hashlib
     h = hashlib.sha1()
-    for part in (overlay, bundle):
-        for key in sorted(part):
-            h.update(key.encode())
-            for version, _folder in sorted(part[key]):
-                h.update(b'=' + version.encode())
+    for names in listings:
+        for name in sorted(names):
+            if name.startswith('_quarantine_') or name == _SWEEP_STAMP_FILE:
+                continue
+            h.update(name.encode('utf-8', 'replace') + b'\0')
         h.update(b'|')
+    for key in sorted(bundle):
+        h.update(key.encode())
+        for version, _folder in sorted(bundle[key]):
+            h.update(b'=' + version.encode())
     return h.hexdigest()
 
 
@@ -212,53 +241,134 @@ def _move_aside(site_dir: str, key: str, folders: list, others: dict,
     return moved
 
 
+# A build tag that names hardware: the GPU or CPU build of the same release.
+_HARDWARE_TAG = re.compile(r'^(cu\d+|rocm[\d.]*|xpu|cpu)$')
+
+# What the sweep said.  It runs before logging is set up (app.py), and a
+# windowed build has no stderr, so its lines are kept here and written to
+# the log by tts.package_installer when that is imported (drain_report).
+_report: list = []
+
+
+def _say(level: int, message: str) -> None:
+    _report.append((level, message))
+    logger.log(level, message)
+
+
+def note(message: str) -> None:
+    """Keep one line for the log (app.py: a sweep that raised)."""
+    _report.append((logging.WARNING, message))
+
+
+def drain_report() -> list:
+    """``[(level, message), ...]`` said since the last call, and forget them."""
+    lines = list(_report)
+    del _report[:]
+    return lines
+
+
+def _listing(site_dir: str) -> list:
+    try:
+        return os.listdir(site_dir)
+    except OSError:
+        return []
+
+
+def _replaced_by_an_overlay(bundle_sp: str, bundle: dict, overlays: list,
+                            listings: list) -> set:
+    """Shipped names some overlay replaces: by a dist-info folder of that
+    name, or by holding any top-level entry the shipped copy installs.
+
+    The second half matters: an overlay can hold ``torch/`` with no torch
+    dist-info at all (an interrupted pip, a dist-info moved by hand; live on
+    the owner's desktop, CUDA torch 2.6.0).  That folder is first on the
+    path, so it is the torch that runs, and the shipped torch's needs are
+    not the running ones.  All overlays count together: they are one path.
+    """
+    replaced = set()
+    present = set()
+    for overlay, names in zip(overlays, listings):
+        replaced |= set(overlay)
+        present |= {n.lower() for n in names}
+    for key, copies in bundle.items():
+        if key in replaced or len(copies) != 1:
+            continue
+        for top in (_record_tops(bundle_sp, copies[0][1]) or ()):
+            if top.lower() in present:
+                replaced.add(key)
+                break
+    return replaced
+
+
 def sweep(bundle_sp, sites) -> list:
     """Move aside overlay copies that break what the app ships.
 
-    For each overlay in ``sites``: a distribution
-    there that the app also ships, at another version, is moved into a
-    ``_quarantine_*`` folder when a shipped distribution that is still the
-    running one declares a need this copy does not meet.  Nothing is
-    deleted.  Not touched: anything the app does not ship; a copy that
-    meets every declared need; a copy with its own build tag (``+cu124``:
-    a hardware build someone installed on purpose).
+    For each overlay in ``sites``: a distribution there that the app also
+    ships, at another version, is moved into a ``_quarantine_*`` folder when
+    a shipped distribution that is still the running one declares a need
+    this copy does not meet.  Nothing is deleted.  Not touched: anything the
+    app does not ship; a copy that meets every declared need; a copy whose
+    build tag names hardware (``+cu124``: the GPU build someone installed on
+    purpose).  A shipped distribution any overlay replaces does not speak
+    (_replaced_by_an_overlay).
 
-    Cheap when there is nothing to do: the two folder listings are hashed
-    and a listing already judged clean is not judged again.
+    Cheap when there is nothing to do: the folder listings are hashed and a
+    state already judged clean is not judged again.
     Returns the names moved, as ``'name version'``.
     """
     if not bundle_sp:
         return []
+    sites = list(dict.fromkeys(sites))
     bundle = _site_dists(bundle_sp)
-    moved_names: list = []
-    for site_dir in sites:
-        overlay = _site_dists(site_dir)
+    overlays = [_site_dists(site) for site in sites]
+    work = []
+    for site_dir, overlay in zip(sites, overlays):
         differing = sorted(
             k for k in overlay if k in bundle
             and {v for v, _ in overlay[k]} != {v for v, _ in bundle[k]})
-        if not differing:
-            continue
-        stamp_path = os.path.join(site_dir, _SWEEP_STAMP_FILE)
-        stamp = _sweep_stamp(overlay, bundle)
+        if differing:
+            work.append((site_dir, overlay, differing))
+    if not work:
+        return []
+    listings = [_listing(site) for site in sites]
+    stamp = _sweep_stamp(listings, bundle)
+    pending = []
+    for item in work:
         try:
-            with open(stamp_path, encoding='utf-8') as fh:
+            with open(os.path.join(item[0], _SWEEP_STAMP_FILE),
+                      encoding='utf-8') as fh:
                 if fh.read().strip() == stamp:
                     continue
         except OSError:
             pass
-        tools = _packaging()
-        needs = _bundle_needs(bundle_sp, bundle, skip_from=overlay.keys())
-        if tools is None or needs is None:
-            logger.warning("overlay sweep: not run: no 'packaging' imports")
-            return moved_names
-        _Requirement, SpecifierSet, Version = tools
-        left_broken = False
+        pending.append(item)
+    if not pending:
+        return []
+    tools = _packaging(bundle_sp)
+    needs = None
+    if tools is not None:
+        needs = _bundle_needs(
+            bundle_sp, bundle,
+            skip_from=_replaced_by_an_overlay(bundle_sp, bundle, overlays,
+                                              listings))
+    if tools is None or needs is None:
+        _say(logging.WARNING, "overlay sweep: not run: no 'packaging' imports")
+        return []
+    _Requirement, SpecifierSet, Version = tools
+    moved_names: list = []
+    left_broken = False
+    for site_dir, overlay, differing in pending:
         for key in differing:
             versions = [v for v, _ in overlay[key]]
-            shipped_local = {v.partition('+')[2] for v, _ in bundle[key]}
-            if any('+' in v and v.partition('+')[2] not in shipped_local
-                   for v in versions):
-                continue                      # a hardware build, on purpose
+            tags = {v.partition('+')[2] for v in versions if '+' in v}
+            shipped_tags = {v.partition('+')[2] for v, _ in bundle[key]}
+            if any(_HARDWARE_TAG.match(t) and t not in shipped_tags
+                   for t in tags):
+                _say(logging.INFO,
+                     f"overlay sweep: {key} {versions} in {site_dir} kept: "
+                     f"a hardware build (the app ships "
+                     f"{[v for v, _ in bundle[key]]})")
+                continue
             why = None
             for version in versions:
                 hit = None
@@ -283,16 +393,22 @@ def sweep(bundle_sp, sites) -> list:
             moved = _move_aside(site_dir, key, folders, overlay, said)
             if moved:
                 moved_names.append(f'{key} {why[0]}')
-                logger.warning("overlay sweep: %s (%s)", said, moved)
+                _say(logging.WARNING, f"overlay sweep: {said} ({moved})")
             else:
                 left_broken = True
-        if not left_broken:
+                _say(logging.WARNING,
+                     f"overlay sweep: {key} {why[0]} in {site_dir} breaks "
+                     f"{why[2]} (needs {key}{why[1]}) and could not be moved; "
+                     f"tried again at the next start")
+    if not left_broken:
+        stamp = _sweep_stamp([_listing(site) for site in sites], bundle)
+        for site_dir, _overlay, _differing in work:
             try:
-                with open(stamp_path, 'w', encoding='utf-8') as fh:
-                    fh.write(_sweep_stamp(_site_dists(site_dir), bundle))
+                with open(os.path.join(site_dir, _SWEEP_STAMP_FILE), 'w',
+                          encoding='utf-8') as fh:
+                    fh.write(stamp)
             except OSError:
                 pass
     if moved_names:
         importlib.invalidate_caches()
     return moved_names
-
