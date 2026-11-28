@@ -1396,6 +1396,22 @@ def tts_synthesize():
             # very line and failed is a fault, and stays a 500: a bug in
             # the one ready voice must not read as "nothing installed"
             # (review of 83e0259e).
+            # A language no voice on this machine can speak at all (its own
+            # empty row: Serbian, Kashmiri, Sinhala) has nothing set aside
+            # either, and is "no voice available" too, not a fault (review
+            # of 873fee00: it answered 500 "Synthesis failed").
+            try:
+                from tts.tts_engine import _capable_backends_for
+                if not _capable_backends_for(lang):
+                    return jsonify({"error": "No voice available",
+                                    "language": lang,
+                                    "reason": ("no voice on this device "
+                                               f"speaks '{lang}'"),
+                                    "set_aside": [],
+                                    "spoken_text": spoken}), 503
+            except Exception:
+                logger.debug("tts_synthesize: capable lookup failed",
+                             exc_info=True)
             if set_aside and all(
                     e.get('why') in ('demoted', 'vram') for e in set_aside):
                 return jsonify({"error": "No voice available",

@@ -120,3 +120,26 @@ def test_a_reason_that_cannot_be_read_does_not_hide_the_failure(
                        json={'text': 'Hello', 'language': 'en'})
     assert resp.status_code == 500
     assert resp.get_json()['error'] == 'Synthesis failed'
+
+
+@pytest.mark.parametrize('language', ['sr', 'ks', 'si'])
+def test_a_language_no_voice_here_speaks_is_no_voice_available(
+        client, monkeypatch, language):
+    """Serbian, Kashmiri and Sinhala have an empty capable row: nothing is
+    set aside for them, and the route answered 500 "Synthesis failed"."""
+    monkeypatch.setattr(te, '_engine', _EngineThatKnows([]))
+    r = client.post('/tts/synthesize',
+                    json={'text': 'a line', 'language': language})
+    assert r.status_code == 503
+    body = r.get_json()
+    assert body['error'] == 'No voice available'
+    assert body['language'] == language and language in body['reason']
+    assert body['set_aside'] == []
+
+
+def test_a_language_with_voices_and_nothing_set_aside_stays_a_fault(
+        client, monkeypatch):
+    monkeypatch.setattr(te, '_engine', _EngineThatKnows([]))
+    r = client.post('/tts/synthesize', json={'text': 'a line', 'language': 'ta'})
+    assert r.status_code == 500
+    assert r.get_json()['error'] == 'Synthesis failed'
