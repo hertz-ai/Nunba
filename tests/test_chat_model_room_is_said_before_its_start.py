@@ -127,3 +127,36 @@ def test_an_older_manager_without_the_calls_is_left_alone(tmp_path):
     cfg._do_start_server = lambda *a, **k: True
     cfg.say_where_the_chat_model_goes()
     cfg._chat_model_start_ended(True)
+
+
+# ── A voice is not unloaded for room that unloading cannot make ───────
+
+def _swap_helps(vm, need_gb, total_gb=8.0):
+    from tts.tts_engine import TTSEngine
+    vm.get_total_vram = lambda: total_gb
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(vmod.VRAM_BUDGETS, 'a_voice', (need_gb, need_gb))
+        return TTSEngine._a_swap_could_make_room(vm, 'a_voice')
+
+
+def test_no_swap_when_the_held_room_alone_rules_the_voice_out(vm):
+    """8 GB card, 4.3 GB held: 3.7 GB is all there can ever be, so a
+    3.8 GB voice gains nothing from unloading another one."""
+    vm.expect_llm_on_gpu()
+    assert _swap_helps(vm, 3.8) is False
+
+
+def test_a_swap_is_still_tried_when_it_could_help(vm):
+    vm.expect_llm_on_gpu()
+    assert _swap_helps(vm, 3.0) is True
+
+
+def test_a_swap_is_tried_as_before_when_no_room_is_held(vm):
+    assert _swap_helps(vm, 3.8) is True
+    assert _swap_helps(vm, 9.0) is True      # unchanged: asked as before
+
+
+def test_a_manager_that_cannot_say_is_asked_as_before():
+    from tts.tts_engine import TTSEngine
+    assert TTSEngine._a_swap_could_make_room(
+        types.SimpleNamespace(), 'a_voice') is True

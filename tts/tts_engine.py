@@ -1973,6 +1973,23 @@ class TTSEngine:
             return True
         return self._vram_allows(backend)
 
+    @staticmethod
+    def _a_swap_could_make_room(vram_manager, tool_name) -> bool:
+        """False only when no unloading can help: the card, less the room
+        held for a chat model that is not up yet, is smaller than what
+        ``tool_name`` needs.  Anything less certain is asked as before, so
+        no swap that used to help is lost.  A manager that cannot say is
+        asked as before."""
+        try:
+            need = vram_manager.get_effective_budget(tool_name)
+            held = getattr(vram_manager, 'llm_reserve_gb', lambda: 0.0)()
+            if not need or not held:
+                return True
+            return vram_manager.get_total_vram() - held >= need[0]
+        except Exception:
+            logger.debug("swap-for-VRAM: room not worked out", exc_info=True)
+            return True
+
     def _vram_allows(self, backend) -> bool:
         """Check if VRAMManager says this backend can fit in available VRAM.
 
@@ -1997,7 +2014,13 @@ class TTSEngine:
                     get_model_lifecycle_manager,
                 )
                 mlm = get_model_lifecycle_manager()
-                evicted = mlm.request_swap(needed_model=tool_name)
+                # A voice is not unloaded for room that unloading it cannot
+                # make.  While the chat model is on its way to the GPU its
+                # room is held back (vram_manager.llm_reserve_gb), and at
+                # boot nothing else is loaded: the swap would unload a
+                # working voice and this one would still be refused.
+                evicted = (self._a_swap_could_make_room(vram_manager, tool_name)
+                           and mlm.request_swap(needed_model=tool_name))
                 if evicted and vram_manager.can_fit(tool_name):
                     logger.info(
                         f"Backend {backend}: VRAM tight, evicted an idle "
