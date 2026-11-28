@@ -789,6 +789,13 @@ class LlamaConfig:
         on_gpu = False
         try:
             on_gpu = bool(started) and self._chat_model_goes_to_gpu()
+        except Exception:
+            # An ordinary failure to read the placement ends here, so the
+            # manager is told once, below, and no caller's fallback tells it
+            # a second time and ends another start's hold (rv_stt3 on
+            # 5e843c95).  Only an interrupt goes on past the finally.
+            logger.warning("chat model placement not read at its end",
+                           exc_info=True)
         finally:
             # Whatever the read did, the manager is told the start ended.
             try:
