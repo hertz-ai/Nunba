@@ -76,12 +76,24 @@ export function isLlmAnswerCard(message) {
     !!(message.setupCard && message.setupCard.model_type);
 }
 
-export function settleLlmSetupCards(messages) {
+/**
+ * ``status``: drop the status cards (default).  ``answers``: settle the /chat
+ * answer cards into their line (default).  Only the kinds asked for change;
+ * a list with nothing to change comes back as the same list, so a
+ * setMessages with it does not re-render.  Demopage asks for one kind alone
+ * in two places: the live list before a restore merge (answers only, so the
+ * stored line and the card on screen are the same message -- review rv_card1
+ * P5a), and a ready engine (status only: a status card that arrives while a
+ * server is up is not true -- review rv_card1 P1/P2).
+ */
+export function settleLlmSetupCards(messages, {status = true, answers = true} = {}) {
   if (!Array.isArray(messages)) return [];
-  if (!messages.some((m) => m && m.type === 'llm_setup_card')) return messages;
+  const changes = (m) => !!m && m.type === 'llm_setup_card' &&
+    (isLlmAnswerCard(m) ? answers : status);
+  if (!messages.some(changes)) return messages;
   const out = [];
   messages.forEach((m) => {
-    if (!m || m.type !== 'llm_setup_card') {
+    if (!changes(m)) {
       out.push(m);
       return;
     }

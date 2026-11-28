@@ -21,7 +21,7 @@
  */
 import { mergeRestoredMessages } from '../mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../normalizeRestoredMessages';
-import { holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../serverChatHistory';
+import { ASKED_WITHOUT_LOCAL_AI, holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../serverChatHistory';
 
 import fs from 'fs';
 import path from 'path';
@@ -41,7 +41,7 @@ const STORAGE_CODE = cut(SRC, 'const getChatStorageKey = (promptId) => {', 'cons
 const RESTORE_CODE = cut(
   SRC,
   'const savedMessages = loadMessagesFromStorage(savedAgent.prompt_id || savedAgent.id);',
-  'setMessages((prev) => mergeRestoredMessages(savedMessages, prev));',
+  'setMessages((prev) => mergeRestoredMessages(savedMessages, settleLlmSetupCards(prev, {status: false})));',
   true,
 );
 const CARD_RULE_CODE = cut(SRC, 'function isGlobalSetupCard(message) {', '\n}', true);
@@ -83,9 +83,9 @@ function chatPage({rows = [], open = 54, userId = '10202'} = {}) {
   Object.assign(page, handlers);
   // eslint-disable-next-line no-new-func
   const restore = new Function('loadMessagesFromStorage', 'savedAgent', 'setMessages', 'mergeRestoredMessages',
-    RESTORE_CODE);
+    'settleLlmSetupCards', RESTORE_CODE);
   page.agentsFetchRestore = (agent) =>
-    restore(page.loadMessagesFromStorage, agent, page.setMessages, mergeRestoredMessages);
+    restore(page.loadMessagesFromStorage, agent, page.setMessages, mergeRestoredMessages, settleLlmSetupCards);
   page.storeChat = (id, messages) => store.set(`chat_messages_${id}`, JSON.stringify({agentId: id, messages}));
   page.stored = (id) => (store.has(`chat_messages_${id}`) ? JSON.parse(store.get(`chat_messages_${id}`)).messages : null);
   // The server copy arrives on a later tick, as fetch does.
@@ -137,6 +137,20 @@ describe('loadMessagesFromStorage and the agents-fetch restore, run', () => {
     // is dropped (#45, owner 28 Nov: the live status check decides it again on every load).
     expect(page.state.slice(-1).every(isSetupCard)).toBe(true);
     expect(page.state.some((m) => m.type === 'llm_setup_card')).toBe(false);
+  });
+
+  test('a /chat answer on screen and its stored line restore as one line (review rv_card1 P5a)', async () => {
+    // A sign-in re-runs this restore after a save: storage holds the settled line, the screen the
+    // card; merged as they were, the answer showed twice and the card fell below the reply.
+    const page = chatPage();
+    const at = '2026-11-27T06:26:19.259Z';
+    const q = msg('user', 'hello?', '2026-11-27T06:26:10.000Z');
+    page.storeChat(54, [q, {type: 'system', content: ASKED_WITHOUT_LOCAL_AI, timestamp: at}]);
+    page.state = [q, {type: 'llm_setup_card', content: 'Setting up Qwen... Click below to start.',
+                      timestamp: at, setupCard: {model_type: 'llm', model_name: 'Qwen'}}];
+    page.agentsFetchRestore({prompt_id: 54});
+    await page.settle();
+    expect(page.state.map((m) => m.type)).toEqual(['user', 'system']);
   });
 
   test('a message sent before the agent list returned stays, after the stored chat', async () => {

@@ -135,6 +135,22 @@ const UNPROMPTED_MIC = 'unprompted';
 //   - different jobTypes -> all kept (two distinct cards both render)
 // The caller filters out dismissed cards before carrying, so a user-dismissed
 // card is never resurrected.
+// A model server answers right now: the cheap /api/llm/status (/health, the
+// call hooks/useLocalEngineReady polls), asked once.  A status card about a
+// missing or failed local LLM is checked against it before it is shown (owner
+// 2026-11-28: "when a task uses the same model at runtime, why show that
+// card").  Asked at the source, not read from the hook, whose first answer
+// is an optimistic true that hid a new install's onboarding card (review of
+// the #45 follow-up).  Unreadable: not up, so the card shows.
+async function llmServerIsUp() {
+  try {
+    const data = await chatApi.llmStatus();
+    return data?.available === true;
+  } catch {
+    return false;
+  }
+}
+
 function isGlobalSetupCard(message) {
   // A /chat answer card belongs to the agent whose question it answered
   // (isLlmAnswerCard): carried, it was settled into the next agent's history.
@@ -1163,12 +1179,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   // ── A local engine that became ready settles the LLM setup cards on screen ──
   // (owner 2026-11-28: "when a task uses the same model at runtime, why show
-  // that card").  engineReady is the session-long status poll
-  // (hooks/useLocalEngineReady); its turn to ready -- after an auto-setup, a
-  // card's own Auto Setup, or the server simply finishing its load -- is the
-  // moment a card about a missing or failed LLM stops being true.  Not while a
-  // request is in flight: the thinking row counts replies across a request,
-  // and a card is one of them (it waits for the request to end).
+  // that card").  engineReady is the session-long poll of the model server's
+  // /health (hooks/useLocalEngineReady); its CONFIRMED turn from not-ready to
+  // ready -- after an auto-setup, a card's own Auto Setup, or the server
+  // finishing its load -- is the moment a card about a missing or failed LLM
+  // stops being true.  Not its optimistic first true, which hid a new
+  // install's onboarding card; a status card that would arrive while a
+  // server is up is stopped where it is made instead (llmServerIsUp).  Not
+  // while a request is in flight: the thinking row counts replies across a
+  // request, and a card is one of them.
   const settleSetupCardsRef = useRef(false);
   const engineWasReadyRef = useRef(engineReady);
   useEffect(() => {
@@ -1300,7 +1319,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const activeId = localStorage.getItem('active_agent_id');
     const stored = readLocalMessages(activeId);
     if (stored && stored.length > 0) {
-      setMessages((prev) => mergeRestoredMessages(stored, prev));
+      // The stored list holds a /chat answer as its line; so does the live one
+      // before the merge, or both show (review rv_card1 P5a).
+      setMessages((prev) => mergeRestoredMessages(stored, settleLlmSetupCards(prev, {status: false})));
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1420,7 +1441,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             const savedMessages = loadMessagesFromStorage(savedAgent.prompt_id || savedAgent.id);
             // Merge, never replace: a message sent before this fetch
             // returned (first chat after install) is newer than storage.
-            setMessages((prev) => mergeRestoredMessages(savedMessages, prev));
+            // A /chat answer card on screen is merged as the line storage
+            // keeps for it (review rv_card1 P5a: a sign-in showed it twice).
+            setMessages((prev) => mergeRestoredMessages(savedMessages, settleLlmSetupCards(prev, {status: false})));
           } else {
             // Orphan-chat recovery: savedAgentId is valid but the
             // agent isn't in allAgents (server sync failed, backend
@@ -1434,7 +1457,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               const stored = localStorage.getItem(`chat_messages_${savedAgentId}`);
               if (stored) {
                 const parsed = JSON.parse(stored);
-                const orphanMessages = Array.isArray(parsed?.messages) ? parsed.messages : [];
+                // The same settling readLocalMessages does (review rv_card1 P7).
+                const orphanMessages = settleLlmSetupCards(Array.isArray(parsed?.messages) ? parsed.messages : []);
                 if (orphanMessages.length > 0) {
                   const ghost = {
                     prompt_id: Number(savedAgentId),
@@ -1496,7 +1520,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               // orphan branches above — pick whichever timeline is
               // longer, preserving both first-mount restore AND
               // mid-conversation live state.
-              setMessages((prev) => mergeRestoredMessages(savedMessages, prev));
+              setMessages((prev) => mergeRestoredMessages(savedMessages, settleLlmSetupCards(prev, {status: false})));
             }
           }
         }
@@ -1622,6 +1646,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 message: 'Your Nunba is fully awake',
                 detail: setupData.model_name,
               });
+            } else if (await llmServerIsUp()) {
+              // A model server answers although this start did not say so
+              // (another process's start finished first): nothing failed for
+              // the person, so no warning and no card (review rv_card1 P1).
+              logger.log('Auto-setup did not report success, but a model server answers; no failure shown');
             } else {
               pushNotification({
                 type: 'warning',
@@ -1647,6 +1676,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             }]);
           }
         } else if (needsDownload.includes(action)) {
+          // A model server answers /health while the full check asked for a
+          // download: the model in use is serving, so no card (review
+          // rv_card1 P2).
+          if (await llmServerIsUp()) return;
           // Needs download — show setup card for user consent (don't download without asking)
           const cardMsgs = {
             download_model: `No suitable model found on disk. I recommend ${rec.model_name} (${rec.gpu_mode}, ~${sizeLabel}).`,

@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { ASKED_WITHOUT_LOCAL_AI, holdsAgentChat, settleLlmSetupCards } from '../../utils/serverChatHistory';
 import { normalizeRestoredMessages } from '../../utils/normalizeRestoredMessages';
+import { mergeRestoredMessages } from '../../utils/mergeRestoredMessages';
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
@@ -86,6 +87,38 @@ describe('settleLlmSetupCards', () => {
     expect(settleLlmSetupCards(list)).toBe(list);
     expect(settleLlmSetupCards(null)).toEqual([]);
   });
+
+  test('one kind alone: status only keeps an answer card, answers only keeps a status card', () => {
+    const list = [OLD_FAILURE, Q, CHAT_ANSWER];
+    expect(settleLlmSetupCards(list, {answers: false})).toEqual([Q, CHAT_ANSWER]);
+    expect(settleLlmSetupCards(list, {status: false}).map((m) => m.type))
+      .toEqual(['llm_setup_card', 'user', 'system']);
+    const answerOnly = [Q, CHAT_ANSWER];
+    expect(settleLlmSetupCards(answerOnly, {answers: false})).toBe(answerOnly); // nothing to change
+  });
+
+  test('a stored line and the card on screen merge as one message (review rv_card1 P5a)', () => {
+    // A sign-in or sign-out re-runs the restore after a save: storage holds the line, the screen
+    // still the card.  Merged as they were, the answer showed twice.
+    const stored = settleLlmSetupCards([Q, CHAT_ANSWER]);
+    const merged = mergeRestoredMessages(stored, settleLlmSetupCards([Q, CHAT_ANSWER, A], {status: false}));
+    expect(merged.map((m) => m.type)).toEqual(['user', 'system', 'assistant']);
+  });
+
+});
+
+describe('a status card is checked against the server where it is made (review rv_card1 P1/P2)', () => {
+  const IS_UP = cutPage('async function llmServerIsUp() {', '\nfunction isGlobalSetupCard');
+  const isUpWith = (llmStatus) =>
+    // eslint-disable-next-line no-new-func
+    new Function('chatApi', `${IS_UP}\nreturn llmServerIsUp;`)({llmStatus});
+
+  test('only a server that answers available:true counts as up', async () => {
+    expect(await isUpWith(async () => ({available: true}))()).toBe(true);
+    expect(await isUpWith(async () => ({available: false}))()).toBe(false);
+    expect(await isUpWith(async () => ({}))()).toBe(false); // an odd answer: the card shows
+    expect(await isUpWith(async () => { throw new Error('backend not up yet'); })()).toBe(false);
+  });
 });
 
 describe('the page keeps no LLM setup card it stored', () => {
@@ -133,7 +166,8 @@ describe('a local engine that became ready settles the cards on screen', () => {
     };
     return (engineReady, isRequestInFlight) => {
       i = 0;
-      page.run(SETTLE, {useRef, useEffect: (fn) => fn(), engineReady, isRequestInFlight});
+      page.run(SETTLE, {useRef, useEffect: (fn) => fn(), engineReady, isRequestInFlight,
+                        messages: page.messages});
     };
   }
 
@@ -163,11 +197,23 @@ describe('a local engine that became ready settles the cards on screen', () => {
     expect(page.messages).toEqual([Q]);
   });
 
-  test('a card added while the engine stays ready is not touched again', () => {
+  test("the hook's optimistic first true settles nothing (a new install keeps its onboarding card)", () => {
+    // Review of the follow-up: the hook starts at true and keeps it while its poll errors, so
+    // "No local AI setup found" added in that window must stay; the source check decides it.
     const page = fakePage();
     const refs = [];
     const render = settleWith(page, refs);
-    render(true, false); // ready from the start (the hook's optimistic first answer)
+    render(true, false);
+    page.messages = [Q, OLD_FAILURE];
+    render(true, false);
+    expect(page.messages).toEqual([Q, OLD_FAILURE]);
+  });
+
+  test("a /chat answer added while the engine stays ready keeps its card (it is that turn's reply)", () => {
+    const page = fakePage();
+    const refs = [];
+    const render = settleWith(page, refs);
+    render(true, false);
     page.messages = [Q, CHAT_ANSWER];
     render(true, false);
     expect(page.messages).toEqual([Q, CHAT_ANSWER]);
