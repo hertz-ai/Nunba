@@ -143,3 +143,22 @@ def test_a_language_with_voices_and_nothing_set_aside_stays_a_fault(
     r = client.post('/tts/synthesize', json={'text': 'a line', 'language': 'ta'})
     assert r.status_code == 500
     assert r.get_json()['error'] == 'Synthesis failed'
+
+
+# ── Review rv_stt3 of d42b1a2e: the speak route checks the language too ──
+
+@pytest.mark.parametrize('sent, heard', [
+    (5, None), (True, None), ('   ', None), ('', None), (' hi ', 'hi'),
+    ('ta', 'ta')])
+def test_the_speak_route_takes_only_a_named_language(
+        client, monkeypatch, sent, heard):
+    """A number reached the engine as a language and answered 500; a blank
+    reached it unchanged.  Only a non-blank string names a language, as on
+    the kids routes."""
+    got = []
+    monkeypatch.setattr(
+        cr, 'synthesize_text',
+        lambda *a, **k: got.append(k.get('language')) or None, raising=False)
+    r = client.post('/tts/synthesize', json={'text': 'ball', 'language': sent})
+    assert got == [heard]
+    assert r.status_code != 200          # the stand-in engine gave no audio

@@ -1330,7 +1330,7 @@ def tts_synthesize():
         # Support both 'voice' and 'voice_id' for backwards compatibility
         voice = data.get("voice") or data.get("voice_id")
         speed = float(data.get("speed", 1.0))
-        language = data.get("language")  # Auto-routes to correct TTS engine
+        language = _named_language(data.get("language"))  # routes to the engine for it
 
         if not text:
             return jsonify({"error": "No text provided"}), 400
@@ -1853,7 +1853,7 @@ def tts_kids_quick():
                     from tts.piper_tts import synthesize_text as _piper_synth
                     from tts.piper_tts import voice_for_lang as _piper_voice
                     # The named language picks Piper's voice too.  Piper has
-                    # none for some languages (Tamil, Malayalam): voice_for_lang
+                    # none for some languages (Tamil): voice_for_lang
                     # raises, and the card gets the "warming up" answer below
                     # instead of the words read in an English voice.
                     _kids_box2['path'] = _piper_synth(
