@@ -2206,6 +2206,28 @@ class TTSEngine:
                      f"falling back to Piper for this request")
         return False
 
+    def _language_this_voice_speaks(self, backend) -> str:
+        """The language to test ``backend`` in: the engine's own when this
+        voice lists it, else one the voice does list.
+
+        The check used the engine's language whatever the voice.  On a Tamil
+        desktop that tested kokoro with a Tamil greeting: the test failed for
+        a reason that says nothing about the install, and a repaired voice
+        spent its one check on it (review of 561c5369).  English when the
+        voice lists it, else the first of its languages by code.  A voice
+        whose languages are not known is tested in the engine's language,
+        as before.
+        """
+        own = self._language
+        try:
+            listed = {str(code) for code in
+                      (_get_engine_capabilities(backend).get('languages') or ())}
+        except Exception:
+            listed = set()
+        if not listed or own in listed or _normalize_lang(own) in listed:
+            return own
+        return 'en' if 'en' in listed else sorted(listed)[0]
+
     def _check_and_heal(self, backend, progress=None):
         """One real synthesis decides whether ``backend`` can be used; when
         it can, nothing keeps it set aside any more.  Returns the verdict
@@ -2241,7 +2263,8 @@ class TTSEngine:
             # quiet: it runs in the middle of a conversation (review rv_db95:
             # the page showed "Voice engine ready" and played the greeting).
             announce = progress is not None
-            hs = _hs_mod.retry(self, backend, lang=self._language,
+            hs = _hs_mod.retry(self, backend,
+                               lang=self._language_this_voice_speaks(backend),
                                timeout_s=180, broadcast=announce,
                                play_audio=announce)
             verdict = _vr_mod.Result(

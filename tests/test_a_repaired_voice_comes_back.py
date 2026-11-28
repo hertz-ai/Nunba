@@ -53,6 +53,7 @@ class _Machine:
         self.speaks = False
         self.probed = []
         self.synthesised = []
+        self.spoken_in = []
         monkeypatch.setenv('NUNBA_VENV_ROOT_OVERRIDE', str(self.root))
         bv._reset_cache_for_tests()
         # conftest hides the real voice venvs; this file gives its own tree.
@@ -89,6 +90,7 @@ class _Machine:
 
     def _handshake(self, engine, backend, **kwargs):
         self.synthesised.append(backend)
+        self.spoken_in.append(kwargs.get('lang'))
         return types.SimpleNamespace(
             ok=self.speaks, n_bytes=4096 if self.speaks else 0,
             err='' if self.speaks else 'no audio', elapsed_s=0.1)
@@ -336,3 +338,28 @@ def test_the_check_does_not_hold_up_the_start(state_path, machine, monkeypatch):
     _settle(engine)
     assert took < 5 and still_out
     assert not engine._is_demoted(BACKEND_KOKORO)
+
+
+@pytest.mark.parametrize('desktop, voice_lists, checked_in', [
+    ('ta', {'en'}, 'en'),               # a Tamil desktop, an English voice
+    ('en', {'en'}, 'en'),
+    ('ta', {'ta', 'hi'}, 'ta'),         # the voice speaks the desktop's own
+    ('ta', {'fr', 'de'}, 'de'),         # no English either: one it does list
+    ('ta', set(), 'ta'),                # languages not known: as before
+])
+def test_the_check_is_in_a_language_the_voice_speaks(
+        state_path, machine, monkeypatch, desktop, voice_lists, checked_in):
+    """A Tamil desktop tested kokoro with a Tamil greeting and spent the
+    repaired install's one check on a language kokoro does not speak."""
+    _demoted_row(state_path)
+    machine.install()
+    machine.imports = machine.speaks = True
+    monkeypatch.setattr(te, '_get_engine_capabilities',
+                        lambda backend=None: {'languages': voice_lists})
+    monkeypatch.setattr(te, '_engine', None)
+    engine = te.get_tts_engine(auto_init=False)
+    _settle(engine)
+    machine.spoken_in.clear()
+    engine._language = desktop
+    engine._check_and_heal(BACKEND_KOKORO)
+    assert machine.spoken_in == [checked_in]
