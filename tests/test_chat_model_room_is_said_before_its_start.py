@@ -1,0 +1,129 @@
+"""The chat model's place is said to the VRAM manager before its start.
+
+Live 28 Nov 2026 19:51 IST (8 GB card): the voice warm-up asked for GPU room
+six seconds before the two llama-servers started, was told 7.83 GB was free,
+took 3.8 GB, and the chat model then loaded on top of it.  Nothing had said
+a chat model was on its way.
+
+Now every start says it first (and main.py says it before the boot threads),
+and the end of the start closes it: a server on the GPU has booked its row,
+a failed start stops holding room, a CPU start says "not on the GPU".
+
+No server is started: LlamaConfig is built bare and _do_start_server is a
+stand-in; the manager is HARTOS's real VRAMManager with a stand-in probe.
+"""
+import importlib
+import os
+import sys
+import types
+
+import pytest
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+# The package exports the manager instance under the module's own name.
+vmod = importlib.import_module('integrations.service_tools.vram_manager')
+
+from llama.llama_config import LlamaConfig, book_llm_vram  # noqa: E402
+
+HELD = vmod.VRAM_BUDGETS['llm_main'][0]
+
+
+@pytest.fixture
+def vm(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)          # the manager's own state file
+    m = vmod.VRAMManager()
+    m._measured = {}
+    m.get_free_vram = lambda: 7.83
+    m.detect_gpu = lambda: {'cuda_available': True, 'metal_available': False}
+    return m
+
+
+def _config(vm, tmp_path, *, gpu=True, start=None):
+    cfg = LlamaConfig.__new__(LlamaConfig)
+    cfg.config = {}
+    cfg.config_dir = tmp_path
+    cfg.installer = types.SimpleNamespace(
+        binary_supports_gpu=gpu, gpu_available='nvidia' if gpu else 'none')
+    cfg._get_vram_manager = lambda: vm
+    seen = {}
+
+    def _do_start(model_preset=None, force_new_port=False):
+        seen['held_during_start'] = vm.llm_reserve_gb()
+        return start(vm) if start else True
+
+    cfg._do_start_server = _do_start
+    return cfg, seen
+
+
+def test_said_at_boot_holds_room_before_any_start(vm, tmp_path):
+    cfg, _ = _config(vm, tmp_path)
+    assert vm.llm_reserve_gb() == 0.0
+    cfg.say_where_the_chat_model_goes()
+    assert vm.llm_reserve_gb() == HELD
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(vmod.VRAM_BUDGETS, 'a_voice', (3.8, 3.8))
+        assert vm.can_fit('a_voice') is False
+
+
+def test_a_gpu_start_holds_room_until_the_server_books_its_row(vm, tmp_path):
+    def _start(m):
+        book_llm_vram(m, 2.84)
+        return True
+
+    cfg, seen = _config(vm, tmp_path, start=_start)
+    assert cfg.start_server() is True
+    assert seen['held_during_start'] == HELD
+    assert vm.llm_reserve_gb() == 0.0
+    assert vm.get_allocations()['llm'] == 2.84
+
+
+def test_a_failed_start_stops_holding_room(vm, tmp_path):
+    cfg, seen = _config(vm, tmp_path, start=lambda m: False)
+    assert cfg.start_server() is False
+    assert seen['held_during_start'] == HELD
+    assert vm.llm_reserve_gb() == 0.0
+    assert vm.llm_placement() == vmod.LLM_PLACEMENT_UNKNOWN
+
+
+def test_a_start_that_raises_stops_holding_room(vm, tmp_path):
+    def _boom(m):
+        raise RuntimeError('spawn failed')
+
+    cfg, _ = _config(vm, tmp_path, start=_boom)
+    with pytest.raises(RuntimeError):
+        cfg.start_server()
+    assert vm.llm_reserve_gb() == 0.0
+
+
+def test_a_reused_server_that_booked_nothing_stops_holding_room(vm, tmp_path):
+    """A server already on the port, not ours to size: it is up, measured
+    free VRAM shows it, and holding its room as well would count it twice
+    for the whole session."""
+    cfg, _ = _config(vm, tmp_path, start=lambda m: True)
+    assert cfg.start_server() is True
+    assert vm.llm_reserve_gb() == 0.0
+
+
+def test_a_cpu_start_never_holds_room(vm, tmp_path):
+    cfg, seen = _config(vm, tmp_path, gpu=False)
+    assert cfg.start_server() is True
+    assert seen['held_during_start'] == 0.0
+    assert vm.llm_placement() == vmod.LLM_PLACEMENT_NOT_ON_GPU
+
+
+def test_already_running_at_boot_ends_what_boot_said(vm, tmp_path):
+    cfg, _ = _config(vm, tmp_path)
+    cfg.say_where_the_chat_model_goes()
+    cfg._chat_model_start_ended(True)        # main.py's "already running"
+    assert vm.llm_reserve_gb() == 0.0
+
+
+def test_an_older_manager_without_the_calls_is_left_alone(tmp_path):
+    old = types.SimpleNamespace()
+    cfg, _ = _config(old, tmp_path)
+    cfg._do_start_server = lambda *a, **k: True
+    cfg.say_where_the_chat_model_goes()
+    cfg._chat_model_start_ended(True)

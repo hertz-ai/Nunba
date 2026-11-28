@@ -739,6 +739,17 @@ def _deferred_platform_init():
 
     _boot_main = _main_env != '0' if _main_env else True
 
+    if _boot_main:
+        # Said here, before any boot thread starts: the voice warm-up and
+        # the face ask for GPU room seconds before the chat model's server
+        # is up, and must be told that room is spoken for.
+        try:
+            from llama.llama_config import LlamaConfig
+            LlamaConfig().say_where_the_chat_model_goes()
+        except Exception:
+            logging.debug("chat model placement not said at boot",
+                          exc_info=True)
+
     if _boot_draft:
         def _boot_draft_server():
             try:
@@ -790,6 +801,9 @@ def _deferred_platform_init():
                     except Exception:
                         pass
                 if _already_running:
+                    # No start follows, so nothing else ends the hold; the
+                    # server is up and measured free VRAM already shows it.
+                    cfg._chat_model_start_ended(True)
                     return
                 ok = cfg.start_server()
                 if ok:

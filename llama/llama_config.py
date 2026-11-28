@@ -739,6 +739,51 @@ class LlamaConfig:
         except ImportError:
             return None
 
+    def _chat_model_goes_to_gpu(self) -> bool:
+        """Whether a start of the chat model lands on the GPU: the rule the
+        start itself applies (it turns use_gpu on when the binary and the
+        hardware both support it, then offloads)."""
+        try:
+            return bool(self.installer.binary_supports_gpu
+                        and self.installer.gpu_available != "none")
+        except Exception:
+            logger.debug("chat model placement not read", exc_info=True)
+            return False
+
+    def say_where_the_chat_model_goes(self) -> None:
+        """Tell the shared VRAM manager where the chat model is going,
+        before its start: on the GPU, room is held for it until its server
+        books its row, so a voice or a face that asks first does not take
+        it (live 28 Nov 2026 19:51 IST, 8 GB card: a 3.8 GB voice was
+        placed on the GPU six seconds before the two llama-servers)."""
+        vm = self._get_vram_manager()
+        if vm is None or not hasattr(vm, 'expect_llm_on_gpu'):
+            return
+        try:
+            if self._chat_model_goes_to_gpu():
+                vm.expect_llm_on_gpu()
+            else:
+                vm.llm_not_on_gpu()
+        except Exception:
+            logger.debug("chat model placement not said", exc_info=True)
+
+    def _chat_model_start_ended(self, started: bool) -> None:
+        """Close what say_where_the_chat_model_goes opened.  A server on
+        the GPU has booked its row by now, which ends the hold on its own;
+        a start that failed, or one that reused a server whose row is not
+        ours to book, stops holding room (measured free VRAM already shows
+        a server that is up)."""
+        vm = self._get_vram_manager()
+        if vm is None or not hasattr(vm, 'llm_placement_unknown'):
+            return
+        try:
+            if started and not self._chat_model_goes_to_gpu():
+                vm.llm_not_on_gpu()
+            elif vm.llm_reserve_gb() > 0:
+                vm.llm_placement_unknown()
+        except Exception:
+            logger.debug("chat model placement not closed", exc_info=True)
+
     def _moe_args(self, model_path) -> list:
         """llama.cpp flags placing a mixture of experts' experts in RAM.
 
@@ -1996,9 +2041,13 @@ class LlamaConfig:
         except Exception:
             pass
 
+        self.say_where_the_chat_model_goes()
+        started = False
         try:
-            return self._do_start_server(model_preset, force_new_port)
+            started = self._do_start_server(model_preset, force_new_port)
+            return started
         finally:
+            self._chat_model_start_ended(bool(started))
             try:
                 lock_file.unlink(missing_ok=True)
             except Exception:
