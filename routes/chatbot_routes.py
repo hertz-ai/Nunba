@@ -1786,6 +1786,9 @@ def tts_kids_quick():
         data = request.get_json() or {}
         text = data.get("text", "").strip()
         voice = data.get("voice", "kids-friendly")
+        # The language the caller names picks the voice, as on /tts/synthesize;
+        # left out, the engine's own choice stands.
+        language = data.get("language") or None
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1815,7 +1818,7 @@ def tts_kids_quick():
         def _kids_worker():
             try:
                 _kids_box['path'] = synthesize_text(
-                    text, voice=mapped_voice, speed=speed)
+                    text, voice=mapped_voice, speed=speed, language=language)
             except Exception as _e:
                 _kids_box['err'] = str(_e)
             finally:
@@ -1899,6 +1902,9 @@ def tts_kids_submit():
         data = request.get_json() or {}
         text = data.get("text", "").strip()
         voice = data.get("voice", "kids-friendly")
+        # The language the caller names picks the voice, as on /tts/synthesize;
+        # left out, the engine's own choice stands.
+        language = data.get("language") or None
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1920,7 +1926,8 @@ def tts_kids_submit():
 
         def _bg_synthesize():
             try:
-                audio_path = synthesize_text(text, voice=mapped_voice, speed=speed)
+                audio_path = synthesize_text(text, voice=mapped_voice, speed=speed,
+                                             language=language)
                 if audio_path and os.path.exists(audio_path):
                     import base64 as b64mod
                     with open(audio_path, 'rb') as f:
