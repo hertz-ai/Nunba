@@ -90,8 +90,11 @@ def test_e1_ttsloader_load_spawns_worker(echo_tool_worker):
     # looking up the real F5 worker in the registry
     loader = TTSLoader()
     with patch.object(loader, '_get_tool_worker', return_value=echo_tool_worker):
-        # Stub the can_run check so it doesn't try to install F5
-        with patch('tts.tts_engine.TTSEngine._can_run_backend', return_value=True):
+        # Stub the can_run check so it doesn't try to install F5, and the
+        # weights step so it doesn't fetch them
+        with patch('tts.tts_engine.TTSEngine._can_run_backend', return_value=True), \
+                patch('tts.package_installer._download_model_weights',
+                      return_value=(True, 'Already downloaded')):
             ok = loader.load(entry, run_mode='gpu')
 
     assert ok is True

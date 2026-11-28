@@ -224,7 +224,9 @@ def _load(can_run_answers, gate_answer):
     engine._can_run_backend.side_effect = list(can_run_answers)
     engine._try_auto_install_backend.return_value = gate_answer
     with patch('tts.tts_engine.TTSEngine', return_value=engine), \
-            patch.object(loader, '_get_tool_worker', return_value=worker):
+            patch.object(loader, '_get_tool_worker', return_value=worker), \
+            patch('tts.package_installer._download_model_weights',
+                  return_value=(True, 'Already downloaded')):
         result = loader.load(entry, 'gpu')
     return result, entry, started, engine
 

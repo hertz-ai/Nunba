@@ -328,7 +328,30 @@ class TTSLoader(ModelLoader):
             entry.error = None
             return True
 
-        # 3. GPU backends: eagerly spawn the ToolWorker subprocess.
+        # 3. GPU backends: the weights first, then the worker.  A worker
+        # started without them fetches them inside its start window; a
+        # download longer than that window was killed and begun again at
+        # every boot, with VRAM booked and the speech-in model put off the
+        # GPU for it each time (chatterbox_turbo, live 2026-11-28).  Setup's
+        # own download has no window, and answers "Already downloaded"
+        # without the network when the weights are whole.
+        try:
+            from tts.package_installer import _download_model_weights
+            weights_ok, weights_msg = _download_model_weights(backend_name)
+        except Exception as e:
+            weights_ok, weights_msg = False, f"weights download failed: {e}"
+        if not weights_ok:
+            logger.warning(
+                f"TTS backend {backend_name} not started: {weights_msg}")
+            # The row keeps it, as it keeps a failed install: the same
+            # download is not run at every boot, and select_best moves on
+            # (a "needs <KEY>: ..." answer returns once the key is stored).
+            from tts.tts_engine import _remember_setup_failure
+            _remember_setup_failure(backend_name, weights_msg)
+            entry.loaded = False
+            entry.error = weights_msg
+            return False
+
         try:
             # Sync idle_timeout from the catalog entry so the admin UI's
             # "idle auto-stop" setting takes effect on this instance

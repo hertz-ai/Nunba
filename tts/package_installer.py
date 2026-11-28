@@ -2463,13 +2463,60 @@ def install_backend_full(backend: str,
         _release_file_lock(f'install_{engine}')
 
 
-def _is_hf_model_cached(model_id: str) -> bool:
-    """Check if a HuggingFace model is already cached (any location)."""
-    # Check standard HF cache
+def _hf_cache_model_dir(model_id: str) -> Path:
+    """Where the Hugging Face cache keeps ``model_id``."""
     hf_cache = Path.home() / '.cache' / 'huggingface' / 'hub'
-    model_dir = hf_cache / f'models--{model_id.replace("/", "--")}'
+    return hf_cache / f'models--{model_id.replace("/", "--")}'
+
+
+def _cut_downloads(model_id: str) -> list:
+    """The part-files a cut download of ``model_id`` left in the cache.
+
+    huggingface_hub writes each file as ``blobs/<hash>.<id>.incomplete`` and
+    renames it when the file is whole, so one that is still there is a
+    download that stopped.  A later attempt from another process starts its
+    own part-file and never finishes or removes these.
+    """
+    blobs = _hf_cache_model_dir(model_id) / 'blobs'
+    try:
+        return sorted(blobs.glob('*.incomplete'))
+    except OSError:
+        return []
+
+
+def _clear_cut_downloads(model_id: str) -> None:
+    """Remove the part-files of cut downloads, so the next download starts
+    clean.  One another process is writing right now cannot be removed (it is
+    open); that one is left, and it stays counted as a cut download."""
+    for part in _cut_downloads(model_id):
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
+def _is_hf_model_cached(model_id: str) -> bool:
+    """Check if a HuggingFace model is already cached (any location).
+
+    In the standard cache a model counts only when its folder holds a
+    snapshot and no cut download.  The folder alone is made by the first
+    byte of a download: live 2026-11-28 a voice whose 2 GB had never
+    finished (8 of 10 files, 12 part-files, 2.5 GB) was "Already
+    downloaded" here, so setup never fetched it and its worker tried to,
+    inside its start window, at every boot.
+    """
+    # Check standard HF cache
+    model_dir = _hf_cache_model_dir(model_id)
     if model_dir.exists():
-        return True
+        snapshots = model_dir / 'snapshots'
+        try:
+            has_snapshot = any(
+                f for rev in snapshots.iterdir() if rev.is_dir()
+                for f in rev.iterdir())
+        except OSError:
+            has_snapshot = False
+        if has_snapshot and not _cut_downloads(model_id):
+            return True
     # Check ~/.nunba/models/tts/
     nunba_tts = Path.home() / '.nunba' / 'models' / 'tts'
     if nunba_tts.exists():
@@ -2579,8 +2626,13 @@ def _download_model_weights(backend: str,
         return False, "huggingface_hub not available"
 
     def snapshot_download(repo_id, **kwargs):   # its key ask names this voice
-        return _hub_snapshot_download(
+        path = _hub_snapshot_download(
             repo_id, engine=registry_engine_id(backend), **kwargs)
+        # Every file is whole now.  Part-files still there are from earlier
+        # attempts that stopped; removing them only after a finished
+        # download keeps them as the evidence while it has not finished.
+        _clear_cut_downloads(repo_id)
+        return path
 
     if backend in ('chatterbox_turbo', 'chatterbox_multilingual'):
         model_id = 'ResembleAI/chatterbox-turbo'

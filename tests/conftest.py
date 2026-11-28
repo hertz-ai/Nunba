@@ -59,6 +59,62 @@ def _private_tts_state_file(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# The owner's real Hugging Face cache is never a test's to read or clean.
+# ---------------------------------------------------------------------------
+
+from pathlib import Path as _Path  # noqa: E402
+
+_THE_PERSONS_HOME = _Path.home()
+
+
+@pytest.fixture(autouse=True)
+def _private_weights_cache(tmp_path, monkeypatch):
+    """Point setup's weights cache at this test's tmp dir unless the test
+    gave a home folder of its own.
+
+    Setup removes the part-files a cut download left once a download has
+    finished.  A test that fakes the download "finishing" while the home
+    folder is the real one made that removal real: 2026-11-28 18:26 a run
+    of test_gated_weights_say_they_need_a_key.py deleted the 12 part-files
+    of the owner's own half-fetched Chatterbox weights.
+    tests/test_a_cut_weight_download_is_not_downloaded.py pins it.
+    """
+    # ... and a test never fetches weights for real.  With the cache private
+    # nothing reads as downloaded, so a test that reaches setup's weights
+    # step without faking it would start a multi-gigabyte download into the
+    # owner's real cache (2026-11-28 18:31-18:40: 4.6 GB of F5 part-files
+    # from test_admin_models_lifecycle.py).  It fails here instead; a test
+    # that fakes the hub replaces this.
+    try:
+        import huggingface_hub
+
+        def no_download(repo_id, *args, **kwargs):
+            raise RuntimeError(
+                f"a test reached the Hugging Face hub for {repo_id!r}: "
+                f"fake the weights step (tts.package_installer."
+                f"_download_model_weights) or the hub download")
+
+        monkeypatch.setattr(huggingface_hub, 'snapshot_download', no_download)
+    except Exception:
+        pass
+    try:
+        import tts.package_installer as pi
+    except Exception:
+        return
+    real = getattr(pi, '_hf_cache_model_dir', None)
+    if real is None:
+        return
+
+    def private(model_id):
+        if _Path.home() == _THE_PERSONS_HOME:
+            return (tmp_path / 'hf-cache'
+                    / f'models--{model_id.replace("/", "--")}')
+        return real(model_id)
+
+    monkeypatch.setattr(pi, '_hf_cache_model_dir', private)
+
+
+# ---------------------------------------------------------------------------
 # Temp directory for config files (llama_config, etc.)
 # ---------------------------------------------------------------------------
 
