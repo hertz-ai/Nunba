@@ -786,11 +786,16 @@ class LlamaConfig:
         # never keep the close from reaching the manager, or the count of
         # starts under way never returns to 0 and the room stays held for
         # the whole session (review of 479c110b).
-        on_gpu = bool(started) and self._chat_model_goes_to_gpu()
+        on_gpu = False
         try:
-            vm.llm_start_ended(bool(started), on_gpu=on_gpu)
-        except Exception:
-            logger.warning("chat model placement not closed", exc_info=True)
+            on_gpu = bool(started) and self._chat_model_goes_to_gpu()
+        finally:
+            # Whatever the read did, the manager is told the start ended.
+            try:
+                vm.llm_start_ended(bool(started), on_gpu=on_gpu)
+            except Exception:
+                logger.warning("chat model placement not closed",
+                               exc_info=True)
 
     def _moe_args(self, model_path) -> list:
         """llama.cpp flags placing a mixture of experts' experts in RAM.

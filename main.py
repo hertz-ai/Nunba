@@ -841,7 +841,9 @@ def _say_chat_model_boot() -> bool:
             _chat_model_boot['config'] = cfg
         return said
     except Exception:
-        logging.debug("chat model placement not said at boot", exc_info=True)
+        logging.warning("chat model placement not said at boot: no GPU room "
+                        "is held for it until its own start says so",
+                        exc_info=True)
         return False
 
 
@@ -855,7 +857,17 @@ def _close_chat_model_boot(served: bool) -> None:
     try:
         _chat_model_boot['config']._chat_model_start_ended(served)
     except Exception:
-        logging.warning("chat model boot hold not closed", exc_info=True)
+        logging.warning("chat model boot hold not closed by its config; "
+                        "telling the manager directly", exc_info=True)
+        # The count of starts under way must come back down whatever failed
+        # above, or the room stays held for the session (rv_stt3 on
+        # 888b61c0).  Told as not started: nothing is known of where it
+        # landed, and measured free VRAM shows a model that did load.
+        try:
+            from integrations.service_tools.vram_manager import vram_manager
+            vram_manager.llm_start_ended(False)
+        except Exception:
+            logging.warning("chat model boot hold not closed", exc_info=True)
 
 
 def _platform_init_then_close_boot():

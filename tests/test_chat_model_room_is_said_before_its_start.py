@@ -283,6 +283,27 @@ def test_boots_close_builds_no_config_and_closes_once(vm, tmp_path):
     assert vm.llm_reserve_gb() == 0.0
 
 
+def test_a_boot_close_whose_config_fails_still_tells_the_manager(vm, tmp_path):
+    """rv_stt3 on 888b61c0: a failed close left (4.3 held, 1 start,
+    pending) for the session."""
+    cfg, _ = _config(vm, tmp_path)
+
+    def _init(ns):
+        ns['_chat_model_boot']['handed_over'] = True
+
+    ns, _ = _boot_block(lambda: cfg, _init)
+    assert vm.llm_reserve_gb() == HELD
+
+    def _broken(served):
+        raise RuntimeError('config gone')
+
+    cfg._chat_model_start_ended = _broken
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(vmod, 'vram_manager', vm, raising=False)
+        ns['_close_chat_model_boot'](True)
+    assert vm.llm_reserve_gb() == 0.0
+
+
 def test_boot_says_nothing_when_no_chat_model_boots(vm, tmp_path):
     cfg, _ = _config(vm, tmp_path)
     ns, order = _boot_block(lambda: cfg, lambda ns: None,
