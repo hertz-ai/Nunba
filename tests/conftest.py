@@ -68,6 +68,26 @@ _THE_PERSONS_HOME = _Path.home()
 
 
 @pytest.fixture(autouse=True)
+def _no_real_voice_venvs(monkeypatch):
+    """A test's engine never looks at the machine's real voice venvs.
+
+    A demoted voice whose install changed is import-checked in its own venv
+    (TTSEngine._recheck_repaired_voices).  Every test that builds an engine
+    with a demoted row would otherwise stat the real venv under the user's
+    Documents folder and start a real interpreter there.  With no install
+    seen on disk there is nothing to recheck; a test of the recheck gives
+    its own.
+    """
+    try:
+        import tts.tts_engine as _te
+        monkeypatch.setattr(_te, '_install_fingerprint',
+                            lambda backend, required_pkg: '')
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _private_weights_cache(tmp_path, monkeypatch):
     """Point setup's weights cache at this test's tmp dir unless the test
     gave a home folder of its own.

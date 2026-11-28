@@ -1554,6 +1554,35 @@ def _piper_has_voice(lang) -> bool:
         return False
 
 
+def _install_fingerprint(backend: str, required_pkg: str | None) -> str:
+    """What is on disk for this voice's package in its own venv, as a short
+    string that changes when the install changes: the package folder's and
+    its site-packages' modification stamps.  '' when the voice has no venv
+    of its own, the venv is not there, or the package folder is not.
+
+    Two stats and no import: this is the cheap question "did anything get
+    installed since I last looked", asked where the ladder skips a demoted
+    voice.  Whether the install WORKS is _probe_backend_runnable's question.
+    """
+    try:
+        if not required_pkg or not _is_venv_backend(backend):
+            return ''
+        from tts.backend_venv import venv_path
+        from tts.package_installer import registry_engine_id
+        root = venv_path(registry_engine_id(backend))
+        top = str(required_pkg).split('.')[0]
+        candidates = [root / 'Lib' / 'site-packages']
+        candidates.extend(sorted((root / 'lib').glob('python*/site-packages'))
+                          if (root / 'lib').is_dir() else [])
+        for site in candidates:
+            pkg = site / top
+            if pkg.is_dir():
+                return f"{pkg.stat().st_mtime_ns}:{site.stat().st_mtime_ns}"
+        return ''
+    except Exception:
+        return ''
+
+
 def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
     """Single-call probe: is this backend runnable right now?
 
@@ -1695,11 +1724,20 @@ class TTSEngine:
         # picked up automatically on the very next boot — discovery is
         # the ladder, persistence only suppresses known-bad rungs until
         # `_DEMOTION_TTL_SECONDS` expiry, schema bump, or admin reset.
+        # The install each voice was last put back on the ladder for
+        # (_recheck_repaired_voices), kept in tts_state.json so one install
+        # earns one fresh chance across restarts too.
+        self._lifted_on: dict[str, str] = {}
+        self._recheck_running = False
         try:
             with TTSEngine._state_lock:
                 self._load_persisted_demotions()
         except Exception as _he:
             logger.debug(f"TTS demotion hydrate skipped: {_he}")
+        try:
+            self._recheck_repaired_voices()
+        except Exception as _re:
+            logger.debug(f"TTS repaired-voice recheck skipped: {_re}")
         # A voice set aside for want of a key comes back when the key is
         # stored: the vault says so where it stores it.  Without HARTOS no
         # voice is ever set aside for a key.
@@ -2553,6 +2591,20 @@ class TTSEngine:
                     'first_demoted_at': _now,
                     'expires_at': _now + _DEMOTION_TTL_SECONDS,
                 })['needs_key'] = needed
+            # A voice already given its fresh chance on the install that is
+            # on disk now (_recheck_repaired_voices) is not given another
+            # until the install changes: a package that imports and still
+            # cannot speak would otherwise fail a person's line, be lifted,
+            # and fail again, a cold start each time.
+            seen = _install_fingerprint(
+                backend, self._get_required_package(backend))
+            if seen and self._lifted_on.get(backend) == seen:
+                import time as _time
+                _now = _time.time()
+                self._demotion_meta.setdefault(backend, {
+                    'first_demoted_at': _now,
+                    'expires_at': _now + _DEMOTION_TTL_SECONDS,
+                })['probed_on'] = seen
             try:
                 self._save_persisted_demotions()
             except Exception as _pe:
@@ -2611,6 +2663,99 @@ class TTSEngine:
     def _is_demoted(self, backend: str) -> bool:
         with self._state_lock:
             return backend in self._demoted_backends
+
+    def _repaired_voice_candidates(self) -> list[tuple[str, str, str]]:
+        """(backend, required package, install on disk now) for each demoted
+        voice whose install changed since it was last looked at.
+
+        Left out: a voice waiting for a key (storing the key brings it back),
+        a voice that ever spoke here (one failure does not demote those, and
+        a demotion they do get is about something other than the install),
+        and a voice with no package folder in a venv of its own.  Two stats
+        per demoted voice; no import, no subprocess."""
+        with self._state_lock:
+            rows = [(b, dict(self._demotion_meta.get(b) or {}),
+                     (self._voice_record.get(b) or {}).get('successes', 0))
+                    for b in self._demoted_backends]
+        found = []
+        for backend, meta, successes in rows:
+            if meta.get('needs_key') or successes:
+                continue
+            required = self._get_required_package(backend)
+            now_on_disk = _install_fingerprint(backend, required)
+            if not now_on_disk or now_on_disk == meta.get('probed_on'):
+                continue
+            found.append((backend, required, now_on_disk))
+        return found
+
+    def _recheck_repaired_voices(self) -> None:
+        """Give a demoted voice whose install was repaired its place back.
+
+        Live 28 Nov 2026: kokoro's worker died for a missing package, the
+        voice was demoted for 7 days, and 6 seconds later the worker's own
+        repair installed the package.  Nothing read the repair, so the voice
+        never spoke on that machine.
+
+        Called when the engine starts and where the ladder skips a demoted
+        voice.  The cheap question (did the install change) is asked here;
+        the real one (does the package import in the voice's own venv) runs
+        on a background thread, never on a reply and never holding up the
+        start.  A voice comes back only when the import works, and once per
+        install: a package that imports and still cannot speak is demoted
+        again with that install recorded, and stays out until it changes.
+        """
+        with self._state_lock:
+            if self._recheck_running:
+                return
+        candidates = self._repaired_voice_candidates()
+        if not candidates:
+            return
+        with self._state_lock:
+            if self._recheck_running:
+                return
+            self._recheck_running = True
+
+        def _probe_and_lift() -> None:
+            try:
+                for backend, required, on_disk in candidates:
+                    try:
+                        from tts.backend_venv import invalidate_venv_probe_cache
+                        from tts.package_installer import registry_engine_id
+                        invalidate_venv_probe_cache(registry_engine_id(backend))
+                    except Exception:
+                        pass
+                    works = _probe_backend_runnable(backend, required)
+                    with self._state_lock:
+                        if backend not in self._demoted_backends:
+                            continue
+                        if works:
+                            self._demoted_backends.discard(backend)
+                            self._demotion_meta.pop(backend, None)
+                            self._consecutive_failures[backend] = 0
+                            self._lifted_on[backend] = on_disk
+                        else:
+                            meta = self._demotion_meta.get(backend)
+                            if meta is not None:
+                                meta['probed_on'] = on_disk
+                        try:
+                            self._save_persisted_demotions()
+                        except Exception as _pe:
+                            logger.debug(f"TTS recheck persist skipped: {_pe}")
+                    if works:
+                        logger.info(
+                            f"TTS: {backend} is back on the ladder: "
+                            f"'{required}' imports from its venv now")
+                    else:
+                        logger.info(
+                            f"TTS: {backend} stays demoted: '{required}' is "
+                            f"on disk in its venv and does not import")
+            finally:
+                with self._state_lock:
+                    self._recheck_running = False
+
+        import threading as _threading
+        _threading.Thread(target=_probe_and_lift, daemon=True,
+                          name='tts-repaired-voice-recheck').start()
 
     def _has_good_record(self, backend: str) -> bool:
         """True when ``backend`` has spoken more lines on this machine than
@@ -2682,6 +2827,12 @@ class TTSEngine:
                 and backend not in (BACKEND_PIPER, BACKEND_NONE)
             }
 
+        lifted = data.get('lifted_on')
+        if isinstance(lifted, dict):
+            self._lifted_on = {
+                backend: fp for backend, fp in lifted.items()
+                if isinstance(backend, str) and isinstance(fp, str) and fp}
+
         persisted = data.get('demoted')
         if not isinstance(persisted, dict):
             return
@@ -2710,6 +2861,8 @@ class TTSEngine:
             }
             if isinstance(info.get('needs_key'), str) and info['needs_key']:
                 self._demotion_meta[backend]['needs_key'] = info['needs_key']
+            if isinstance(info.get('probed_on'), str) and info['probed_on']:
+                self._demotion_meta[backend]['probed_on'] = info['probed_on']
             hydrated.append(backend)
 
         if hydrated:
@@ -2764,10 +2917,13 @@ class TTSEngine:
                 }
                 if meta.get('needs_key'):
                     demoted_payload[backend]['needs_key'] = meta['needs_key']
+                if meta.get('probed_on'):
+                    demoted_payload[backend]['probed_on'] = meta['probed_on']
             payload = {
                 'schema': _TTS_STATE_SCHEMA,
                 'updated_at': now,
                 'demoted': demoted_payload,
+                'lifted_on': dict(self._lifted_on),
                 'spoken_languages': list(self._spoken_languages),
                 'voice_record': {
                     backend: dict(rec)
@@ -3107,6 +3263,12 @@ class TTSEngine:
                     f"Backend {backend} skipped: demoted this session "
                     f"({self._consecutive_failures.get(backend, 0)} failures)"
                 )
+                # Its install may have been repaired since it was demoted
+                # (two stats here; the import check runs in the background).
+                try:
+                    self._recheck_repaired_voices()
+                except Exception as _re:
+                    logger.debug(f"TTS repaired-voice recheck skipped: {_re}")
                 # Autonomous-recovery wiring (#TTS-demote-heal, 2026-05-28):
                 # a demoted backend doesn't just get skipped — we kick the
                 # existing auto-install path, which probes for fresh
