@@ -160,3 +160,54 @@ def test_a_manager_that_cannot_say_is_asked_as_before():
     from tts.tts_engine import TTSEngine
     assert TTSEngine._a_swap_could_make_room(
         types.SimpleNamespace(), 'a_voice') is True
+
+
+# ── The same rule through the real gate (review rv_tts2 of bd9116ab) ──
+
+def _gate(vm, monkeypatch, need_gb, total_gb=8.0):
+    """TTSEngine._vram_allows for a GPU-only voice needing ``need_gb``, with
+    a lifecycle manager that records every unload it is asked for."""
+    import integrations.service_tools.model_lifecycle as mlmod
+
+    import tts.tts_engine as te
+    asked = []
+
+    class _Lifecycle:
+        def request_swap(self, needed_model, **kw):
+            asked.append(needed_model)
+            return True
+
+    vm.get_total_vram = lambda: total_gb
+    monkeypatch.setitem(vmod.VRAM_BUDGETS, 'a_voice', (need_gb, need_gb))
+    monkeypatch.setattr(vmod, 'vram_manager', vm)
+    monkeypatch.setattr(mlmod, 'get_model_lifecycle_manager', _Lifecycle)
+    monkeypatch.setattr(te, '_runs_on_cpu', lambda backend: False)
+    engine = te.TTSEngine.__new__(te.TTSEngine)
+    monkeypatch.setattr(te.TTSEngine, '_get_vram_tool_name',
+                        classmethod(lambda cls, backend: 'a_voice'))
+    return engine._vram_allows('some_gpu_voice'), asked
+
+
+def test_the_gate_unloads_nothing_when_the_held_room_rules_the_voice_out(
+        vm, monkeypatch, caplog):
+    import tts.tts_engine as te
+    vm.expect_llm_on_gpu()
+    with caplog.at_level('INFO', logger=te.logger.name):
+        allowed, asked = _gate(vm, monkeypatch, 3.8)
+    assert allowed is False
+    assert asked == []                      # no working voice was unloaded
+    assert any('room held for the chat model' in r.getMessage()
+               for r in caplog.records)
+
+
+def test_the_gate_still_asks_for_an_unload_that_could_help(vm, monkeypatch):
+    vm.expect_llm_on_gpu()
+    vm.get_free_vram = lambda: 5.0          # 0.7 GB left beside the held room
+    _, asked = _gate(vm, monkeypatch, 3.0)
+    assert asked == ['a_voice']
+
+
+def test_the_gate_asks_as_before_when_no_room_is_held(vm, monkeypatch):
+    vm.get_free_vram = lambda: 1.0
+    _, asked = _gate(vm, monkeypatch, 3.8)
+    assert asked == ['a_voice']

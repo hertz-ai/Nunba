@@ -1771,6 +1771,15 @@ KIDS_VOICE_MAP = {
 }
 
 
+def _named_language(value):
+    """The language a caller named, or None.  Only a non-blank string names
+    one: a number or a blank reached the engine as a language, raised in
+    the segmenter, and was then kept as the shared engine's language."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def tts_kids_quick():
     """
     POST /api/social/tts/quick
@@ -1788,7 +1797,7 @@ def tts_kids_quick():
         voice = data.get("voice", "kids-friendly")
         # The language the caller names picks the voice, as on /tts/synthesize;
         # left out, the engine's own choice stands.
-        language = data.get("language") or None
+        language = _named_language(data.get("language"))
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1842,8 +1851,15 @@ def tts_kids_quick():
             def _piper_worker():
                 try:
                     from tts.piper_tts import synthesize_text as _piper_synth
+                    from tts.piper_tts import voice_for_lang as _piper_voice
+                    # The named language picks Piper's voice too.  Piper has
+                    # none for some languages (Tamil, Malayalam): voice_for_lang
+                    # raises, and the card gets the "warming up" answer below
+                    # instead of the words read in an English voice.
                     _kids_box2['path'] = _piper_synth(
-                        text, voice_id=None, speed=speed)
+                        text,
+                        voice_id=_piper_voice(language) if language else None,
+                        speed=speed)
                 except Exception as _pe:
                     _kids_box2['err'] = str(_pe)
                 finally:
@@ -1904,7 +1920,7 @@ def tts_kids_submit():
         voice = data.get("voice", "kids-friendly")
         # The language the caller names picks the voice, as on /tts/synthesize;
         # left out, the engine's own choice stands.
-        language = data.get("language") or None
+        language = _named_language(data.get("language"))
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):

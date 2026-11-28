@@ -2019,8 +2019,12 @@ class TTSEngine:
                 # room is held back (vram_manager.llm_reserve_gb), and at
                 # boot nothing else is loaded: the swap would unload a
                 # working voice and this one would still be refused.
-                evicted = (self._a_swap_could_make_room(vram_manager, tool_name)
-                           and mlm.request_swap(needed_model=tool_name))
+                could_help = self._a_swap_could_make_room(vram_manager, tool_name)
+                if not could_help:
+                    logger.info(
+                        f"Backend {backend}: no model unloaded for {tool_name}; "
+                        f"the room held for the chat model alone rules it out")
+                evicted = could_help and mlm.request_swap(needed_model=tool_name)
                 if evicted and vram_manager.can_fit(tool_name):
                     logger.info(
                         f"Backend {backend}: VRAM tight, evicted an idle "

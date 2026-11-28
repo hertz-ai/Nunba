@@ -79,3 +79,49 @@ def test_submit_passes_the_named_language(client, asked):
     assert r.get_json()['success'] is True
     _wait_for_one(asked)
     assert asked == [{'text': 'गेंद', 'language': 'hi'}]
+
+
+# ── Review rv_tts2 of a9ff19f7 ────────────────────────────────────────
+
+@pytest.mark.parametrize('not_a_language', [5, '   ', [], {'a': 1}, True])
+def test_only_a_non_blank_string_names_a_language(client, asked, not_a_language):
+    client.post('/tts/quick', json={'text': 'ball', 'language': not_a_language})
+    assert asked[0]['language'] is None
+
+
+def test_a_named_language_is_trimmed(client, asked):
+    client.post('/tts/quick', json={'text': 'ball', 'language': ' hi '})
+    assert asked[0]['language'] == 'hi'
+
+
+@pytest.fixture
+def piper(monkeypatch):
+    """The engine gives nothing, so the quick route falls back to Piper."""
+    import tts.piper_tts as pp
+    said = []
+    monkeypatch.setattr(cr, 'TTS_AVAILABLE', True)
+    monkeypatch.setattr(cr, 'synthesize_text', lambda *a, **k: None,
+                        raising=False)
+    monkeypatch.setattr(pp, 'synthesize_text',
+                        lambda text, voice_id=None, speed=1.0:
+                        said.append(voice_id) or None)
+    return said
+
+
+def test_the_piper_fallback_speaks_in_the_named_languages_voice(client, piper):
+    import tts.piper_tts as pp
+    client.post('/tts/quick', json={'text': 'गेंद', 'language': 'hi'})
+    assert piper == [pp.voice_for_lang('hi')]
+
+
+def test_the_piper_fallback_is_not_used_where_piper_has_no_voice(client, piper):
+    """Tamil: Piper ships no voice, so the card is told to try again instead
+    of hearing Tamil words in an English voice."""
+    r = client.post('/tts/quick', json={'text': 'பந்து', 'language': 'ta'})
+    assert piper == []
+    assert r.status_code == 202 and r.get_json()['success'] is False
+
+
+def test_the_piper_fallback_without_a_language_is_as_before(client, piper):
+    client.post('/tts/quick', json={'text': 'ball'})
+    assert piper == [None]
