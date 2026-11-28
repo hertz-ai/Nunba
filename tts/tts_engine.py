@@ -5006,6 +5006,17 @@ def get_tts_engine(**kwargs) -> TTSEngine:
         return _engine
 
 
+def why_no_voice(language) -> tuple[list[dict[str, Any]], str]:
+    """Why no voice is speaking ``language`` right now, as the engine that
+    just tried knows it: (_set_aside_for, the same in words).  Reads only:
+    with no engine made yet there is nothing known, and none is made here."""
+    engine = _engine
+    if engine is None:
+        return [], ''
+    set_aside = engine._set_aside_for(language)
+    return set_aside, engine._say_set_aside(set_aside)
+
+
 def synthesize_text(text: str,
                     voice: str | None = None,
                     speed: float = 1.0,

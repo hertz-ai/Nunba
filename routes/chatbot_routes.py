@@ -1377,6 +1377,26 @@ def tts_synthesize():
                 download_name="speech.wav"
             )
         else:
+            # No audio.  When the ladder knows why (voices demoted, out of
+            # GPU memory, failed on this line) that is "no voice available
+            # right now", which the caller can show and retry later, not a
+            # server fault.  Live 28 Nov 2026: Japanese answered a bare 500
+            # "Synthesis failed" while the log held the whole reason.
+            lang = language or detect_language(text)
+            set_aside = []
+            reason = ''
+            try:
+                from tts.tts_engine import why_no_voice
+                set_aside, reason = why_no_voice(lang)
+            except Exception:
+                logger.debug("tts_synthesize: no set-aside reason",
+                             exc_info=True)
+            if set_aside:
+                return jsonify({"error": "No voice available",
+                                "language": lang,
+                                "reason": reason,
+                                "set_aside": set_aside,
+                                "spoken_text": spoken}), 503
             return jsonify({"error": "Synthesis failed",
                             "spoken_text": spoken}), 500
 
