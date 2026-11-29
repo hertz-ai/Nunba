@@ -2054,24 +2054,35 @@ def voice_transcribe():
         # while not forcing English on opportunistic multilingual use.
         _pref_lang = request.form.get('preferred_lang') or request.args.get('preferred_lang')
         _should_hint = bool(_pref_lang) and _pref_lang.split('-')[0].lower() not in ('', 'en', 'auto')
-        # Preferred path: in-process faster-whisper call.  Avoids the
-        # ToolWorker subprocess, which can't start under cx_Freeze on macOS
-        # (frozen binary has no `-m module` entry — single-instance guard
-        # re-fires and the worker exits 0 before the model loads).
-        _in_proc = None
-        try:
-            _in_proc = _faster_whisper_transcribe(
-                tmp.name, language=_pref_lang if _should_hint else None
-            )
-        except Exception as _fw_err:
-            logger.warning(f"In-process faster-whisper failed, falling back: {_fw_err}")
-        if _in_proc:
-            result = json.loads(_in_proc)
-        else:
-            result = json.loads(
-                whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
-                else whisper_transcribe(tmp.name)
-            )
+        # ONE Whisper: the STT worker, the copy every other caller uses.
+        # This route used to decode in this process first and always, so
+        # on Windows the GPU held two 'small' models, one in Nunba.exe and
+        # one in the worker (measured 2026-11-29: 795 MiB each), and a mic
+        # turn from the page skipped the worker's post-filter and its
+        # audit-trail line.
+        #
+        # The decode in this process stays for the one case it was added
+        # for: a build whose worker cannot START (cx_Freeze on macOS: the
+        # frozen binary has no `-m module` entry, the single-instance guard
+        # re-fires and the worker exits 0 before the model loads).  Then no
+        # worker holds a model, so this is still one copy.  A worker that
+        # started and then failed or crashed is NOT retried here: what
+        # killed it would run inside the app.
+        result = json.loads(
+            whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
+            else whisper_transcribe(tmp.name)
+        )
+        if result.get('start_failed'):
+            _in_proc = None
+            try:
+                _in_proc = _faster_whisper_transcribe(
+                    tmp.name, language=_pref_lang if _should_hint else None
+                )
+            except Exception as _fw_err:
+                logger.warning(
+                    f"STT worker did not start and the in-process decode failed: {_fw_err}")
+            if _in_proc:
+                result = json.loads(_in_proc)
 
         # Sync STT model state with catalog on first successful transcribe
         try:
