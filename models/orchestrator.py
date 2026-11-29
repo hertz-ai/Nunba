@@ -874,7 +874,7 @@ class VLMLoader(ModelLoader):
 
     def load(self, entry: ModelEntry, run_mode: str) -> bool:
         if entry.id == self.CAPTION_ROW:
-            return self._load_caption_server(entry)
+            return self._load_caption_server(entry, run_mode)
         svc = self._get_service()
         if svc is None:
             entry.loaded = False
@@ -895,13 +895,26 @@ class VLMLoader(ModelLoader):
             entry.error = str(e)
             return False
 
-    def _load_caption_server(self, entry: ModelEntry) -> bool:
+    def _load_caption_server(self, entry: ModelEntry, run_mode: str = 'gpu') -> bool:
         """Start the 0.8B caption server on its port (idempotent: a serving server is
         reused).  The camera pipeline is started too when it is not running, as a load
-        of this row always did (its backend then uses the server)."""
+        of this row always did (its backend then uses the server).
+
+        start_caption_server has no CPU mode: where it puts the layers on the GPU (the
+        same condition its command line uses), a fit that said "not on the GPU" is a
+        refusal, not a start that squeezes the main model off the GPU."""
         from llama.llama_config import LlamaConfig
         try:
-            ok = LlamaConfig().start_caption_server(port=self._caption_port())
+            cfg = LlamaConfig()
+            on_gpu = bool(cfg.config.get('use_gpu', True)
+                          and getattr(cfg.installer, 'binary_supports_gpu', False)
+                          and getattr(cfg.installer, 'gpu_available', None) == 'cuda')
+            if on_gpu and run_mode != 'gpu' and not self.is_loaded(entry):
+                entry.loaded = False
+                entry.error = 'No GPU room for the caption server'
+                logger.info(f"Caption server not started: no GPU room ({run_mode})")
+                return False
+            ok = cfg.start_caption_server(port=self._caption_port())
         except Exception as e:
             logger.error(f"Caption server start failed: {e}")
             ok = False

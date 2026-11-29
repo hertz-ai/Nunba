@@ -746,21 +746,44 @@ def _deferred_platform_init():
         # Said before this thread started, and no boot follows: closed here.
         _close_chat_model_boot(False)
 
-    if _boot_draft:
-        def _boot_caption_server():
+    def _boot_caption_server():
+        """Start the 0.8B caption server through the orchestrator: its catalog row
+        (vlm-qwen08b) and that row's loader, so the row's fit check decides and the
+        catalog knows the server is up.  Only when no orchestrator answers is the
+        raw start used, as before."""
+        port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
+        try:
             try:
-                from llama.llama_config import LlamaConfig
-                port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
-                ok = LlamaConfig().start_caption_server(port=port)
-                if ok:
-                    logging.info(f"Caption server (0.8B) pre-started at boot on port {port}")
-                else:
-                    logging.warning(
-                        "Caption server (0.8B) pre-start at boot failed — it "
-                        "is tried again on the vision service's first request")
+                from integrations.service_tools.model_orchestrator import get_orchestrator
+                orch = get_orchestrator()
             except Exception as e:
-                logging.warning(f"Caption server (0.8B) pre-start at boot failed: {e}")
+                logging.warning(f"Caption server (0.8B): no orchestrator ({e}); raw start")
+                orch = None
+            if orch is not None:
+                entry = orch.load('vlm-qwen08b')
+                ok = bool(entry is not None and entry.loaded)
+            else:
+                from llama.llama_config import LlamaConfig
+                ok = LlamaConfig().start_caption_server(port=port)
+            if ok:
+                logging.info(f"Caption server (0.8B) pre-started at boot on port {port}")
+            else:
+                logging.warning(
+                    "Caption server (0.8B) pre-start at boot did not start it (no "
+                    "room, or it failed) — it is tried again on the vision "
+                    "service's first request")
+        except Exception as e:
+            logging.warning(f"Caption server (0.8B) pre-start at boot failed: {e}")
 
+    # The 0.8B is the vision caption model and the smallest model, up early (owner
+    # 2026-11-29: "the smallest model we start early for even having any intelligence at
+    # all").  Where the draft gate above says yes, it starts beside the main model, as
+    # before.  Where it says no - its language and voice rules were for the 0.8B as a
+    # speculative draft, which it no longer is - it starts right after the main model is up
+    # (the main boot thread below), when the fit check sees the main model's real use and
+    # so never squeezes it off the GPU.  HEVOLVE_DRAFT_FIRST=0 still turns it off.
+    _caption_after_main = (not _boot_draft) and _draft_env != '0'
+    if _boot_draft:
         threading.Thread(target=_boot_caption_server, daemon=True,
                          name='caption-server-boot').start()
 
@@ -816,6 +839,9 @@ def _deferred_platform_init():
             finally:
                 # Whatever happened above, what boot said is closed once.
                 _close_chat_model_boot(_served)
+                if _served and _caption_after_main:
+                    threading.Thread(target=_boot_caption_server, daemon=True,
+                                     name='caption-server-boot').start()
 
         threading.Thread(target=_boot_main_server, daemon=True,
                          name='main-llm-boot').start()

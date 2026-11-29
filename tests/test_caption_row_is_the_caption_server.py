@@ -100,6 +100,55 @@ def test_any_other_vlm_row_still_starts_and_stops_the_camera_pipeline():
     assert not llama.return_value.stop_caption_server.called
 
 
+def _cuda_llama(serving=False):
+    cls = _llama()
+    inst = cls.return_value
+    inst.config = {'use_gpu': True}
+    inst.installer.binary_supports_gpu = True
+    inst.installer.gpu_available = 'cuda'
+    return cls
+
+
+def test_no_gpu_room_is_a_refusal_not_a_start_that_squeezes_the_main_model():
+    """start_caption_server has no CPU mode (-ngl 99 on CUDA): a fit of 'cpu'
+    must not start it on the GPU beside the main model."""
+    llama, svc = _cuda_llama(), MagicMock(_running=True)
+    entry = _entry('vlm-qwen08b')
+    with patch('llama.llama_config.LlamaConfig', llama), \
+            patch.object(VLMLoader, '_get_service', return_value=svc), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=False):
+        assert VLMLoader().load(entry, 'cpu') is False
+
+    assert not llama.return_value.start_caption_server.called
+    assert entry.loaded is False and entry.error
+
+
+def test_a_load_of_a_server_already_up_is_idempotent():
+    """Owner 2026-11-29: every model load idempotent.  A serving caption server
+    is reused whatever the fit says (start_caption_server answers 'already
+    running' by its port probe and lock) - never refused, never a second one."""
+    llama, svc = _cuda_llama(), MagicMock(_running=True)
+    entry = _entry('vlm-qwen08b')
+    with patch('llama.llama_config.LlamaConfig', llama), \
+            patch.object(VLMLoader, '_get_service', return_value=svc), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=True):
+        assert VLMLoader().load(entry, 'cpu') is True
+        assert VLMLoader().load(entry, 'gpu') is True
+
+    assert entry.loaded is True
+
+
+def test_boot_starts_the_caption_server_through_the_orchestrator_after_the_main_model():
+    """The boot pre-start goes through orch.load('vlm-qwen08b') (the row's fit
+    and loader), and where the draft gate says no it runs once the main model
+    is up - not only on the camera's first frame (#16: lang=ta, tts=None gated
+    it off and no frame came, so the 0.8B never started)."""
+    src = open(os.path.join(_NUNBA, 'main.py'), encoding='utf-8').read()
+    assert "orch.load('vlm-qwen08b')" in src
+    assert '_caption_after_main = (not _boot_draft)' in src
+    assert 'if _served and _caption_after_main:' in src
+
+
 def test_the_caption_row_is_loaded_exactly_while_its_server_answers():
     entry = _entry('vlm-qwen08b')
     with patch('llama.llama_config.LlamaConfig', _llama()):
