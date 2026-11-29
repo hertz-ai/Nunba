@@ -234,6 +234,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
+  // What the always-on mic is hearing right now, shown as a muted row at the
+  // end of the chat while the person speaks.  Since 2026-11-25 (d5b850d4)
+  // that mic never writes into the composer, and the composer was the only
+  // place live words were shown, so a person saw nothing until the turn was
+  // sent (owner 2026-11-29).  Never stored, never sent; '' when nothing is
+  // being said.
+  const [liveHeard, setLiveHeard] = useState('');
   const [pdffileUrl, setpdfFileUrl] = useState(null);
   const [pdfFile, setPdfFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState();
@@ -3798,12 +3805,18 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               lastNotice = '';
               if (data.is_final) {
                 const words = micTurnText(data.text);
-                if (!words) return;
+                if (!words) {
+                  // Nothing of this final is a turn: the live row goes back
+                  // to what is kept so far.
+                  if (unprompted) setLiveHeard(fullText);
+                  return;
+                }
                 fullText += (fullText ? ' ' : '') + words;
                 // A clicked mic fills the input box as before.  The open mic
                 // never writes there (the person may be typing): its words
                 // go as the turn's own text.
                 if (!unprompted) setInputMessage(fullText);
+                else setLiveHeard(fullText);
                 // Auto-send after 1s of silence (fast conversational flow),
                 // marked open_mic when the page opened this mic.
                 clearTimeout(autoSendTimer);
@@ -3811,12 +3824,19 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   if (fullText.trim() && handleSendRef.current) {
                     handleSendRef.current({ openMic: unprompted, text: fullText });
                     fullText = '';
+                    // The turn's own bubble takes the live row's place.
+                    if (unprompted) setLiveHeard('');
                   }
                 }, 1000);
               } else if (!unprompted) {
                 // Interim — show current full + interim.  Not for a mic the
                 // page opened: room speech would fill the composer.
                 setInputMessage(fullText + (fullText ? ' ' : '') + data.text.trim());
+              } else {
+                // The open mic's interim: on screen in the chat's live row.
+                // The agent's own voice never gets here (the gate below
+                // sends none of it to the speech server).
+                setLiveHeard(fullText + (fullText ? ' ' : '') + data.text.trim());
               }
             }
           } catch { /* ignore malformed messages */ }
@@ -3824,6 +3844,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         const onGiveUp = () => {
           stopAudio();
           clearTimeout(autoSendTimer);
+          if (unprompted) setLiveHeard('');
           if (fullText.trim() && handleSendRef.current) {
             handleSendRef.current({ openMic: unprompted, text: fullText });
             fullText = '';
@@ -3943,6 +3964,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // finish() also ends any reconnect in progress.
             link.finish(500, () => {
               clearTimeout(autoSendTimer);
+              if (unprompted) setLiveHeard('');
               if (fullText.trim() && handleSendRef.current) {
                 handleSendRef.current();
                 fullText = '';
@@ -4013,9 +4035,22 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         if (unprompted) {
           // A mic the page opened: no partial speech in the composer (same
           // rule as the Whisper tier); its finals are sent marked open_mic.
-          if (!newFinal) return;
+          if (!newFinal) {
+            // Its interim goes to the chat's live row.  This tier has no
+            // audio gate of its own, so the same test the Whisper tier's
+            // gate uses keeps the agent's own voice out of the row.
+            const live = interim.trim();
+            if (live && !hearsAgentVoice(ttsActiveRef.current, agentVoiceEndedAtRef.current,
+                                         Date.now(), agentVoiceTailMs())) {
+              setLiveHeard(committedText + (committedText ? ' ' : '') + live);
+            }
+            return;
+          }
           const words = micTurnText(newFinal);
-          if (!words) return;
+          if (!words) {
+            setLiveHeard(committedText);
+            return;
+          }
           // Chrome's finals carry their own leading space; the words are
           // trimmed, so two finals need one between.
           newFinal = (committedText ? ' ' : '') + words;
@@ -4023,8 +4058,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         }
         if (newFinal) committedText += newFinal;
         // The open mic never writes into or clears the input box (the person
-        // may be typing): its words go as the turn's own text.
+        // may be typing): its words go as the turn's own text, and show in
+        // the chat's live row until they are sent.
         if (!unprompted) setInputMessage(committedText + interim);
+        else setLiveHeard(committedText);
 
         // Re-arm autosend only when THIS event delivered new final text.
         if (newFinal) {
@@ -4034,6 +4071,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               handleSendRef.current({ openMic: unprompted, text: committedText });
               committedText = '';
               if (!unprompted) setInputMessage('');
+              else setLiveHeard('');
             }
           }, 1000);
         }
@@ -4060,6 +4098,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
       recognition.onend = () => {
         clearTimeout(autoSendTimer);
+        if (unprompted) setLiveHeard('');
         if (committedText.trim() && handleSendRef.current) {
           handleSendRef.current({ openMic: unprompted, text: committedText });
           committedText = '';
@@ -6332,6 +6371,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   latestThinkingText={latestThinkingText}
                   showThinkingTraces={showThinkingTraces}
                   askStates={askStates}
+                  liveHeard={liveHeard}
                 />
               )}
             </div>

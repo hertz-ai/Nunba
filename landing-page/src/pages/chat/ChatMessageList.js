@@ -219,6 +219,7 @@ const ChatMessageList = ({
   idleVideoUrl,
   progress,
   messagesEndRef,
+  liveHeard,
   onPdfClick,
   onImageClick,
   onImgError,
@@ -922,6 +923,19 @@ const ChatMessageList = ({
           </div>
         );
       })}
+
+      {liveHeard ? (
+        // What the always-on mic is hearing right now: the person's bubble,
+        // muted as an overheard line is, with no verdict on it yet.  It is
+        // not a message: the turn's own bubble replaces it when it is sent.
+        <div
+          data-testid="live-heard"
+          className="rounded-lg p-6 shadow-sm overflow-visible"
+          style={{maxWidth: '100%', backgroundColor: '#EFEAAA', color: '#000000', opacity: 0.6}}
+        >
+          <div className="text-black font-bold">{liveHeard}</div>
+        </div>
+      ) : null}
 
       <ThinkingHourglassRow
         isRequestInFlight={isRequestInFlight}

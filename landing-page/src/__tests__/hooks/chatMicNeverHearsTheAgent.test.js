@@ -102,7 +102,7 @@ function fakeAudio({rate = 16000, outputLatency, baseLatency, inputLatency} = {}
 }
 
 const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'unprompted',
-  'setInputMessage', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
+  'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
 
@@ -121,6 +121,7 @@ async function chatPage(graph, voice = voiceState(), {unprompted = true} = {}) {
     micTurnText,
     unprompted,
     setInputMessage: () => {},
+    setLiveHeard: () => {},
     handleSendRef: {current: () => {}},
     openSttLink,
     sttConfigMessage,

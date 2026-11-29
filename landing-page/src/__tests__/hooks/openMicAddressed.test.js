@@ -31,7 +31,7 @@
  *   npx react-scripts test --watchAll=false src/__tests__/hooks/openMicAddressed.test.js
  */
 const {
-  addressedToNunba, micTurnText, OPEN_MIC_CUE, HEARD_NOT_FOR_ME,
+  addressedToNunba, micTurnText, OPEN_MIC_CUE, HEARD_NOT_FOR_ME, hearsAgentVoice, agentVoiceTailMs,
 } = require('../../hooks/useSpeechRecognition');
 
 const fs = require('fs');
@@ -107,7 +107,10 @@ function cut(src, start, end) {
 // was told about each (marks).  Timers run only when flushed, so "1 s of
 // silence" is a flush.
 function pageStubs() {
-  const page = { composer: [], sent: [], marks: [], logs: [], toasts: [] };
+  const page = { composer: [], live: [], sent: [], marks: [], logs: [], toasts: [],
+    ttsActiveRef: { current: false }, agentVoiceEndedAtRef: { current: null } };
+  // The chat's live row, as the person would see it change.
+  page.setLiveHeard = (v) => { page.live.push(v); };
   const timers = new Map();
   let nextTimer = 0;
   page.setInputMessage = (v) => { page.composer.push(v); };
@@ -128,9 +131,11 @@ function pageStubs() {
 }
 
 const TIER_ARGS = ['micTurnText', 'unprompted', 'setInputMessage',
-  'handleSendRef', 'setTimeout', 'clearTimeout', 'console'];
+  'handleSendRef', 'setTimeout', 'clearTimeout', 'console',
+  'setLiveHeard', 'hearsAgentVoice', 'agentVoiceTailMs', 'ttsActiveRef', 'agentVoiceEndedAtRef'];
 const tierArgs = (page, unprompted) => [micTurnText, unprompted,
-  page.setInputMessage, page.handleSendRef, page.setTimeout, page.clearTimeout, page.console];
+  page.setInputMessage, page.handleSendRef, page.setTimeout, page.clearTimeout, page.console,
+  page.setLiveHeard, hearsAgentVoice, agentVoiceTailMs, page.ttsActiveRef, page.agentVoiceEndedAtRef];
 
 // Tier 1: the streaming-Whisper socket's onmessage.
 function whisperMic(unprompted) {
@@ -433,4 +438,57 @@ describe('the "Hey Nunba" listener', () => {
   test.each(['Hey Nunba.', 'the nunbas are here', ...ROOM_SPEECH])('sends nothing: %s', (said) => {
     expect(wake(said)).toEqual([]);
   });
+});
+
+// ── The open mic shows the person's words while they speak ──────────────────
+// Owner 2026-11-29: live transcription was no longer shown.  Since d5b850d4
+// (2026-11-25) the mic the page opens never writes into the composer, and
+// the composer was the only place interim words were drawn, so a person saw
+// nothing until the turn was sent.  The words now show in the chat's live
+// row (Demopage liveHeard, drawn by ChatMessageList) and never in the box.
+describe.each([
+  ['Whisper tier', whisperMic,
+    (page) => page.hear(['can you', false], ['can you hear', false], ['Can you hear me?', true])],
+  ['Web Speech tier', webSpeechMic,
+    (page) => page.hear([['can you', false]], [['can you hear', false]], [['Can you hear me?', true]])],
+])('the live row, %s', (_tier, mic, speak) => {
+  test('an open-mic interim shows on screen and never changes the box', () => {
+    const page = mic(true);
+    page.composer.push(TYPED);
+    speak(page);
+    expect(page.live.slice(0, 2)).toEqual(['can you', 'can you hear']);
+    expect(page.composer).toEqual([TYPED]);
+  });
+
+  test('the final settles into one sent turn and the live row is cleared', () => {
+    const page = speak(mic(true));
+    expect(page.sent).toEqual(['Can you hear me?']);
+    expect(page.live[page.live.length - 2]).toBe('Can you hear me?');
+    expect(page.live[page.live.length - 1]).toBe('');
+  });
+
+  test('a clicked mic still fills the box and never draws the live row', () => {
+    const page = speak(mic(false));
+    expect(page.live).toEqual([]);
+    expect(page.composer.slice(0, 2)).toEqual(['can you', 'can you hear']);
+  });
+});
+
+test('Web Speech tier: an interim heard while the agent speaks is not shown as the person\'s words', () => {
+  const page = webSpeechMic(true);
+  page.ttsActiveRef.current = true;
+  page.hear([['well done, try again', false]]);
+  expect(page.live).toEqual([]);
+  page.ttsActiveRef.current = false;
+  page.hear([['okay', false]]);
+  expect(page.live).toEqual(['okay']);
+});
+
+test('the chat list draws the live row from the page\'s liveHeard, outside the messages', () => {
+  const list = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'chat', 'ChatMessageList.js'), 'utf8');
+  expect(list).toContain('data-testid="live-heard"');
+  expect(SRC).toContain('liveHeard={liveHeard}');
+  // Every clear and every write goes through the one setter; the open mic
+  // still has no write to the composer.
+  expect(SRC.split('setLiveHeard(').length - 1).toBeGreaterThanOrEqual(9);
 });

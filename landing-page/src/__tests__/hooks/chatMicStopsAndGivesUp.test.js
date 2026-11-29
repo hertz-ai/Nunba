@@ -79,7 +79,7 @@ function fakeAudio() {
 }
 
 const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'unprompted',
-  'notAddressed', 'setInputMessage', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
+  'notAddressed', 'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
 
@@ -89,6 +89,7 @@ function chatPage({unprompted = false, userId = '42'} = {}) {
   const page = {
     audio,
     composer: [],
+    live: [],
     sent: [],
     recording: [],
     toasts: [],
@@ -104,6 +105,7 @@ function chatPage({unprompted = false, userId = '42'} = {}) {
     unprompted,
     notAddressed: () => {},
     setInputMessage: (v) => page.composer.push(v),
+    setLiveHeard: (v) => page.live.push(v),
     handleSendRef: {current: () => page.sent.push(page.composer[page.composer.length - 1])},
     openSttLink,
     sttConfigMessage,
