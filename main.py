@@ -646,7 +646,7 @@ def _deferred_platform_init():
     except Exception as e:
         logging.warning(f"Local subscribers bootstrap skipped: {e}")
 
-    # Subscribe to HARTOS caption server events (lazy start/stop 0.8B VLM)
+    # Subscribe to HARTOS caption server events (lazy start of the 0.8B VLM)
     try:
         from core.platform.registry import get_registry
         bus = get_registry().get('events')

@@ -64,12 +64,29 @@ def test_unloading_the_caption_row_stops_the_server_not_the_camera_pipeline():
     entry = _entry('vlm-qwen08b')
     entry.loaded = True
     with patch('llama.llama_config.LlamaConfig', llama), \
-            patch.object(VLMLoader, '_get_service', return_value=svc):
+            patch.object(VLMLoader, '_get_service', return_value=svc), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=False):
         VLMLoader().unload(entry)
 
     llama.return_value.stop_caption_server.assert_called_once_with(port=PORT)
     assert not svc.stop.called, 'unloading the caption row stopped the camera pipeline'
     assert entry.loaded is False
+
+
+def test_a_stop_that_could_not_act_leaves_the_row_loaded():
+    """macOS without root cannot read the socket table, so the stop does
+    nothing; the row must not read unloaded while :8081 still serves
+    (review rv_capstop nit 3, the 15:57 symptom)."""
+    llama, svc = _llama(), MagicMock(_running=True)
+    entry = _entry('vlm-qwen08b')
+    entry.loaded = True
+    with patch('llama.llama_config.LlamaConfig', llama), \
+            patch.object(VLMLoader, '_get_service', return_value=svc), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=True):
+        VLMLoader().unload(entry)
+
+    assert entry.loaded is True
+    assert entry.error
 
 
 def test_any_other_vlm_row_still_starts_and_stops_the_camera_pipeline():

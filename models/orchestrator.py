@@ -927,12 +927,19 @@ class VLMLoader(ModelLoader):
             from llama.llama_config import LlamaConfig
             try:
                 LlamaConfig().stop_caption_server(port=self._caption_port())
-                entry.loaded = False
-                entry.error = None
-                logger.info(f"Caption server unloaded ({entry.id})")
             except Exception as e:
                 logger.warning(f"Caption server stop failed: {e}")
-                entry.error = str(e)
+            # Unloaded only once the server no longer answers: a stop that could
+            # not act (macOS without root cannot read the socket table; another
+            # user's process) must not mark the row unloaded while :8081 serves,
+            # the 15:57 symptom again (review rv_capstop nit 3).
+            if self.is_loaded(entry):
+                entry.error = 'Caption server is still serving after the stop'
+                logger.warning(f"Caption server still serving after the stop ({entry.id})")
+                return
+            entry.loaded = False
+            entry.error = None
+            logger.info(f"Caption server unloaded ({entry.id})")
             return
         svc = self._get_service()
         if svc is None:
