@@ -91,6 +91,7 @@ import {scheduleLoadingRetry} from '../utils/loadingRetry';
 // ── Extracted sub-components ──
 import AgentPersonaLabel from '../components/chat/AgentPersonaLabel';
 import GpuTierBadge from '../components/chat/GpuTierBadge';
+import SetupBanner from '../components/chat/SetupBanner';
 import NotificationBell from '../components/Common/NotificationBell';
 import AgentSidebar from './chat/AgentSidebar';
 import PdfViewer from './chat/PdfViewer';
@@ -6088,6 +6089,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 <NotificationBell />
                 <GpuTierBadge />
               </div>
+              {/* "Nunba is still setting up" — chat still loading or a setup
+                  job still running; names what, then says ready and goes
+                  away (components/chat/SetupBanner.jsx). */}
+              <SetupBanner messages={messages} />
               {messages.length === 0 ? (
                 <>
                   {guestNameConflict && (
