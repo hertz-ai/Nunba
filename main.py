@@ -4522,8 +4522,22 @@ def backend_health():
     from core.gpu_tier import classify as _classify_tier
     gpu_tier = _classify_tier(vram_total, cuda_available).value
 
+    # Whether chat is served by HARTOS yet, or still by the warm-up fallback
+    # (routes/hartos_backend_adapter: "HARTOS still loading").  This endpoint
+    # used to say "operational" throughout that window, so nothing on screen
+    # said the first replies were the fallback's.  The chat's setup banner
+    # (landing-page SetupBanner) polls this until it is true.  None when the
+    # adapter cannot be imported: unknown, which the banner does not show.
+    try:
+        from routes.hartos_backend_adapter import is_hartos_initialized
+        chat_ready = bool(is_hartos_initialized())
+    except Exception as e:
+        logging.debug(f"/backend/health: chat readiness unavailable: {e}")
+        chat_ready = None
+
     return jsonify({
         'status': 'operational',
+        'chat_ready': chat_ready,
         'gpu_tier': gpu_tier,
         'gpu_name': gpu_name,
         'cuda_available': cuda_available,

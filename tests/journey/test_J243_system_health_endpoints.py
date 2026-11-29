@@ -48,6 +48,10 @@ def test_j243_backend_health_gpu_fields(nunba_flask_app):
     assert body["gpu_tier"] in {"ultra", "full", "standard", "lite", "cpu", "unknown"}, body
     # CUDA flag is a bool — not a string.
     assert isinstance(body["cuda_available"], bool)
+    # The chat's setup banner reads chat_ready: a bool once the chat adapter
+    # is importable (None only when it is not).
+    assert "chat_ready" in body, body
+    assert body["chat_ready"] in (True, False, None), body
 
 
 @pytest.mark.timeout(15)
