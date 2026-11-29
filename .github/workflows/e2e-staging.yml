@@ -12,9 +12,9 @@ name: e2e-staging
 
 on:
   push:
-    branches: [main]
+    branches: [main, common-fixes-for-speech-therapy-agent]
   pull_request:
-    branches: [main]
+    branches: [main, common-fixes-for-speech-therapy-agent]
   schedule:
     - cron: "0 6 * * *"    # nightly 06:00 UTC
   workflow_dispatch: {}

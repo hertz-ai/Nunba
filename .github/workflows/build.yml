@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - main
+      - common-fixes-for-speech-therapy-agent
     tags:
       - 'v*'
     # Documentation does not ship in an installer, so it must not build one.
