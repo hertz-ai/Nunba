@@ -185,6 +185,33 @@ def check_cuda_available() -> bool:
 _backend_cache = {}   # backend_name → bool
 
 
+#: Backends whose last import probe did not finish: the side process ran out
+#: of its time or could not be started.  That is no answer about the
+#: packages.  Live 2026-11-29 06:46 IST (build #11): on a start with 2.7 GB
+#: of commit free the probe of mms_tts hit its 20 s limit, "not importable"
+#: was kept for the whole run without a log line, and Tamil had no voice and
+#: Hindi was read by the English one, while `import transformers` in the
+#: same python-embed took seconds once the start-up load had passed.
+_unfinished = set()
+
+
+def probe_unfinished(backend: str) -> bool:
+    """True when the last probe of ``backend`` did not finish (see
+    _unfinished): the caller treats the voice as not runnable for this call
+    only, and asks again on the next."""
+    return backend in _unfinished
+
+
+def _probe_timeout() -> int:
+    """The one import-probe wait every probe site shares
+    (backend_venv._IMPORT_PROBE_TIMEOUT); this site used 20 s of its own."""
+    try:
+        from tts.backend_venv import _IMPORT_PROBE_TIMEOUT
+        return _IMPORT_PROBE_TIMEOUT
+    except Exception:
+        return 30
+
+
 def check_backend_runnable(backend: str, import_name: str) -> bool:
     """Check if a TTS backend can actually import + run in python-embed.
 
@@ -356,8 +383,9 @@ def check_backend_runnable(backend: str, import_name: str) -> bool:
             'exec(f"import {mod}");'
             'print("OK")',
             extra_argv=[import_name],
-            timeout=20,
+            timeout=_probe_timeout(),
         )
+        _unfinished.discard(backend)
         ok = r.returncode == 0 and 'OK' in r.stdout
         _backend_cache[backend] = ok
         if ok:
@@ -370,6 +398,14 @@ def check_backend_runnable(backend: str, import_name: str) -> bool:
             logger.info("Backend probe: %s (%s) NOT importable (see probe_%s.err)",
                         backend, import_name, backend)
         return ok
+    except (subprocess.TimeoutExpired, OSError) as e:
+        # Not an answer: nothing is kept, so the next call probes again.
+        _unfinished.add(backend)
+        logger.info(
+            "Backend probe: %s (%s) did not finish (%s: %s); not counted as "
+            "'not importable', asked again on the next call",
+            backend, import_name, type(e).__name__, e)
+        return False
     except Exception as e:
         logger.debug("Backend probe error for %s: %s", backend, e)
         _backend_cache[backend] = False
