@@ -513,11 +513,13 @@ def answer_when_known(backend: str, import_name: str):
     caller must read as "not known", never as "not installed".
 
     How long it can hold its caller: the first look (_FIRST_PROBE_WAIT,
-    20 s), then the rest of a probe already running (up to that again plus
-    _later_probe_wait, 90 s unless set), then at most one full probe of its
-    own (_later_probe_wait): about 220 s at the outside, and only on an
-    install thread, never on a reply.  Each part is bounded; nothing here
-    waits without a limit (review of 1b29e1b6, nit 2).
+    20 s), then the rest of a probe already running (a first probe ends
+    within its own 20 s; a background retry within _later_probe_wait, 90 s
+    unless set; the wait for either is capped at their sum), then at most
+    one full probe of its own (_later_probe_wait): about 220 s at the
+    outside, and only on an install thread, never on a reply.  Each part
+    is bounded and each waits on a probe, never on a thread that outlives
+    one (review of 1b29e1b6, nit 2; of 149f223d, rv_face2).
 
     Review of e1ee777b (rv_heard, R6): the install decision read the
     reply path's "no answer for now" as "not installed", so one slow first
@@ -530,8 +532,18 @@ def answer_when_known(backend: str, import_name: str):
     me = threading.current_thread()
     with _probe_lock:
         running = _inflight.get(backend)
+        first = _first_wait.get(backend)
     if running is not None and running is not me and running.is_alive():
-        running.join(_later_probe_wait() + _FIRST_PROBE_WAIT)
+        if first is not None:
+            # The first probe runs on its caller's own thread, a reply
+            # thread that goes on with its turn long after the probe ended.
+            # Joining that thread waited for the turn, not the probe
+            # (review of 149f223d, rv_face2: the whole middle wait spent
+            # with no probe running).  Its event is set when the probe ends.
+            first[0].wait(_later_probe_wait() + _FIRST_PROBE_WAIT)
+        else:
+            # A background retry has a thread of its own that ends with it.
+            running.join(_later_probe_wait() + _FIRST_PROBE_WAIT)
     if backend in _backend_cache:
         return _backend_cache[backend]
     with _probe_lock:

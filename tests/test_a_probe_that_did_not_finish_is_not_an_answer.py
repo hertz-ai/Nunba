@@ -274,3 +274,33 @@ def test_a_failed_retry_is_followed_by_a_pause_as_long_as_it_took(eng):
     eng.e._can_run_backend('mms_tts')
     eng.settle()
     assert len(eng.st['calls']) == probes + 1, 'no retry after the pause'
+
+
+def test_the_install_check_waits_for_the_probe_not_for_the_thread_that_ran_it(eng):
+    """The first probe runs on a reply thread, which goes on with its turn
+    after the probe ends.  The install check joined that thread: its whole
+    middle wait was spent with no probe running (rv_face2, measured)."""
+    import threading
+    import time
+    tp = eng.tp
+    turn_over = threading.Event()
+    reply_thread = threading.Thread(target=lambda: turn_over.wait(6), daemon=True)
+    reply_thread.start()
+    probe_done = threading.Event()
+    tp._inflight['mms_tts'] = reply_thread
+    tp._first_wait['mms_tts'] = (probe_done, time.monotonic())   # its wait is used up
+
+    def the_probe_ends():
+        with tp._probe_lock:
+            tp._inflight.pop('mms_tts', None)
+            tp._first_wait.pop('mms_tts', None)
+        tp._backend_cache['mms_tts'] = True
+        probe_done.set()
+    threading.Timer(0.3, the_probe_ends).start()
+    began = time.monotonic()
+    try:
+        assert tp.answer_when_known('mms_tts', 'transformers') is True
+        took = time.monotonic() - began
+    finally:
+        turn_over.set()
+    assert took < 3.0, f'waited {took:.1f} s for a thread whose probe had ended'
