@@ -3596,9 +3596,28 @@ class LlamaConfig:
             return True
         return self.start_caption_server(port=port)
 
-    def stop_caption_server(self):
-        """Stop the caption server and free GPU memory."""
+    def stop_caption_server(self, port: int | None = None):
+        """Stop the caption server and free GPU memory.
+
+        The server is the PORT's, not this instance's: every caller builds its
+        own LlamaConfig() (the boot thread, the event subscriber, the loader),
+        so a stop that knew only self._caption_process stopped nothing when
+        another instance had started the server (2026-11-29 15:57 IST: an
+        unload of vlm-qwen08b, "VisionService stopped", :8081 still serving;
+        review rv_facecap item 2).  With no process of its own it stops the
+        llama-server listening on the caption port (_stop_caption_listener).
+        """
         proc = getattr(self, '_caption_process', None)
+        if not proc:
+            port = int(port or self._caption_server_port())
+            if port == self.config.get('server_port'):
+                logger.error(f"Caption server not stopped: port {port} is the "
+                             f"main model's")
+                return
+            if self._stop_caption_listener(port):
+                self._write_caption_status(False)
+                self._release_caption_vram()
+            return
         if proc:
             try:
                 proc.terminate()
@@ -3619,12 +3638,55 @@ class LlamaConfig:
                     pass
                 self._caption_log_fh = None
             self._write_caption_status(False)
-            # Release VRAM
-            vm = self._get_vram_manager()
-            if vm:
-                freed = vm._allocations.pop('vlm_caption', 0)
-                if freed:
-                    logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
+            self._release_caption_vram()
+
+    def _release_caption_vram(self):
+        vm = self._get_vram_manager()
+        if vm:
+            freed = vm._allocations.pop('vlm_caption', 0)
+            if freed:
+                logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
+
+    @staticmethod
+    def _stop_caption_listener(port: int) -> list:
+        """Stop the llama-server(s) listening on ``port``; the PIDs stopped.
+
+        Read from the OS socket table through HARTOS
+        core.resource_governor._listen_rows (the one reader of it, which
+        Qwen08BBackend._port_listener also uses), not from /health: a server
+        that is still loading answers 503 and must be stopped all the same.
+        Only a llama-server is stopped; anything else on the port is left and
+        logged.  A table that cannot be read stops nothing."""
+        try:
+            import psutil
+            from core.resource_governor import _listen_rows
+            rows = _listen_rows((int(port),))
+        except Exception as e:
+            logger.warning(f"Caption server on port {port} not stopped: "
+                           f"the socket table could not be read ({e})")
+            return []
+        stopped = []
+        for pid in sorted({r.pid for r in rows if r.pid}):
+            try:
+                p = psutil.Process(pid)
+                name = (p.name() or '').lower()
+                if 'llama-server' not in name:
+                    logger.warning(f"Port {port} is held by {name} (PID={pid}), "
+                                   f"not a llama-server: left running")
+                    continue
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    p.kill()
+                stopped.append(pid)
+                logger.info(f"Caption server stopped (PID={pid}, port {port})")
+            except psutil.NoSuchProcess:
+                stopped.append(pid)
+            except Exception as e:
+                logger.warning(f"Caption server PID={pid} on port {port} "
+                               f"could not be stopped: {e}")
+        return stopped
 
     def _write_caption_status(self, running: bool, pid: int | None = None,
                               model: str | None = None, port: int = 8081):

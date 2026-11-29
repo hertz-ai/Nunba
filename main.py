@@ -659,12 +659,11 @@ def _deferred_platform_init():
                 except Exception as e:
                     logging.warning(f"Caption server start failed: {e}")
 
-            def _on_caption_stop(data):
-                try:
-                    from llama.llama_config import LlamaConfig
-                    LlamaConfig().stop_caption_server()
-                except Exception as e:
-                    logging.debug(f"Caption server stop: {e}")
+            # No 'vlm_caption.stop' subscriber: HARTOS no longer emits it.  The
+            # camera going off must not stop the shared caption server (it
+            # serves page reads and reels too); only its catalog row's unload
+            # stops it (models/orchestrator.py VLMLoader).  This handler
+            # stopped nothing anyway: a fresh LlamaConfig() has no process.
 
             def _on_consent_granted(data):
                 # The owner's yes on the consent card to setting the small
@@ -683,7 +682,6 @@ def _deferred_platform_init():
                     logging.warning(f"Caption model setup after the owner's yes failed: {e}")
 
             bus.on('vlm_caption.requested', lambda topic, data: _on_caption_requested(data))
-            bus.on('vlm_caption.stop', lambda topic, data: _on_caption_stop(data))
             bus.on('consent.granted', lambda topic, data: _on_consent_granted(data))
             logging.info("Caption server event subscribers registered")
     except Exception as e:
