@@ -114,6 +114,13 @@ function start(el, url, hooks, turn, now, id = '') {
   lastClip = { url, at: now, turn, id };
   remember(played, `${id}\n${url}`, now);
   el.src = url;
+  // `startAt`: the reply's own audio taking over from a live face that ended early, from where
+  // the face stopped (Demopage startFace; critic review 29 Nov: the rest was never heard).
+  if (hooks.startAt > 0) {
+    const seek = () => { try { el.currentTime = hooks.startAt; } catch (e) { /* not seekable */ } };
+    if (el.readyState >= 1) seek();
+    else el.addEventListener('loadedmetadata', seek, { once: true });
+  }
   if (hooks.onStart) hooks.onStart();
   const finished = () => {
     el.onended = null;
@@ -132,9 +139,10 @@ function start(el, url, hooks, turn, now, id = '') {
 /**
  * @param {HTMLAudioElement|null} el  the shared element
  * @param {string} url                the clip
- * @param {{onStart?:Function,onEnd?:Function,onError?:Function,requestId?:string}} [hooks]
+ * @param {{onStart?:Function,onEnd?:Function,onError?:Function,requestId?:string,startAt?:number}} [hooks]
  *        `requestId`: the clip's request id; a clip of the turn playing now
  *        (constants/chatBubble.turnIdOf, the send mark cut off) waits its turn.
+ *        `startAt`: seconds into the clip to start from (a face that ended early).
  * @param {number} [now]              injectable clock (tests)
  * @returns {'played'|'queued'|'duplicate'|'spoken-by-page'|'no-element'|'no-url'}
  */

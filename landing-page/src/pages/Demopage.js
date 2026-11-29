@@ -2186,7 +2186,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // superseded request and loads the shared element at most once per clip
   // (services/ttsClipPlayer.js).  Two inline players aborted each other's
   // play() and the reply was never heard.
-  const playPushedTts = useCallback((data) => {
+  const playPushedTts = useCallback((data, {startAt} = {}) => {
     // An open-mic final whose clip arrives is a turn HARTOS answered: it
     // takes the current turn now (chatRetry.promoteHeardTurn), so its own
     // clip is this turn's and plays.
@@ -2213,6 +2213,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const el = getTtsAudioElement();
     const outcome = playTtsClip(el, data.generated_audio_url, {
       requestId: data.request_id, // one turn's clips play in order
+      startAt, // a face that ended early: the rest of its reply, from where it stopped
       onStart: () => {
         // Wire to audioRef so VoiceVisualizer can animate
         audioRef.current = el;
@@ -2256,9 +2257,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     faceStarted(id); // the turn is speaking until this face is over
     live.requestId = id;
     getTtsAudioElement().pause(); // another turn's clip yields to this face
-    live.fallback = () => {
+    live.fallback = (startAt) => {
       faceEnded(id, {stopped: true});
-      playPushedTts(data); // its own audio takes its place in the turn
+      playPushedTts(data, {startAt}); // its own audio takes its place in the turn
     };
     live.onEarlyStop = () => { // stopped before the element took it
       if (liveAvatarRef.current === live) liveAvatarRef.current = null;
@@ -2307,10 +2308,16 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         setIsPlayingResponse(false);
       };
       live.attach(videoRef.current, {
-        onEnd: ({natural} = {}) => {
+        onEnd: ({natural, playedS, cut} = {}) => {
           done();
           // Ended early (no 'ended' event): handleMediaEnded will not bring the idle face back.
-          if (!natural) setVideoUrl(idleVideoUrlRef.current || null);
+          if (!natural || cut) setVideoUrl(idleVideoUrlRef.current || null);
+          if (cut) {
+            // The stream stopped before the reply did (the model evicted or failed mid-reply):
+            // the rest of it is heard from where the face stopped (critic review, 29 Nov).
+            live.fallback(playedS);
+            return;
+          }
           faceEnded(live.requestId); // the turn's next message, if one is waiting
         },
         onFail: () => {
