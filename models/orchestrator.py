@@ -860,7 +860,21 @@ class VLMLoader(ModelLoader):
                 _hie._vision_service = svc
         return svc
 
+    #: The row that IS the 0.8B caption server (HARTOS populate_vlm_catalog): its load and
+    #: unload start and stop that server (LlamaConfig.start/stop_caption_server), and it is
+    #: loaded exactly while the server serves.  The camera pipeline (VisionService) is not
+    #: this row's process: unloading the row used to stop VisionService and leave the
+    #: server up (2026-11-29 15:57 IST), so a swap of this row freed nothing.
+    CAPTION_ROW = 'vlm-qwen08b'
+
+    @staticmethod
+    def _caption_port() -> int:
+        from llama.llama_config import LlamaConfig
+        return LlamaConfig._caption_server_port()
+
     def load(self, entry: ModelEntry, run_mode: str) -> bool:
+        if entry.id == self.CAPTION_ROW:
+            return self._load_caption_server(entry)
         svc = self._get_service()
         if svc is None:
             entry.loaded = False
@@ -881,7 +895,45 @@ class VLMLoader(ModelLoader):
             entry.error = str(e)
             return False
 
+    def _load_caption_server(self, entry: ModelEntry) -> bool:
+        """Start the 0.8B caption server on its port (idempotent: a serving server is
+        reused).  The camera pipeline is started too when it is not running, as a load
+        of this row always did (its backend then uses the server)."""
+        from llama.llama_config import LlamaConfig
+        try:
+            ok = LlamaConfig().start_caption_server(port=self._caption_port())
+        except Exception as e:
+            logger.error(f"Caption server start failed: {e}")
+            ok = False
+        if not ok:
+            entry.loaded = False
+            entry.error = entry.error or 'Caption server did not start'
+            return False
+        entry.loaded = True
+        entry.error = None
+        svc = self._get_service()
+        if svc is not None and not getattr(svc, '_running', False):
+            try:
+                svc.start(mode='lite')
+            except Exception as e:
+                logger.warning(f"Caption server up; the camera pipeline did not start: {e}")
+        logger.info(f"Caption server loaded ({entry.id}, port {self._caption_port()})")
+        return True
+
     def unload(self, entry: ModelEntry) -> None:
+        if entry.id == self.CAPTION_ROW:
+            # Only the server: the camera pipeline keeps taking frames, and its next
+            # caption asks for this row again through the orchestrator.
+            from llama.llama_config import LlamaConfig
+            try:
+                LlamaConfig().stop_caption_server(port=self._caption_port())
+                entry.loaded = False
+                entry.error = None
+                logger.info(f"Caption server unloaded ({entry.id})")
+            except Exception as e:
+                logger.warning(f"Caption server stop failed: {e}")
+                entry.error = str(e)
+            return
         svc = self._get_service()
         if svc is None:
             entry.loaded = False
@@ -915,7 +967,17 @@ class VLMLoader(ModelLoader):
         ``integrations.vision.get_vision_service()`` because it
         lazy-instantiates the service.  We only return True when a
         VisionService has *already* been created and is marked running.
+
+        The caption row (CAPTION_ROW) is loaded exactly while its server
+        answers /health 200 (HARTOS lightweight_backend._health_ok, the one
+        health probe of a local vision server).
         """
+        if entry.id == self.CAPTION_ROW:
+            try:
+                from integrations.vision.lightweight_backend import _health_ok
+                return _health_ok(f'http://127.0.0.1:{self._caption_port()}')
+            except Exception:
+                return False
         # Prefer hart_intelligence_entry's module-level _vision_service
         # if the module is already imported (no fresh import).
         hie = sys.modules.get('hart_intelligence_entry')
