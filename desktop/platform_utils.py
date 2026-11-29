@@ -12,6 +12,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 
 logger = logging.getLogger('NunbaPlatform')
 
@@ -341,21 +342,134 @@ def set_window_floating_presence(window_handle, on=True):
     """
     if IS_WINDOWS:
         try:
-            import ctypes
-            GWL_EXSTYLE = -20
-            WS_EX_LAYERED = 0x00080000
-            WS_EX_NOACTIVATE = 0x08000000
-
-            user32 = ctypes.windll.user32
-            hwnd = _hwnd(window_handle)
-            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            bits = _WS_EX_LAYERED | _WS_EX_NOACTIVATE
             if on:
-                style |= (WS_EX_LAYERED | WS_EX_NOACTIVATE)
+                _set_exstyle_bits(window_handle, set_mask=bits)
             else:
-                style &= ~(WS_EX_LAYERED | WS_EX_NOACTIVATE)
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+                _set_exstyle_bits(window_handle, clear_mask=bits)
         except Exception as e:
             logger.error(f"Error setting floating-presence style: {e}")
+
+
+_GWL_EXSTYLE = -20
+_WS_EX_LAYERED = 0x00080000
+_WS_EX_NOACTIVATE = 0x08000000
+
+
+def _set_exstyle_bits(window_handle, set_mask=0, clear_mask=0):
+    """Set and clear extended-style bits of a window, leaving every other bit
+    as it is.  The one writer of the floating presence's bits (LAYERED and
+    NOACTIVATE): set_window_floating_presence and set_window_takes_keys both
+    go through here, so there is no second GetWindowLongW/SetWindowLongW pair
+    for them (glass.py's one-writer rule).  Windows only; raises on failure
+    for the caller to log."""
+    import ctypes
+    user32 = ctypes.windll.user32
+    hwnd = _hwnd(window_handle)
+    style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+    style = (style | set_mask) & ~clear_mask
+    user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, style)
+    return style
+
+
+# Who held the keys before the floating window took them, and whether the
+# take had to clear WS_EX_NOACTIVATE.  One window takes keys at a time (the
+# companion); js_api calls arrive on their own threads, so under a lock.
+_keys_lock = threading.Lock()
+_keys_return_to = None
+_keys_cleared_noactivate = False
+
+
+def _same_hwnd(a, b):
+    """Two window handles as the same window.  GetForegroundWindow answers a
+    C int (no restype is set on the shared user32), an HWND is pointer-sized;
+    window handles carry 32 significant bits, so they compare on those."""
+    try:
+        return bool(a) and bool(b) and (int(a) & 0xFFFFFFFF) == (int(b) & 0xFFFFFFFF)
+    except (TypeError, ValueError):
+        return False
+
+
+def set_window_takes_keys(window_handle, take):
+    """The floating window takes the person's keys while they type in it,
+    and gives them back when they are done.
+
+    Owner 2026-11-29: "not able to inline type answers within the floating
+    window of nunba desktop ... despite cursor blinks".  Measured live: the
+    window carries WS_EX_NOACTIVATE (set_window_floating_presence), so a
+    click gives the field a caret but the window never becomes the
+    foreground window and every key goes to the app the person was in.
+
+    take=True (a text field in the window got focus):
+      * the window to give the keys back to is remembered only when the
+        floating window is not already in front: a second take (tabbing to
+        the next field) keeps the first, so the keys never "go back" to the
+        floating window itself;
+      * stage 1: SetForegroundWindow with NOACTIVATE left as it is (the
+        click was this process's last input, so the foreground lock allows
+        it).  If the window is now in front, nothing else changes;
+      * stage 2, only if stage 1 did not take: NOACTIVATE alone is cleared
+        (LAYERED, the glass, is untouched), applied with SWP_FRAMECHANGED,
+        and SetForegroundWindow is tried once more.
+      The stage that worked is logged on every take.  No AttachThreadInput:
+      it ties this thread to another app's input queue, and a hung app could
+      then block this call (the #593 hang class).
+
+    take=False (the field lost focus, the card was answered, the window is
+    hidden or about to show):
+      * NOACTIVATE is set again if a take cleared it, so no later appearance
+        can take the person's keys;
+      * the keys go back to the remembered window ONLY if the floating
+        window still holds the foreground; if the person already clicked
+        into another app, nothing is moved.
+
+    Windows only (NOACTIVATE is a Win32 style); elsewhere it does nothing
+    and returns False.  Returns whether the window holds the keys (take) or
+    True once released.
+    """
+    global _keys_return_to, _keys_cleared_noactivate
+    if not IS_WINDOWS:
+        return False
+    import ctypes
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER = 0x0001, 0x0002, 0x0004
+    SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x0010, 0x0020
+    frame = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    with _keys_lock:
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = _hwnd(window_handle)
+            front = user32.GetForegroundWindow()
+            if take:
+                if _same_hwnd(front, window_handle):
+                    return True
+                if front:
+                    _keys_return_to = int(front)
+                user32.SetForegroundWindow(hwnd)
+                if _same_hwnd(user32.GetForegroundWindow(), window_handle):
+                    logger.info('floating window takes the keys (stage 1: '
+                                'brought to the front, style unchanged)')
+                    return True
+                _set_exstyle_bits(window_handle, clear_mask=_WS_EX_NOACTIVATE)
+                _keys_cleared_noactivate = True
+                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, frame)
+                user32.SetForegroundWindow(hwnd)
+                took = _same_hwnd(user32.GetForegroundWindow(), window_handle)
+                logger.info('floating window %s the keys (stage 2: '
+                            'NOACTIVATE cleared)', 'takes' if took else
+                            'was refused')
+                return took
+            if _keys_cleared_noactivate:
+                _set_exstyle_bits(window_handle, set_mask=_WS_EX_NOACTIVATE)
+                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, frame)
+                _keys_cleared_noactivate = False
+            back, _keys_return_to = _keys_return_to, None
+            if back and _same_hwnd(front, window_handle) and user32.IsWindow(_hwnd(back)):
+                user32.SetForegroundWindow(_hwnd(back))
+            return True
+        except Exception as e:
+            logger.warning('floating window keys (%s) failed: %s',
+                           'take' if take else 'release', e)
+            return False
 
 
 def _logical_to_physical(width, height, scale):
