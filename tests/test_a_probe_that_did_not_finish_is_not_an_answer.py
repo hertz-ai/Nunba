@@ -37,6 +37,8 @@ def eng(monkeypatch, tmp_path):
     monkeypatch.setattr(tp, '_backend_cache', {})
     monkeypatch.setattr(tp, '_unfinished', set())
     monkeypatch.setattr(tp, '_inflight', {})
+    monkeypatch.setattr(tp, '_first_wait', {})
+    monkeypatch.setattr(tp, '_retry_after', {})
     monkeypatch.setattr(tp, '_write_probe_err', lambda *a, **k: None)
     monkeypatch.setattr(te.TTSEngine, '_import_check_cache', {})
     monkeypatch.setattr(te, '_is_venv_backend', lambda b: False)
@@ -116,11 +118,22 @@ def test_while_it_keeps_timing_out_calls_never_stack_probes(eng):
         if eng.st['live']:
             break
         time.sleep(0.01)
-    results = [eng.e._can_run_backend('mms_tts') for _ in range(5)]
-    assert results == [False] * 5
+    # Callers that arrive while the first probe runs wait with it (review
+    # of e1ee777b, R5) and start nothing of their own.
+    results = []
+    same_moment = [threading.Thread(
+        target=lambda: results.append(eng.e._can_run_backend('mms_tts')))
+        for _ in range(5)]
+    for t in same_moment:
+        t.start()
+    time.sleep(0.2)
     assert len(eng.st['calls']) == 1, 'one probe while one is running'
     eng.st['hold'].set()
     first.join(5)
+    for t in same_moment:
+        t.join(5)
+    assert results == [False] * 5
+    assert len(eng.st['calls']) == 1
     eng.st['hold'] = threading.Event()
     results = [eng.e._can_run_backend('mms_tts') for _ in range(5)]
     assert results == [False] * 5
@@ -170,3 +183,94 @@ def test_a_voice_that_already_spoke_is_used_while_its_probe_is_unfinished(eng, m
     eng.st['hold'] = None
     assert eng.e._can_run_backend('mms_tts') is True
     assert eng.te.TTSEngine._import_check_cache == {}
+
+
+# -- review of e1ee777b (rv_heard): R6, R5, R2 --------------------------------
+
+def _no_install(eng, monkeypatch):
+    """Record anything the install decision would start."""
+    started = []
+    real = threading.Thread
+
+    def spy(*a, **k):
+        if str(k.get('name', '')).startswith('tts-probe-'):
+            return real(*a, **k)
+        started.append(k.get('name'))
+        return SimpleNamespace(start=lambda: None, is_alive=lambda: False,
+                               join=lambda *_: None)
+    monkeypatch.setattr(eng.te.threading, 'Thread', spy)
+    monkeypatch.setattr(eng.te.TTSEngine, '_auto_install_pending', set())
+    monkeypatch.setattr(eng.te.TTSEngine, '_auto_install_failed', set())
+    monkeypatch.setattr(eng.te, '_setup_failed_on_row', lambda b: False,
+                        raising=False)
+    return started
+
+
+def test_a_probe_with_no_answer_yet_starts_no_install(eng, monkeypatch):
+    """R6: after one timed-out first probe the install decision read "no
+    answer for now" as "not installed" and reinstalled a voice whose
+    packages were all there."""
+    started = _no_install(eng, monkeypatch)
+    assert eng.e._can_run_backend('mms_tts') is False     # the first probe times out
+    eng.st['hold'] = threading.Event()                    # the retry is still running
+    assert eng.e._try_auto_install_backend('mms_tts') is False
+    assert started == [], f'an install was started: {started}'
+    assert 'mms_tts' not in eng.te.TTSEngine._auto_install_pending
+    eng.st['hold'].set()
+    eng.settle()
+
+
+def test_the_install_check_waits_for_the_answer_itself(eng):
+    """R6, second half: the check after an install got None at once too."""
+    assert eng.e._can_run_backend('mms_tts') is False     # timed out
+    eng.st['outcomes'] = ['ok']
+    assert eng.tp.answer_when_known('mms_tts', 'transformers') is True
+    assert eng.tp._backend_cache['mms_tts'] is True
+
+
+def test_the_install_check_says_not_known_when_nothing_finishes(eng):
+    assert eng.tp.answer_when_known('mms_tts', 'transformers') is None
+    assert 'mms_tts' not in eng.tp._backend_cache
+
+
+def test_a_caller_during_a_first_probe_that_succeeds_gets_its_answer(eng):
+    """R5: the first caller was told "importable" and one at the same
+    moment was refused."""
+    eng.st['default'] = 'ok'
+    eng.st['hold'] = threading.Event()
+    out = []
+    first = threading.Thread(
+        target=lambda: out.append(eng.e._can_run_backend('mms_tts')))
+    first.start()
+    for _ in range(200):
+        if eng.st['live']:
+            break
+        time.sleep(0.01)
+    second = threading.Thread(
+        target=lambda: out.append(eng.e._can_run_backend('mms_tts')))
+    second.start()
+    time.sleep(0.1)
+    eng.st['hold'].set()
+    first.join(5)
+    second.join(5)
+    assert out == [True, True]
+    assert len(eng.st['calls']) == 1, 'one probe for both'
+
+
+def test_a_failed_retry_is_followed_by_a_pause_as_long_as_it_took(eng):
+    """R2: ten calls ran ten probes back to back while the import kept
+    timing out."""
+    assert eng.e._can_run_backend('mms_tts') is False     # first probe, on the path
+    eng.st['hold'] = threading.Event()
+    assert eng.e._can_run_backend('mms_tts') is False     # starts the retry
+    time.sleep(0.3)                                       # the retry takes 0.3 s
+    eng.st['hold'].set()
+    eng.settle()
+    eng.st['hold'] = None
+    probes = len(eng.st['calls'])
+    assert [eng.e._can_run_backend('mms_tts') for _ in range(10)] == [False] * 10
+    assert len(eng.st['calls']) == probes, 'a retry right after a failed one'
+    time.sleep(0.4)
+    eng.e._can_run_backend('mms_tts')
+    eng.settle()
+    assert len(eng.st['calls']) == probes + 1, 'no retry after the pause'

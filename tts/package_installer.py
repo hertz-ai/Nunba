@@ -2301,7 +2301,7 @@ def _self_heal_missing_transitives(
         return True, []
 
     try:
-        from tts._torch_probe import _resolve_paths, check_backend_runnable
+        from tts._torch_probe import _resolve_paths, answer_when_known
     except Exception:
         return True, []  # probe unavailable in dev mode — treat as healthy
 
@@ -2321,7 +2321,16 @@ def _self_heal_missing_transitives(
     healed: list[str] = []
     for iteration in range(max_iter):
         _invalidate_import_cache()
-        if check_backend_runnable(backend, required_pkg):
+        _ran = answer_when_known(backend, required_pkg)
+        if _ran is None:
+            # Not even a probe of the full length finished: that says
+            # nothing about the packages, so nothing is judged failed on
+            # it (the same rule as a probe that cannot run, above).
+            logger.info(
+                "Self-heal: the import check of '%s' did not finish; "
+                "not counted as a failed install", backend)
+            return True, healed
+        if _ran:
             return True, healed
 
         # Deep probe failed — read the error file the probe just wrote
@@ -2398,7 +2407,7 @@ def _self_heal_missing_transitives(
             # now resolvable, the next iteration of the outer loop
             # will pick up whatever NEW transitive surfaces.
             _invalidate_import_cache()
-            if check_backend_runnable(backend, required_pkg):
+            if answer_when_known(backend, required_pkg):
                 logger.info(
                     "Self-heal: pip rc!=0 for '%s' but deep probe now "
                     "passes — treating as healed.", missing,

@@ -2130,7 +2130,20 @@ class TTSEngine:
                     if not _is_venv_backend(backend):
                         from tts import _torch_probe as _tp
                         _tp._backend_cache.pop(backend, None)
-                    if _probe_backend_runnable(backend, required_pkg):
+                    _ran = _probe_backend_runnable(backend, required_pkg)
+                    if _ran is None:
+                        # No answer yet (the first probe ran out of its
+                        # wait, or one is still running): nothing is
+                        # installed on a guess.  The probe finishes off
+                        # this call's path and a later call reads it.
+                        # Review of e1ee777b (rv_heard, R6): this read as
+                        # "not installed" and reinstalled a voice whose
+                        # packages were all there.
+                        logger.info(
+                            "Auto-install for '%s' not decided: its import "
+                            "check has not answered yet", backend)
+                        return False
+                    if _ran:
                         cache_key = f'venv:{backend}' if _is_venv_backend(backend) else required_pkg
                         TTSEngine._import_check_cache[cache_key] = True
                         if not (self is _engine and self._is_demoted(backend)):
