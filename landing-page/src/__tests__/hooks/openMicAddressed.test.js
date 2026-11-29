@@ -485,15 +485,7 @@ test('Web Speech tier: an interim heard while the agent speaks is not shown as t
   expect(page.live).toEqual(['okay']);
 });
 
-test('the live words are ghost text in the text box, never its value (owner 2026-11-29)', () => {
-  const bar = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'chat', 'ChatInputBar.js'), 'utf8');
-  const list = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'chat', 'ChatMessageList.js'), 'utf8');
-  expect(bar).toContain("placeholder={liveHeard || 'Message...'}");
-  expect(bar).toContain('value={inputMessage}');
-  expect(SRC).toContain('liveHeard={liveHeard}');
-  // No live row in the chat any more (4abdff6a's row, dropped by the ruling).
-  expect(list).not.toContain('liveHeard');
-});
+// The ghost text is pinned by rendering ChatInputBar: __tests__/chat/ChatInputBarLiveWords.test.js.
 
 // ── rv_livemic forward fixes ────────────────────────────────────────────────
 test('Whisper tier: an utterance the server ends with no words takes them off the live row (MF-1)', () => {
@@ -582,8 +574,6 @@ describe("the chat follows a new message: always the person's own, others only a
     expect(chatScrollBox(end)).toBe(b);
   });
 
-  test('the page decides each scroll with followsNewMessages and the position read before the change', () => {
-    expect(SRC).toContain('lastType: last && last.type, shouldScroll, wasAtEnd: chatAtEndRef.current,');
-    expect(SRC).toContain('if (follow) scrollToBottom();');
-  });
+  // The wiring (listener through re-renders, follow on reply vs own send) is
+  // pinned by rendering the page's effects: __tests__/pages/demopageChatScrollFollowsThePerson.test.js.
 });

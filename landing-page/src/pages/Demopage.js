@@ -3612,12 +3612,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // Where the reader was before the newest change: at the end of the chat or
   // scrolled up.  Read on every scroll of the chat's box, so a row that has
   // just grown the chat does not count as the reader scrolling up.
+  // The listener is attached on every render and removed by that render's own
+  // cleanup, so attach and detach always pair up.  A guard that skipped the
+  // attach for the same box lost the listener after one re-render, because
+  // React had already run the cleanup (rv_onemic M1, 2026-11-29).
   const chatAtEndRef = useRef(true);
-  const chatScrollBoxRef = useRef(null);
   useEffect(() => {
     const box = chatScrollBox(messagesEndRef.current);
-    if (!box || box === chatScrollBoxRef.current) return undefined;
-    chatScrollBoxRef.current = box;
+    if (!box) return undefined;
     const onScroll = () => { chatAtEndRef.current = boxAtEnd(box); };
     box.addEventListener('scroll', onScroll, {passive: true});
     return () => box.removeEventListener('scroll', onScroll);
