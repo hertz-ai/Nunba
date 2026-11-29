@@ -39,6 +39,8 @@ const {
 
 const PAGE = path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
+// The page's mic frame size, read from the page so it cannot drift.
+const MIC_FRAME_SAMPLES = Number(SRC.match(/const MIC_FRAME_SAMPLES = (\d+);/)[1]);
 
 function cut(src, start, end) {
   const a = src.indexOf(start);
@@ -101,7 +103,7 @@ function fakeAudio({rate = 16000, outputLatency, baseLatency, inputLatency} = {}
   return audio;
 }
 
-const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'unprompted',
+const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
   'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
@@ -109,9 +111,9 @@ const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText',
 // The playback state the page's render feeds the gate with.
 const voiceState = () => ({ttsActiveRef: {current: false}, agentVoiceEndedAtRef: {current: null}});
 
-// The page with its mic open: the mic the page opens by itself, or with
-// `unprompted: false` one the person clicked.
-async function chatPage(graph, voice = voiceState(), {unprompted = true} = {}) {
+// The page with its mic open (the one mic: the button and the page start the
+// same always-on mic, owner 2026-11-29).
+async function chatPage(graph, voice = voiceState()) {
   const audio = fakeAudio(graph);
   const values = {
     fetch: async () => ({ok: true, json: async () => ({url: 'ws://127.0.0.1:8005'})}),
@@ -119,7 +121,7 @@ async function chatPage(graph, voice = voiceState(), {unprompted = true} = {}) {
     window: {AudioContext: audio.AudioContext},
     effectiveUserId: '42',
     micTurnText,
-    unprompted,
+    MIC_FRAME_SAMPLES,
     setInputMessage: () => {},
     setLiveHeard: () => {},
     handleSendRef: {current: () => {}},
@@ -318,23 +320,10 @@ describe('the chat page mic', () => {
     expect(received(sock)).toEqual(['config', 'audio', 'audio', 'final', 'audio']);
   });
 
-  test('a mic the person clicked keeps its dictation whole when the agent speaks (rv_2e86 F1)', async () => {
-    // A clicked mic is push-to-talk: its utterance ends at Stop, and the
-    // speech server gives it no final in mid-utterance (whisper_tool).  The
-    // agent's voice starting only mutes it, and the tail still keeps its
-    // echo out; the dictation goes on after it.
-    const {audio, voice, sock} = await chatPage(undefined, voiceState(), {unprompted: false});
-    audio.frame();
-    audio.frame();                                // the person dictating
-    render(voice, {isPlayingResponse: true});
-    audio.frame();                                // during the reply: nothing sent
-    render(voice, {isPlayingResponse: false});
-    jest.advanceTimersByTime(200);
-    audio.frame();                                // inside the tail: nothing sent
-    jest.advanceTimersByTime(56);
-    audio.frame();                                // after the tail
-    expect(received(sock)).toEqual(['config', 'audio', 'audio', 'audio']);
-  });
+  // rv_2e86 F1's case ("a mic the person clicked keeps its dictation whole
+  // when the agent speaks") is gone with the clicked push-to-talk mic: the
+  // button now starts this same mic, so the case above covers it (owner
+  // 2026-11-29, one mic).
 
   test('a mic that sent nothing before the voice ends nothing', async () => {
     const {audio, voice, sock} = await chatPage();

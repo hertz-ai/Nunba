@@ -32,6 +32,8 @@ const {
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
+// The page's mic frame size, read from the page so it cannot drift.
+const MIC_FRAME_SAMPLES = Number(SRC.match(/const MIC_FRAME_SAMPLES = (\d+);/)[1]);
 
 function cut(src, start, end) {
   const a = src.indexOf(start);
@@ -78,13 +80,13 @@ function fakeAudio() {
   return audio;
 }
 
-const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'unprompted',
+const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
   'notAddressed', 'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
 
 // The page's state, stubbed; `start()` runs the page's own function.
-function chatPage({unprompted = false, userId = '42'} = {}) {
+function chatPage({userId = '42'} = {}) {
   const audio = fakeAudio();
   const page = {
     audio,
@@ -102,11 +104,13 @@ function chatPage({unprompted = false, userId = '42'} = {}) {
     window: {AudioContext: audio.AudioContext},
     effectiveUserId: userId,
     micTurnText,
-    unprompted,
+    MIC_FRAME_SAMPLES,
     notAddressed: () => {},
     setInputMessage: (v) => page.composer.push(v),
     setLiveHeard: (v) => page.live.push(v),
-    handleSendRef: {current: () => page.sent.push(page.composer[page.composer.length - 1])},
+    // The mic's sends carry their own words; any other send takes the box.
+    handleSendRef: {current: (how) => page.sent.push(
+      how && typeof how.text === 'string' ? how.text : page.composer[page.composer.length - 1])},
     openSttLink,
     sttConfigMessage,
     recognitionRef: page.recognitionRef,
@@ -227,11 +231,10 @@ describe('the chat page mic', () => {
     expect(page.toasts).toEqual([{type: 'info', message: notice}, {type: 'info', message: notice}]);
   });
 
-  test('a mic the page opened asks the server to end utterances at a pause', async () => {
-    await started(chatPage({unprompted: true}));
+  test('the mic, however it was started, asks the server to end utterances at a pause', async () => {
+    // One mic (owner 2026-11-29): a button-started mic used to send a bare
+    // config and wait for Stop to end its one utterance.
+    await started(chatPage());
     expect(controls(sockets[0])[0]).toEqual({type: 'config', continuous: true});
-    sockets = [];
-    await started(chatPage({unprompted: false}));
-    expect(controls(sockets[0])[0]).toEqual({type: 'config'});
   });
 });
