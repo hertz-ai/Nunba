@@ -17,6 +17,10 @@ credential field, input bar), before and after.
 """
 import ast
 import ctypes
+import queue
+import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -72,6 +76,9 @@ class _Desktop:
     def IsWindow(self, h):
         return _v(h) not in self.dead
 
+    def GetWindowThreadProcessId(self, h, pid):
+        return 0                    # no thread here owns the window
+
 
 @pytest.fixture
 def desk(monkeypatch):
@@ -87,8 +94,8 @@ def desk(monkeypatch):
     monkeypatch.setattr(pu, '_keys_return_to', None)
     monkeypatch.setattr(pu, '_keys_cleared_noactivate', False)
 
-    def make(**kw):
-        holder['desk'] = _Desktop(**kw)
+    def make(cls=None, **kw):
+        holder['desk'] = (cls or _Desktop)(**kw)
         return holder['desk']
     return make
 
@@ -279,3 +286,182 @@ def test_source_guard_app_wires_the_keys():
     src = (Path(pu.__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
     assert 'def on_companion_keys(self, take=False):' in src
     assert 'release_keys=_companion_release_keys' in src
+
+
+# ── the window's own thread never waits for the keys lock (rv_keys F1) ───
+
+class _DesktopWithUiThread(_Desktop):
+    """The companion window owned by a UI thread that answers its messages
+    one at a time.  A style write from any other thread waits for that
+    thread to answer, as SetWindowLongW's WM_STYLECHANGING/WM_STYLECHANGED
+    do; a write that waits longer than 3 s is recorded as a stall."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.jobs = queue.Queue()
+        self.stalled = []
+        self.writing = threading.Event()
+        started = threading.Event()
+
+        def pump():
+            self.ui_thread = threading.get_native_id()
+            started.set()
+            while True:
+                job = self.jobs.get()
+                if job is None:
+                    return
+                job()
+        self.ui = threading.Thread(target=pump, name='fake-ui', daemon=True)
+        self.ui.start()
+        started.wait(2)
+
+    def stop(self):
+        self.jobs.put(None)
+        self.ui.join(5)
+
+    def GetWindowThreadProcessId(self, h, pid):
+        return self.ui_thread if _v(h) == COMPANION else 0
+
+    def SetWindowLongW(self, h, idx, style):
+        if threading.get_native_id() == self.ui_thread:
+            return super().SetWindowLongW(h, idx, style)
+        self.writing.set()
+        done, out = threading.Event(), []
+
+        def answer():
+            out.append(_Desktop.SetWindowLongW(self, h, idx, style))
+            done.set()
+        self.jobs.put(answer)
+        if not done.wait(3):
+            self.stalled.append(style)
+            return 0
+        return out[0]
+
+
+def _settles(check, seconds=3.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.01)
+    return check()
+
+
+def test_a_hide_on_the_window_thread_during_a_take_does_not_hang(desk, caplog):
+    """rv_keys F1, the model it reproduced: a take on a js_api thread holds
+    the keys lock while its style write waits for the UI thread; the UI
+    thread, in a main-page reset, reaches the gate's hide and its release.
+    Waiting there hung both.  Now the UI thread hands the release to a
+    worker, answers the write, and the release runs after the take."""
+    d = desk(cls=_DesktopWithUiThread, refuses_while_noactivate=True)
+    try:
+        on_ui = []
+        # The UI thread is busy with the reset when the take's write arrives.
+        d.jobs.put(lambda: (d.writing.wait(3),
+                            on_ui.append(pu.set_window_takes_keys(COMPANION, False))))
+        took = []
+        typing = threading.Thread(
+            target=lambda: took.append(pu.set_window_takes_keys(COMPANION, True)))
+        with caplog.at_level('INFO', logger=pu.logger.name):
+            typing.start()
+            typing.join(10)
+            assert took == [True], 'the take did not finish'
+            assert d.stalled == [], 'the take waited on a UI thread stuck on the lock'
+            assert on_ui == [False], 'the UI thread did not hand its release over'
+            assert _settles(lambda: d.styles[COMPANION] == LIVE_STYLE and d.front == CHROME), \
+                (hex(d.styles[COMPANION]), d.front)
+        assert 'finishing on a worker thread' in caplog.text
+        assert 'gives the keys back (to the app they came from; NOACTIVATE set again)' in caplog.text
+    finally:
+        d.stop()
+
+
+def test_a_release_on_any_other_thread_waits_its_turn(desk):
+    """Only the window's own thread hands over.  A release from the page
+    (a js_api thread) waits for the take in flight, so a take and a
+    release keep their order."""
+    d = desk()
+    pu._keys_lock.acquire()
+    done = []
+    t = threading.Thread(target=lambda: done.append(pu.set_window_takes_keys(COMPANION, False)))
+    try:
+        t.start()
+        t.join(0.3)
+        assert done == [], 'a release from another thread did not wait'
+        assert not [x for x in threading.enumerate() if x.name == 'floating-window-keys']
+    finally:
+        pu._keys_lock.release()
+    t.join(5)
+    assert done == [True]
+    assert d.calls == []                       # nothing was taken, nothing moved
+
+
+def test_a_release_that_runs_late_never_undoes_a_newer_take(desk, caplog):
+    """hartos-91 on the F1 fix: the window hides mid-take, so the hide's
+    release is handed to a worker; the window shows again and the person
+    clicks straight into a field before that worker runs.  The late release
+    must not take the keys back from the field."""
+    d = desk(refuses_while_noactivate=True)
+    hide = next(pu._keys_calls)                       # numbered, handed over
+    assert pu.set_window_takes_keys(COMPANION, True) is True     # the new click
+    with caplog.at_level('INFO', logger=pu.logger.name):
+        assert pu.set_window_takes_keys(COMPANION, False, _call=hide) is False
+    assert d.front == COMPANION and not d.styles[COMPANION] & NOACTIVATE
+    assert 'a newer take or release already ran; this one is dropped' in caplog.text
+    assert pu.set_window_takes_keys(COMPANION, False) is True     # done typing
+    assert d.front == CHROME and d.styles[COMPANION] == LIVE_STYLE
+
+
+def test_a_take_that_runs_late_never_undoes_a_newer_release(desk):
+    """Two page calls waiting on the lock run in either order: a focusin
+    that runs after the focusout the person made later takes nothing."""
+    d = desk()
+    late = next(pu._keys_calls)                       # still waiting on the lock
+    assert pu.set_window_takes_keys(COMPANION, False) is True     # already left
+    assert pu.set_window_takes_keys(COMPANION, True, _call=late) is False
+    assert d.front == CHROME and d.calls == []
+
+
+def test_a_take_given_back_is_logged_and_a_hide_with_nothing_taken_is_not(desk, caplog):
+    d = desk(front=CHROME)
+    with caplog.at_level('INFO', logger=pu.logger.name):
+        pu.set_window_takes_keys(COMPANION, False)
+        assert 'gives the keys back' not in caplog.text
+        pu.set_window_takes_keys(COMPANION, True)
+        d.front = VSCODE                          # the person moved on
+        pu.set_window_takes_keys(COMPANION, False)
+    assert 'gives the keys back (the person is already in another app, nothing moved)' in caplog.text
+
+
+# ── app.py's two wiring sites, run as written (rv_keys F2) ───────────────
+
+def _app_def(name):
+    """One function out of app.py, nested or not, by its own source text:
+    app.py cannot be imported (importing it boots the app)."""
+    src = (Path(pu.__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
+    found = [n for n in ast.walk(ast.parse(src))
+             if isinstance(n, ast.FunctionDef) and n.name == name]
+    assert len(found) == 1, f'{name}: {len(found)} definitions in app.py'
+    return textwrap.dedent(ast.get_source_segment(src, found[0], padded=True))
+
+
+def test_app_passes_the_pages_take_through_and_releases_on_hide(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pu, 'set_window_takes_keys',
+                        lambda h, take: sent.append((h, take)) or 'answer')
+    ns = {'_resolve_hwnd': lambda w: COMPANION if w == 'companion' else 0,
+          '_companion_window': 'companion'}
+    for name in ('on_companion_keys', '_companion_release_keys'):
+        exec(compile(_app_def(name), 'app.py', 'exec'), ns)  # noqa: S102
+
+    assert ns['on_companion_keys'](None, True) == 'answer'
+    assert ns['on_companion_keys'](None, False) == 'answer'
+    assert ns['on_companion_keys'](None) == 'answer'          # default: release
+    ns['_companion_release_keys']()
+    assert sent == [(COMPANION, True), (COMPANION, False),
+                    (COMPANION, False), (COMPANION, False)]
+
+    ns['_companion_window'] = None                             # no window yet
+    assert ns['on_companion_keys'](None, True) is False
+    ns['_companion_release_keys']()
+    assert len(sent) == 4

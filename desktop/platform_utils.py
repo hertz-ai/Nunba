@@ -8,6 +8,7 @@ Provides platform-specific functionality for:
 - Autostart configuration
 - Console window hiding
 """
+import itertools
 import logging
 import os
 import subprocess
@@ -373,11 +374,30 @@ def _set_exstyle_bits(window_handle, set_mask=0, clear_mask=0):
 
 
 # Who held the keys before the floating window took them, and whether the
-# take had to clear WS_EX_NOACTIVATE.  One window takes keys at a time (the
-# companion); js_api calls arrive on their own threads, so under a lock.
+# take had to clear WS_EX_NOACTIVATE.  This state is module-wide, not per
+# window: only one window takes keys (the companion).  js_api calls arrive
+# on their own threads, so it is read and written under a lock.
 _keys_lock = threading.Lock()
 _keys_return_to = None
 _keys_cleared_noactivate = False
+# Every take and release is numbered as it is asked for (next() on a
+# count is atomic in CPython); the newest number that has run is kept, so a
+# request that runs late never undoes a newer one (see set_window_takes_keys).
+_keys_calls = itertools.count(1)
+_keys_newest = 0
+
+
+def _on_window_thread(window_handle):
+    """True when the calling thread is the one that owns the window and
+    answers its messages (pywebview's UI thread).  When the owner cannot be
+    read it says True, so the caller takes the side that never waits."""
+    import ctypes
+    try:
+        owner = ctypes.windll.user32.GetWindowThreadProcessId(
+            _hwnd(window_handle), None)
+    except Exception:
+        return True
+    return (int(owner) & 0xFFFFFFFF) == threading.get_native_id()
 
 
 def _same_hwnd(a, b):
@@ -390,7 +410,7 @@ def _same_hwnd(a, b):
         return False
 
 
-def set_window_takes_keys(window_handle, take):
+def set_window_takes_keys(window_handle, take, *, _call=None):
     """The floating window takes the person's keys while they type in it,
     and gives them back when they are done.
 
@@ -415,26 +435,59 @@ def set_window_takes_keys(window_handle, take):
       it ties this thread to another app's input queue, and a hung app could
       then block this call (the #593 hang class).
 
-    take=False (the field lost focus, the card was answered, the window is
-    hidden or about to show):
+    take=False (the field lost focus, the card was answered, the window
+    went to the orb, the page went away, or the window hid; it never runs
+    before a show):
       * NOACTIVATE is set again if a take cleared it, so no later appearance
         can take the person's keys;
       * the keys go back to the remembered window ONLY if the floating
         window still holds the foreground; if the person already clicked
-        into another app, nothing is moved.
+        into another app, nothing is moved;
+      * one line is logged when a take is given back (nothing when there
+        was nothing to give back, as on most hides).
+
+    The window's own thread never waits for another take or release
+    (rv_keys F1, reproduced in a model): one in flight on a js_api thread
+    holds the lock while its style write waits for the window's thread to
+    answer, so the window's thread waiting here would hang both.  Found
+    busy there, the call finishes on a short worker thread instead, after
+    the one in flight; every other thread waits its turn as before.
+
+    The newest request wins.  Every call is numbered as it is asked for
+    (``_call`` carries the number into a handed-over call), and a call
+    whose number is older than one that has already run is dropped with a
+    log line.  So a release handed over by a hide never undoes a take the
+    person made after it (hide mid-take, show, click straight into a field:
+    rv_keys on the F1 fix), and of two calls waiting on the lock, whichever
+    gets it first, the older one cannot undo the newer.
 
     Windows only (NOACTIVATE is a Win32 style); elsewhere it does nothing
     and returns False.  Returns whether the window holds the keys (take) or
-    True once released.
+    True once released; False when the call was handed to a worker.
     """
-    global _keys_return_to, _keys_cleared_noactivate
+    global _keys_return_to, _keys_cleared_noactivate, _keys_newest
     if not IS_WINDOWS:
         return False
+    call = _call if _call is not None else next(_keys_calls)
     import ctypes
-    SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER = 0x0001, 0x0002, 0x0004
-    SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x0010, 0x0020
+    from desktop.win32_chrome import (SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                                      SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER)
     frame = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-    with _keys_lock:
+    if not _keys_lock.acquire(blocking=not _on_window_thread(window_handle)):
+        logger.info('floating window keys (%s): another take or release is in '
+                    'flight; finishing on a worker thread',
+                    'take' if take else 'release')
+        threading.Thread(target=set_window_takes_keys, args=(window_handle, take),
+                         kwargs={'_call': call},
+                         name='floating-window-keys', daemon=True).start()
+        return False
+    try:
+        if call < _keys_newest:
+            logger.info('floating window keys (%s): a newer take or release '
+                        'already ran; this one is dropped',
+                        'take' if take else 'release')
+            return False
+        _keys_newest = call
         try:
             user32 = ctypes.windll.user32
             hwnd = _hwnd(window_handle)
@@ -458,18 +511,31 @@ def set_window_takes_keys(window_handle, take):
                             'NOACTIVATE cleared)', 'takes' if took else
                             'was refused')
                 return took
-            if _keys_cleared_noactivate:
+            restyled = _keys_cleared_noactivate
+            if restyled:
                 _set_exstyle_bits(window_handle, set_mask=_WS_EX_NOACTIVATE)
                 user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, frame)
                 _keys_cleared_noactivate = False
             back, _keys_return_to = _keys_return_to, None
-            if back and _same_hwnd(front, window_handle) and user32.IsWindow(_hwnd(back)):
+            if not back:
+                where = 'nothing to hand back'
+            elif not _same_hwnd(front, window_handle):
+                where = 'the person is already in another app, nothing moved'
+            elif not user32.IsWindow(_hwnd(back)):
+                where = 'the app they came from has closed, nothing moved'
+            else:
                 user32.SetForegroundWindow(_hwnd(back))
+                where = 'to the app they came from'
+            if back or restyled:
+                logger.info('floating window gives the keys back (%s%s)', where,
+                            '; NOACTIVATE set again' if restyled else '')
             return True
         except Exception as e:
             logger.warning('floating window keys (%s) failed: %s',
                            'take' if take else 'release', e)
             return False
+    finally:
+        _keys_lock.release()
 
 
 def _logical_to_physical(width, height, scale):

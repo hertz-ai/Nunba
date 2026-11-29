@@ -11,7 +11,7 @@
  * field takes focus and when typing ends; the Win32 side is pinned by Nunba
  * tests/test_companion_takes_keys.py.
  */
-import { render, act } from '@testing-library/react';
+import { render, act, screen } from '@testing-library/react';
 import React from 'react';
 
 const handlers = {};
@@ -137,6 +137,53 @@ test('outside the floating window nothing is sent', () => {
   render(<VoiceOrbPage />);
   focusIn(field());
   expect(keys).not.toHaveBeenCalled();
+});
+
+// An agent's question with a typed field, as HARTOS person_ask sends it.
+const QUESTION = {
+  type: 'form',
+  msg_id: 'ask-home-name',
+  ask_id: 'ask-home-name',
+  agent_id: '95568353503',
+  title: 'Agent Speech Buddy asks you',
+  fields: [{name: 'home_name', type: 'text', label: 'What does the family call the child at home?'}],
+  agent_name: 'Speech Buddy',
+};
+
+async function afterTheCardCloses() {
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+}
+
+test("answering the card whose field held the keys gives them back (rv_keys F3)", async () => {
+  render(<VoiceOrbPage />);
+  act(() => { handlers['agent.ui.update'](QUESTION); });
+  const answer = screen.getByLabelText('What does the family call the child at home?');
+  // The person clicks into the field and types: the window stays up for
+  // IDLE_MS after that, so only the card closing can give the keys back
+  // here (a hide would also give them back, and would prove nothing).
+  act(() => { window.dispatchEvent(new MouseEvent('mousedown')); answer.focus(); });
+  act(() => { answer.dispatchEvent(new KeyboardEvent('keydown', {key: 'Z', bubbles: true})); });
+  expect(keys.mock.calls).toEqual([[true]]);
+  // Answered on another surface: the card and its field leave, and a removed
+  // field sends no focusout.
+  act(() => { handlers['ask.answered']({ask_id: QUESTION.ask_id}); });
+  await afterTheCardCloses();
+  expect(screen.queryByLabelText('What does the family call the child at home?')).toBeNull();
+  expect(screen.getByTestId('voice-orb').getAttribute('data-presence')).toBe('shown');
+  expect(keys.mock.calls).toEqual([[true], [false]]);
+});
+
+test('a card closing while the person types in another field keeps the keys', async () => {
+  render(<VoiceOrbPage />);
+  act(() => { handlers['agent.ui.update'](QUESTION); });
+  const bar = field();               // the input bar, outside the card
+  act(() => { window.dispatchEvent(new MouseEvent('mousedown')); bar.focus(); });
+  expect(keys.mock.calls).toEqual([[true]]);
+  act(() => { handlers['ask.answered']({ask_id: QUESTION.ask_id}); });
+  await afterTheCardCloses();
+  expect(screen.getByTestId('voice-orb').getAttribute('data-presence')).toBe('shown');
+  expect(keys.mock.calls).toEqual([[true]]);
+  expect(document.activeElement).toBe(bar);
 });
 
 describe('an agent starts speaking while a field holds the keys', () => {
