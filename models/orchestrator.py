@@ -524,7 +524,8 @@ class STTLoader(ModelLoader):
     """Loader for STT models (faster-whisper, lazy-loaded on first use)."""
 
     def download(self, entry: ModelEntry) -> bool:
-        """Install faster-whisper + CUDA torch if needed."""
+        """Install faster-whisper + CUDA torch if needed, then fetch the
+        model's weights.  True only when the weights are on disk."""
         try:
             from integrations.service_tools.model_catalog import backend_requires_torch
 
@@ -560,6 +561,26 @@ class STTLoader(ModelLoader):
                     logger.warning(f"faster-whisper install failed: {result.stderr[:200]}")
                     return False
             logger.info("STT dependencies ready (faster-whisper + CUDA torch)")
+            # The weights themselves.  This step used to end at the line
+            # above: "Download complete, 100%" with no model fetched
+            # (measured 2026-11-29, stt-faster-whisper-large, five seconds,
+            # only 'base' and 'small' on disk).  HARTOS's one fetch of a
+            # faster-whisper repo answers from the cache, so "complete"
+            # means the weights are on disk.  An entry that is not a
+            # faster-whisper size (sherpa) is fetched by HARTOS on first
+            # use, as before.
+            from integrations.service_tools.whisper_tool import (
+                _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
+                fetch_faster_whisper,
+            )
+            size = _CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            if size is None:
+                return True
+            if not fetch_faster_whisper(size):
+                logger.error("STT download: faster-whisper '%s' is not on "
+                             "disk after its fetch", size)
+                return False
+            logger.info("STT download: faster-whisper '%s' is on disk", size)
             return True
         except Exception as e:
             logger.error(f"STT download failed: {e}")

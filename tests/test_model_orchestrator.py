@@ -879,3 +879,46 @@ class TestGetOrchestrator:
         import integrations.service_tools.model_orchestrator as hartos_mod
         orch = get_orchestrator()
         assert hartos_mod._orchestrator_instance is orch
+
+
+# ── STTLoader.download fetches the weights (owner 2026-11-29) ───────────────
+# Measured on the installed build: a download of stt-faster-whisper-large
+# answered "Download complete, 100%" in five seconds with no model on disk,
+# because this step ended after installing the libraries.
+
+def _stt_download(entry_id, fetch):
+    loader = STTLoader()
+    entry = _make_entry(id=entry_id, model_type='stt', backend='torch')
+    mock_pkg = MagicMock()
+    mock_pkg.has_nvidia_gpu.return_value = False
+    mock_pkg.is_cuda_torch.return_value = True
+    with patch.dict('sys.modules', {'tts.package_installer': mock_pkg}), \
+         patch('importlib.util.find_spec', return_value=MagicMock()), \
+         patch('integrations.service_tools.whisper_tool.fetch_faster_whisper',
+               side_effect=fetch) as fetched:
+        return loader.download(entry), fetched
+
+
+def test_stt_download_is_complete_only_when_the_weights_are_on_disk():
+    result, fetched = _stt_download('stt-faster-whisper-large', lambda size: True)
+    assert result is True
+    fetched.assert_called_once_with('large-v3')
+
+
+def test_stt_download_with_no_weights_on_disk_is_not_complete():
+    result, fetched = _stt_download('stt-faster-whisper-large', lambda size: False)
+    assert result is False, 'reported complete with no model fetched'
+    fetched.assert_called_once_with('large-v3')
+
+
+def test_stt_download_that_cannot_reach_the_hub_is_not_complete():
+    def offline(size):
+        raise OSError('no route to host')
+    result, _ = _stt_download('stt-faster-whisper-medium', offline)
+    assert result is False
+
+
+def test_stt_download_of_a_non_faster_whisper_entry_fetches_nothing_here():
+    result, fetched = _stt_download('stt-whisper', lambda size: True)
+    assert result is True
+    fetched.assert_not_called()
