@@ -645,11 +645,25 @@ class STTLoader(ModelLoader):
             entry.error = str(e)
 
     def is_loaded(self, entry: ModelEntry) -> bool:
+        """True only for the row the live speech worker holds.
+
+        This used to answer "is the worker alive" for every speech row, so
+        a reconcile while speech ran marked all of them loaded.  A loaded
+        row always fits and scores first, so the chooser then picked
+        large-v3 with no room for it, and since HARTOS db25bf748 that pick
+        is fetched in the background: an unasked 3.1 GB download
+        (review rv_sttfetch, 2026-11-29).  The worker holds one
+        faster-whisper size (whisper_tool._stt_worker_size); a row that is
+        not a faster-whisper size is never the one it holds.
+        """
         try:
-            from integrations.service_tools.whisper_tool import _stt_tool
-            return _stt_tool.is_alive()
+            from integrations.service_tools import whisper_tool
         except ImportError:
             return False
+        if not whisper_tool._stt_tool.is_alive():
+            return False
+        size = whisper_tool._CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+        return size is not None and size == whisper_tool._stt_worker_size
 
     def is_downloaded(self, entry: ModelEntry) -> bool:
         """True when THIS row's model is on disk and its engine imports.

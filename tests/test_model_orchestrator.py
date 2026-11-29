@@ -922,3 +922,48 @@ def test_stt_download_of_a_non_faster_whisper_entry_fetches_nothing_here():
     result, fetched = _stt_download('stt-whisper', lambda size: True)
     assert result is True
     fetched.assert_not_called()
+
+
+# ── STTLoader.is_loaded names the one row the worker holds (rv_sttfetch) ────
+# It answered "the worker is alive" for every speech row.  A reconcile while
+# speech ran then marked all of them loaded, the chooser took large-v3 as
+# "already loaded, always fits", and the size picker fetched it unasked.
+
+def _stt_loaded(entry_id, *, alive, holds):
+    from integrations.service_tools import whisper_tool
+    entry = _make_entry(id=entry_id, model_type='stt', backend='torch')
+    with patch.object(whisper_tool._stt_tool, 'is_alive', return_value=alive), \
+         patch.object(whisper_tool, '_stt_worker_size', holds):
+        return STTLoader().is_loaded(entry)
+
+
+def test_stt_is_loaded_only_for_the_size_the_worker_holds():
+    assert _stt_loaded('stt-faster-whisper-small', alive=True, holds='small') is True
+    assert _stt_loaded('stt-faster-whisper-large', alive=True, holds='small') is False
+    assert _stt_loaded('stt-faster-whisper-large', alive=True, holds='large-v3') is True
+    assert _stt_loaded('stt-whisper', alive=True, holds='small') is False
+
+
+def test_stt_is_loaded_is_false_for_every_row_when_the_worker_is_down():
+    for row in ('stt-faster-whisper-small', 'stt-faster-whisper-large', 'stt-whisper'):
+        assert _stt_loaded(row, alive=False, holds='small') is False
+
+
+def test_a_reconcile_with_speech_running_marks_only_the_held_row_loaded():
+    """The reviewer's case: after a reconcile with the worker alive on small,
+    the large row is not loaded, so nothing makes it the pick to fetch."""
+    from integrations.service_tools import whisper_tool
+    from integrations.service_tools.model_orchestrator import ModelOrchestrator
+    rows = [_make_entry(id=i, model_type='stt', backend='torch', loaded=False, device=None)
+            for i in ('stt-faster-whisper-small', 'stt-faster-whisper-medium',
+                      'stt-faster-whisper-large')]
+    catalog = MagicMock()
+    catalog.list_all.return_value = rows
+    orch = ModelOrchestrator.__new__(ModelOrchestrator)
+    orch._catalog = catalog
+    orch._loaders = {'stt': STTLoader()}
+    with patch.object(whisper_tool._stt_tool, 'is_alive', return_value=True), \
+         patch.object(whisper_tool, '_stt_worker_size', 'small'):
+        assert orch.reconcile_live_state() == 1
+    catalog.mark_loaded.assert_called_once()
+    assert catalog.mark_loaded.call_args[0][0] == 'stt-faster-whisper-small'
