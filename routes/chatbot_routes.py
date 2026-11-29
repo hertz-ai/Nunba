@@ -2030,10 +2030,7 @@ def voice_transcribe():
         audio_file.save(tmp.name)
         tmp.close()
 
-        from integrations.service_tools.whisper_tool import (
-            _faster_whisper_transcribe,
-            whisper_transcribe,
-        )
+        from integrations.service_tools.whisper_tool import whisper_transcribe
         # STT language resolution (fix for 2026-04-15 Romanised-Tamil
         # regression, caused by prior fix 07da0fb):
         #
@@ -2061,35 +2058,30 @@ def voice_transcribe():
         # turn from the page skipped the worker's post-filter and its
         # audit-trail line.
         #
-        # The decode in this process stays for the one case it was added
-        # for: a build whose worker cannot START (cx_Freeze on macOS: the
-        # frozen binary has no `-m module` entry, the single-instance guard
-        # re-fires and the worker exits 0 before the model loads).  Then no
-        # worker holds a model, so this is still one copy.  A worker that
-        # started and then failed or crashed is NOT retried here: what
-        # killed it would run inside the app.
+        # Where a build's worker cannot start at all (cx_Freeze on macOS),
+        # whisper_transcribe itself decodes in this process: that rule is
+        # HARTOS's, at the one STT entry, so every caller has it and this
+        # route keeps no second decoder.
         result = json.loads(
             whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
             else whisper_transcribe(tmp.name)
         )
-        if result.get('start_failed'):
-            _in_proc = None
-            try:
-                _in_proc = _faster_whisper_transcribe(
-                    tmp.name, language=_pref_lang if _should_hint else None
-                )
-            except Exception as _fw_err:
-                logger.warning(
-                    f"STT worker did not start and the in-process decode failed: {_fw_err}")
-            if _in_proc:
-                result = json.loads(_in_proc)
-
-        # Sync STT model state with catalog on first successful transcribe
-        try:
-            from models.orchestrator import get_orchestrator
-            get_orchestrator().notify_loaded(ModelType.STT, 'Whisper Base (faster-whisper)', device='cpu')
-        except Exception:
-            pass
+        # A decode that failed is said as a failure.  This answered 200
+        # {"success": true} with no text for a crashed worker, a timeout, a
+        # held-back start and "No STT engine available" alike (review of
+        # 713d4658, rv_stt1, R5b); a caller read that as "nothing was said".
+        if result.get('error') and not result.get('text'):
+            _failed = {'success': False, 'error': result['error']}
+            for _k in ('cause', 'transient', 'held_back', 'retry_at',
+                       'needs_key', 'key_refused'):
+                if _k in result:
+                    _failed[_k] = result[_k]
+            return jsonify(_failed), 503
+        # The catalog is told which model is loaded, and where, by the load
+        # itself (whisper_tool._get_faster_whisper_model).  This route used
+        # to add "Whisper Base, cpu" after every call, whatever had loaded
+        # (live 2026-11-29 10:58:45: stt-faster-whisper-base registered on
+        # CPU while 'small' ran on the GPU).
 
         # Emit present-tense audio perception event + evaluate audio watchers
         # A phone the owner allowed is heard as its token's user, named or

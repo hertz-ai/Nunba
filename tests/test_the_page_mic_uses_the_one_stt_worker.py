@@ -6,8 +6,16 @@ uses the worker, so on Windows the GPU held two 'small' models (measured
 2026-11-29: 795 MiB in Nunba.exe, 795 MiB in the worker), and a mic turn
 from the page skipped the worker's post-filter and its audit-trail line.
 
-The decode in this process stays for the build whose worker cannot start
-(cx_Freeze on macOS), and only then.
+The route keeps no decoder of its own.  Where a build's worker cannot start
+(cx_Freeze on macOS), whisper_transcribe itself decodes in the app's process:
+HARTOS's rule, at the one STT entry.  And a decode that failed is answered as
+a failure: 713d4658 answered 200 {"success": true} with no text for a crashed
+worker, a timeout and a held-back start alike (review rv_stt1, R5b).
+
+Which caller this is: nothing in landing-page/src calls /voice/transcribe
+(the page's mic streams to /voice/stt/stream-port, phones call HARTOS's
+/api/voice/transcribe).  It is the file-upload transcribe route, and the
+second Whisper it loaded was seen under bench clients.
 """
 import io
 import json
@@ -81,23 +89,21 @@ def _say(stt, **fields):
         environ_base={'REMOTE_ADDR': '127.0.0.1'})
 
 
-def test_a_mic_turn_is_decoded_by_the_worker_and_nowhere_else(stt):
+def test_a_clip_is_decoded_by_the_worker_and_nowhere_else(stt):
     stt['worker_says'] = {'text': 'say ball', 'language': 'en'}
     stt['here_says'] = {'text': 'a second copy decoded this', 'language': 'en'}
     resp = _say(stt)
     assert resp.status_code == 200
-    assert resp.get_json()['text'] == 'say ball'
+    assert resp.get_json() == {'success': True, 'text': 'say ball', 'language': 'en'}
     assert len(stt['worker']) == 1
     assert stt['here'] == [], 'a second Whisper was loaded in the app process'
 
 
-def test_a_clip_with_no_speech_is_not_decoded_a_second_time(stt):
-    # The worker's '' is its answer (no speech): the old route read an
-    # empty in-process answer as "try the other one".
-    stt['worker_says'] = {'text': '', 'language': 'en'}
-    stt['here_says'] = {'text': 'thank you for watching', 'language': 'en'}
+def test_a_clip_with_no_speech_is_a_success_with_no_text(stt):
+    stt['worker_says'] = {'text': '', 'language': 'unknown'}
     resp = _say(stt)
-    assert resp.get_json().get('text') == ''
+    assert resp.status_code == 200
+    assert resp.get_json()['success'] is True and resp.get_json()['text'] == ''
     assert stt['here'] == []
 
 
@@ -107,39 +113,42 @@ def test_a_declared_language_reaches_the_worker(stt):
     assert stt['worker'] == ['ta'] and stt['here'] == []
 
 
-@pytest.mark.parametrize('answer', [
-    {'error': 'whisper worker startup failed: exited with code 0',
-     'cause': '', 'start_failed': True},
-    {'error': 'whisper is held back after a failed start', 'transient': True,
-     'held_back': True, 'start_failed': True},
-])
-def test_a_worker_that_cannot_start_leaves_the_decode_to_this_process(stt, answer):
-    stt['worker_says'] = answer
-    stt['here_says'] = {'text': 'say ball', 'language': 'en'}
-    resp = _say(stt, preferred_lang='ta')
-    assert resp.status_code == 200
-    assert resp.get_json()['text'] == 'say ball'
-    assert stt['here'] == ['ta'], 'one decode here, with the same language'
-    assert len(stt['worker']) == 1
+def test_english_as_the_stored_default_is_not_forced_on_the_decode(stt):
+    stt['worker_says'] = {'text': 'vanakkam', 'language': 'ta'}
+    _say(stt, preferred_lang='en')
+    assert stt['worker'] == [None]
 
 
 @pytest.mark.parametrize('answer', [
     {'error': 'whisper crashed: died mid-request', 'transient': True},
     {'error': 'whisper worker error: bad request'},
-    {'error': 'Transcription failed: unreadable audio'},
+    {'error': 'No STT engine available'},
+    {'error': 'whisper is held back after a failed start', 'transient': True,
+     'held_back': True, 'start_failed': True, 'retry_at': 1795950000.0,
+     'cause': 'OSError: [Errno 28] No space left on device'},
+    {'error': 'STT worker cannot start (exited 0) and the decode in this '
+              'process failed: boom', 'cause': 'exited 0', 'start_failed': True},
 ])
-def test_a_worker_that_started_and_failed_is_not_retried_in_the_app(stt, answer):
+def test_a_decode_that_failed_is_answered_as_a_failure(stt, answer):
     stt['worker_says'] = answer
     stt['here_says'] = {'text': 'decoded inside the app', 'language': 'en'}
     resp = _say(stt)
+    body = resp.get_json()
+    assert resp.status_code == 503
+    assert body['success'] is False and body['error'] == answer['error']
+    assert 'text' not in body
+    for field in ('cause', 'transient', 'held_back', 'retry_at'):
+        assert body.get(field) == answer.get(field), field
     assert stt['here'] == [], 'what killed the worker would run inside the app'
-    assert 'decoded inside the app' not in resp.get_data(as_text=True)
 
 
-def test_no_worker_and_a_failing_decode_here_answers_the_workers_error(stt):
-    stt['worker_says'] = {'error': 'whisper worker startup failed: boom',
-                          'start_failed': True}
-    stt['here_says'] = RuntimeError('no faster_whisper in this build')
-    resp = _say(stt)
-    assert stt['here'] == [None]
-    assert resp.status_code < 500 or 'boom' in resp.get_data(as_text=True)
+def test_the_route_tells_the_catalog_nothing_about_which_model_loaded(stt, monkeypatch):
+    # It reported "Whisper Base, cpu" after every call, whatever had loaded.
+    told = []
+    monkeypatch.setitem(
+        sys.modules, 'models.orchestrator', types.SimpleNamespace(
+            get_orchestrator=lambda: types.SimpleNamespace(
+                notify_loaded=lambda *a, **k: told.append((a, k)))))
+    stt['worker_says'] = {'text': 'say ball', 'language': 'en'}
+    assert _say(stt).status_code == 200
+    assert told == []
