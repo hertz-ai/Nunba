@@ -3,6 +3,7 @@
  * one test for whether a chat turn got its reply.
  * Used by Demopage.js, NunbaChatProvider.jsx and chat/ChatMessageList.js.
  */
+import { turnIdOf } from '../constants/chatBubble';
 
 export const BASE_BACKOFF_MS = 2000;
 export const MAX_BACKOFF_MS = 30000;
@@ -136,6 +137,11 @@ function takeTurn(currentTurnRef, id) {
 export function mintHeardTurn() {
   const id = mintTurn();
   heardTurns.add(id);
+  // Bounded as the sequence numbers are: a final whose number was dropped
+  // could never be promoted anyway.
+  heardTurns.forEach((heard) => {
+    if (!turnSeqOf.has(heard)) heardTurns.delete(heard);
+  });
   rememberOwnTurn(id, { last: false });
   return id;
 }
@@ -144,9 +150,12 @@ export function mintHeardTurn() {
  * Make an open-mic final the current turn, once HARTOS treats it as one.
  * True when it took the turn; false for an id that is no pending final, or
  * one minted before the current turn (the current turn never moves back).
+ * ``turnId`` may be a send's id, the turn's id with a send mark after it:
+ * the mark is cut here (constants/chatBubble.turnIdOf), so no caller can
+ * pass a raw id that never matches (the defect 1c90e2a4 fixed at one site).
  */
 export function promoteHeardTurn(currentTurnRef, turnId) {
-  const id = turnId ? String(turnId) : '';
+  const id = turnIdOf(typeof turnId === 'string' ? turnId.trim() : turnId);
   if (!heardTurns.has(id)) return false;
   const current = currentTurnRef.current ? turnSeqOf.get(String(currentTurnRef.current)) || 0 : 0;
   if ((turnSeqOf.get(id) || 0) <= current) {

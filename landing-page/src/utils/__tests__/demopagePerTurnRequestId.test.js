@@ -65,10 +65,13 @@ describe('Demopage starts a turn per send', () => {
     const writes = SRC.match(/setRequestId\(/g) || [];
     const paired = SRC.match(
       /const (\w+) = (?:openMic \? mintHeardTurn\(\) : )?startTurn\(requestIdRef\);[^\n]*\n\s*(?:if \(!openMic\) )?setRequestId\(\1\);/g) || [];
-    // ...or an open-mic final taking the turn through the tested helper,
-    // whose answer guards the write on the same line.
+    // ...or an open-mic final taking the turn through the tested helper:
+    // one place (takeHeardTurnRef), where the helper's answer guards the
+    // write and the turn before it stops talking first.
     const promoted = SRC.match(
-      /promoteHeardTurn\(requestIdRef, (?:clipTurnOf\([^)]+\)|[^)]+)\)\) setRequestId\(/g) || [];
+      /if \(!promoteHeardTurn\(requestIdRef, rawId\)\) return false;\s*\n\s*cutEarlierSpeechRef\.current\(\);\s*\n\s*setRequestId\(requestIdRef\.current\);/g) || [];
+    expect(promoted.length).toBe(1);
+    expect((SRC.match(/promoteHeardTurn\(/g) || []).length).toBe(1);
     expect(writes.length).toBeGreaterThan(0);
     expect(paired.length + promoted.length).toBe(writes.length);
     // The upload flow used to hand the upload's id to the page, so the next
@@ -104,25 +107,42 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
   test('its clip, its first trace and its addressed reply each promote it', () => {
     const player = SRC.indexOf('const playPushedTts = useCallback(');
     const guard = SRC.indexOf('shouldPlayPushedClip(data, requestIdRef.current', player);
-    const clip = SRC.indexOf('promoteHeardTurn(requestIdRef, clipTurnOf(data.request_id))', player);
+    const clip = SRC.indexOf('takeHeardTurnRef.current(data.request_id)', player);
     expect(clip).toBeGreaterThan(player);
     expect(clip).toBeLessThan(guard);          // before the clip is judged
 
-    const trace = SRC.indexOf('promoteHeardTurn(requestIdRef, clipTurnOf(parsed.request_id))');
+    const trace = SRC.indexOf('takeHeardTurnRef.current(parsed.request_id)');
     const traceGate = SRC.indexOf('if (isOtherTurnEnvelope(parsed.request_id, currentReqId))');
     expect(trace).toBeGreaterThan(-1);
     expect(trace).toBeLessThan(traceGate);     // before the trace is judged
 
-    expect(SRC).toMatch(/if \(openMic && !notAddressed && promoteHeardTurn\(requestIdRef, msgId\)\) setRequestId\(msgId\);/);
+    expect(SRC).toMatch(/if \(openMic && !notAddressed\) takeHeardTurnRef\.current\(msgId\);/);
 
     // rv_voice on 873f5a06: a send's clip and text name the turn with a
     // send mark after it ('<turn>-intermediate-<n>'), so the exact id never
-    // promoted.  Every envelope promotion goes through clipTurnOf, and a
-    // send's text promotes before its speech is judged.
-    expect(SRC).not.toMatch(/promoteHeardTurn\(requestIdRef, (?:data|parsed)\.request_id\)/);
+    // promoted.  The helper cuts the mark itself now (chatRetry.test.js),
+    // and a send's text promotes before its speech is judged.
     const sendText = SRC.indexOf('speaksPushedText(parsed.request_id, requestIdRef.current)');
-    expect(SRC.lastIndexOf('promoteHeardTurn(requestIdRef, clipTurnOf(parsed.request_id))', sendText))
+    expect(SRC.lastIndexOf('takeHeardTurnRef.current(parsed.request_id)', sendText))
       .toBeGreaterThan(traceGate);
+  });
+
+  // Review of 873f5a06 + 1c90e2a4 (rv_heard, 2026-11-29).
+  test('a face that opens a heard turn promotes it before the face is judged', () => {
+    const reply = SRC.indexOf('const playReply = useCallback(');
+    const take = SRC.indexOf('takeHeardTurnRef.current(data.request_id)', reply);
+    const judged = SRC.indexOf('shouldPlayPushedClip(data, requestIdRef.current', reply);
+    expect(take).toBeGreaterThan(reply);
+    expect(take).toBeLessThan(judged);
+  });
+
+  test('an open-mic send does not cut the agent off; a promotion does', () => {
+    expect(SRC).toMatch(/if \(!openMic\) cutEarlierSpeechRef\.current\(\);/);
+    const send = SRC.indexOf('const handleSend = async (how) => {');
+    const mint = SRC.indexOf('const msgId = openMic ? mintHeardTurn() : startTurn(requestIdRef);');
+    // nothing else in the send, up to the turn's id, stops the voice
+    const head = SRC.slice(send, mint);
+    expect(head).not.toMatch(/stopLiveAvatar\(\)|tts\.stop\(\)|ttsEl\.pause\(\)/);
   });
 
   test('a pipeline status line does not promote it', () => {
@@ -130,6 +150,6 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
     // spoken to; only its own reasoning, a clip or an addressed reply count.
     const status = SRC.indexOf('parsed.action === CHAT_ACTION_STATUS');
     const thinking = SRC.indexOf('parsed.action === CHAT_ACTION_THINKING');
-    expect(SRC.slice(status, thinking)).not.toMatch(/promoteHeardTurn/);
+    expect(SRC.slice(status, thinking)).not.toMatch(/promoteHeardTurn|takeHeardTurnRef/);
   });
 });

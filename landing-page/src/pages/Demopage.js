@@ -33,7 +33,7 @@ import {animateScroll as scrollLibrary} from 'react-scroll';
 
 import autobahn from 'autobahn';
 import { classifyError, getBackoff, startTurn, mintHeardTurn, promoteHeardTurn, MAX_RETRIES, turnHasReply, EMPTY_REPLY_REASON, PUSHED_REPLY_MISSING_REASON, retryingText, gaveUpText, interruptedText } from '../utils/chatRetry';
-import { shouldSpeakLocalReply, isDraftReply, hasServerAudioPayload, shouldPlayPushedClip, speaksPushedText, initialTtsEnabled, clipTurnOf } from '../utils/ttsGuards';
+import { shouldSpeakLocalReply, isDraftReply, hasServerAudioPayload, shouldPlayPushedClip, speaksPushedText, initialTtsEnabled } from '../utils/ttsGuards';
 import { startLiveAvatar, stopLiveAvatar } from '../utils/liveAvatar';
 import { afterVideoError, idleLinkOf } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
@@ -301,7 +301,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // requestId (state) feeds the worker's SET_REQUEST_ID effect; requestIdRef
   // is the current turn's id as handleDataReceived and the TTS player read it
   // (isOtherTurnEnvelope) without re-creating those callbacks per turn.
-  // chatRetry.startTurn, at the send, is the ref's only writer.  There is no
+  // chatRetry.startTurn, at the send, and chatRetry.promoteHeardTurn, when
+  // HARTOS takes up an open-mic final, are the ref's only writers.  There is no
   // state-sync effect: one wrote the state's value back after a later send
   // had already moved the ref on (two sends inside one frame, measured on a
   // copy in review), so for a moment the ref named the previous turn.
@@ -851,6 +852,37 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     speed: ttsSpeed,
     onError: (error) => console.error('TTS Error:', error),
   });
+  // What a new turn does to the voice of the one before it: the live face,
+  // the page's own voice and the pushed clip all stop.  A typed or addressed
+  // send does it at once.  An open-mic final does it only when HARTOS takes
+  // it up (takeHeardTurn): room talk the agent judges not meant for it no
+  // longer cuts the agent off mid-sentence (review of 873f5a06: every
+  // open-mic final paused and rewound the clip, and a paused clip never
+  // reports its end, so the turn's queued clips stuck).
+  const cutEarlierSpeechRef = useRef(null);
+  cutEarlierSpeechRef.current = () => {
+    stopLiveAvatar();
+    if (tts.isSpeaking) {
+      tts.stop();
+      setDuration(0);
+      setAnimatingMessageIndex(null);
+    }
+    const ttsEl = document.getElementById('nunba-tts-audio');
+    if (ttsEl && !ttsEl.paused) {
+      ttsEl.pause();
+      ttsEl.currentTime = 0;
+    }
+  };
+  // An open-mic final HARTOS treats as a turn (its first trace, send, clip
+  // or face, or an addressed reply) takes the current turn, and the turn
+  // before it stops talking.  False for anything else.
+  const takeHeardTurnRef = useRef(null);
+  takeHeardTurnRef.current = (rawId) => {
+    if (!promoteHeardTurn(requestIdRef, rawId)) return false;
+    cutEarlierSpeechRef.current();
+    setRequestId(requestIdRef.current);
+    return true;
+  };
 
   const handleSpeechConsentDecision = useCallback(async (allowSpeak) => {
     const nextVal = allowSpeak ? 'granted' : 'text_only';
@@ -2190,9 +2222,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // An open-mic final whose clip arrives is a turn HARTOS answered: it
     // takes the current turn now (chatRetry.promoteHeardTurn), so its own
     // clip is this turn's and plays.
-    // A send's clip names its turn with a send mark after it (ttsGuards
-    // .clipTurnOf cuts it), so a heard turn's first SEND promotes it too.
-    if (data && promoteHeardTurn(requestIdRef, clipTurnOf(data.request_id))) setRequestId(clipTurnOf(data.request_id));
+    // A send's clip names its turn with a send mark after it (the helper
+    // cuts it), so a heard turn's first SEND promotes it too.
+    if (data) takeHeardTurnRef.current(data.request_id);
     // Only the current turn's clip plays (utils/ttsGuards.shouldPlayPushedClip):
     // an earlier turn of this page (each turn carries its own id, so a reply
     // that lands after the next send is not spoken over it) or a background
@@ -2282,6 +2314,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   }, [playPushedTts]);
   const playReply = useCallback((data) => {
     const stream = data && data.generated_video_url;
+    // A heard turn whose first message comes with a face takes the turn
+    // here, before the face is checked against the current turn: checked
+    // against the turn before it, the face was dropped and the message was
+    // heard with no face (review of 873f5a06, probe P4).
+    if (data) takeHeardTurnRef.current(data.request_id);
     // Only where the agent's <video> is on the page (video mode); anywhere else the
     // message is heard, as before.  Every spoken message of a video turn carries its
     // own face (HARTOS _speak_send, rv_voice R3-1).  One turn's faces and clips play
@@ -2510,7 +2547,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // turn's container.
         // The first trace of an open-mic final: HARTOS is working on it, so
         // it takes the current turn now (chatRetry.promoteHeardTurn).
-        if (promoteHeardTurn(requestIdRef, clipTurnOf(parsed.request_id))) setRequestId(clipTurnOf(parsed.request_id));
+        takeHeardTurnRef.current(parsed.request_id);
         const currentReqId = requestIdRef.current;
         if (isOtherTurnEnvelope(parsed.request_id, currentReqId)) {
           logger.log(`Dropping another turn's thinking trace (req=${traceRequestId}, current=${currentReqId})`);
@@ -2805,7 +2842,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // that comes later is not played (services/ttsClipPlayer
         // .claimForPage; rv_voice gap c: a failed clip was silent).
         // A heard turn's send arriving as text is HARTOS answering it.
-        if (promoteHeardTurn(requestIdRef, clipTurnOf(parsed.request_id))) setRequestId(clipTurnOf(parsed.request_id));
+        takeHeardTurnRef.current(parsed.request_id);
         if (ttsEnabled && tts.isAvailable && extractedText
             && speaksPushedText(parsed.request_id, requestIdRef.current)) {
           const wordCount = extractedText.split(/\s+/).length;
@@ -4557,20 +4594,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       }
     } catch {}
 
-    // Barge-in: a live avatar reply (not tracked by tts.isSpeaking) stops on a send too.
-    stopLiveAvatar();
-    // Barge-in: stop any playing TTS when user sends a new message
-    if (tts.isSpeaking) {
-      tts.stop();
-      setDuration(0);
-      setAnimatingMessageIndex(null);
-    }
-    // Also stop F5/Piper TTS audio element (SSE-pushed audio)
-    const ttsEl = document.getElementById('nunba-tts-audio');
-    if (ttsEl && !ttsEl.paused) {
-      ttsEl.pause();
-      ttsEl.currentTime = 0;
-    }
+    // Barge-in: a typed or addressed send stops the live face, the page's
+    // voice and the pushed clip now.  An open-mic final stops them only when
+    // HARTOS takes it up (takeHeardTurnRef), not before it is judged.
+    if (!openMic) cutEarlierSpeechRef.current();
 
     const origin = window.location.origin.toLowerCase();
     const pathname = window.location.pathname.toLowerCase();
@@ -4985,7 +5012,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // stays, marked heard (shown muted, HEARD_NOT_FOR_ME), so the
             // whole session is kept and the page shows what the agent decided.
             const notAddressed = openMic && resultData.not_addressed === true;
-            if (openMic && !notAddressed && promoteHeardTurn(requestIdRef, msgId)) setRequestId(msgId);
+            if (openMic && !notAddressed) takeHeardTurnRef.current(msgId);
             if (notAddressed) {
               console.log('[STT] open mic: turn judged not addressed, no reply');
               updateMessageStatus(msgId, {
