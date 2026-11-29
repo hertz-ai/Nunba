@@ -694,15 +694,18 @@ def _deferred_platform_init():
     # request doesn't cold-start either model.
     #
     # Why both, and why parallel:
-    #   - The draft 0.8B (port 8081) services HARTOS's draft-first
-    #     dispatcher, which expects an immediate ~300ms classifier reply
-    #     on every /chat. Without it, draft-first silently falls through
-    #     to the 4B and the user eats the full 4B latency on every "hi".
+    #   - The 0.8B (port 8081) is the low-latency vision CAPTION model, and
+    #     the smallest model, so it is up early.  It is never the chat draft:
+    #     a draft is 2B to half the main model and only at >= 10 GB VRAM;
+    #     under that the main model is the draft (owner design, 2026-11-29;
+    #     HARTOS core.port_registry.get_local_draft_url).
     #   - The main 4B (port 8080) services the full agentic path
     #     (LangChain + autogen tool calls). Lazy-starting it on first
     #     chat adds ~8-15s of cold-start on top of LangChain setup.
     #   - Each model has its OWN mmproj file — mmproj-Qwen3.5-0.8B-F16.gguf
-    #     for the draft and mmproj-Qwen3.5-4B-F16.gguf for the main.
+    #     for the caption model and mmproj-Qwen3.5-4B-F16.gguf for the main.
+    # (The pre-start below is still gated by LlamaConfig.should_boot_draft(),
+    # unchanged; only its labels say what it starts.)
     #     The installer.get_mmproj_path(preset) resolver inside
     #     start_server / start_caption_server handles the preset-specific
     #     download + path independently, so booting both in parallel
@@ -743,22 +746,22 @@ def _deferred_platform_init():
         _close_chat_model_boot(False)
 
     if _boot_draft:
-        def _boot_draft_server():
+        def _boot_caption_server():
             try:
                 from llama.llama_config import LlamaConfig
                 port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
                 ok = LlamaConfig().start_caption_server(port=port)
                 if ok:
-                    logging.info(f"Draft server (0.8B) ready on port {port}")
+                    logging.info(f"Caption server (0.8B) pre-started at boot on port {port}")
                 else:
                     logging.warning(
-                        "Draft server failed to start — chat draft-first will "
-                        "fall through to the 4B main model")
+                        "Caption server (0.8B) pre-start at boot failed — it "
+                        "starts on the vision service's first request")
             except Exception as e:
-                logging.warning(f"Draft server boot failed: {e}")
+                logging.warning(f"Caption server (0.8B) pre-start at boot failed: {e}")
 
-        threading.Thread(target=_boot_draft_server, daemon=True,
-                         name='draft-server-boot').start()
+        threading.Thread(target=_boot_caption_server, daemon=True,
+                         name='caption-server-boot').start()
 
     if _boot_main:
         def _boot_main_server():

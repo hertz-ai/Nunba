@@ -958,18 +958,27 @@ class LlamaConfig:
 
     @staticmethod
     def _decide_draft_boot() -> bool:
-        """Whether the system has enough VRAM to run a separate draft model.
+        """Whether boot pre-starts the 0.8B as a second llama-server beside the
+        main model (main.py's caption-server pre-start).
 
-        Cohort-aware gate (post-2acf21a rework):
+        NOTE on the name: despite "draft", what this gates is the 0.8B CAPTION
+        server's pre-start (start_caption_server on :8081).  The 0.8B is the
+        low-latency vision caption model and never the chat draft: a draft is
+        2B to half the main model and only at >= 10 GB VRAM; under that the
+        main model is the draft (owner design, 2026-11-29; HARTOS
+        core.port_registry.get_local_draft_url answers the main URL unless
+        HEVOLVE_DRAFT_LLM_URL names a separate draft).  The rule below is
+        unchanged:
 
-            VRAM >= 10 GB                    → draft (any lang, any TTS)
+            VRAM >= 10 GB                    → pre-start (any lang, any TTS)
             VRAM in [8,10) GB AND lang=='en' AND active_tts in {kokoro, piper}
-                                             → draft (small-TTS English cohort)
-            otherwise                        → main-only
+                                             → pre-start (small-TTS English cohort)
+            otherwise                        → main only at boot (the caption
+                                               server starts on its first request)
 
-        Budget math for dual (main + draft + TTS):
+        Budget math for main + 0.8B + TTS:
             main LLM (Qwen3-4B, Q4)        ~3.0 GB
-            draft LLM (Qwen3.5-0.8B, Q4)   ~1.0 GB
+            0.8B (Qwen3.5-0.8B, Q4)        ~1.0 GB
             mmproj (vision projector)       ~0.3 GB
             llama buffers + KV              ~1.5 GB
             TTS headroom:
