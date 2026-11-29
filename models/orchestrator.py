@@ -949,11 +949,11 @@ class VLMLoader(ModelLoader):
             if self.is_loaded(entry):
                 entry.error = 'Caption server is still serving after the stop'
                 logger.warning(f"Caption server still serving after the stop ({entry.id})")
-                return
+                return False    # ModelOrchestrator.unload keeps the row loaded
             entry.loaded = False
             entry.error = None
             logger.info(f"Caption server unloaded ({entry.id})")
-            return
+            return True
         svc = self._get_service()
         if svc is None:
             entry.loaded = False

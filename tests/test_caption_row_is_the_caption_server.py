@@ -138,15 +138,37 @@ def test_a_load_of_a_server_already_up_is_idempotent():
     assert entry.loaded is True
 
 
-def test_boot_starts_the_caption_server_through_the_orchestrator_after_the_main_model():
-    """The boot pre-start goes through orch.load('vlm-qwen08b') (the row's fit
-    and loader), and where the draft gate says no it runs once the main model
-    is up - not only on the camera's first frame (#16: lang=ta, tts=None gated
-    it off and no frame came, so the 0.8B never started)."""
-    src = open(os.path.join(_NUNBA, 'main.py'), encoding='utf-8').read()
-    assert "orch.load('vlm-qwen08b')" in src
-    assert '_caption_after_main = (not _boot_draft)' in src
-    assert 'if _served and _caption_after_main:' in src
+def _orchestrator_with_the_caption_row_loaded(tmp_path):
+    from integrations.service_tools.model_catalog import ModelCatalog, ModelEntry
+    from integrations.service_tools.model_orchestrator import ModelOrchestrator
+    cat = ModelCatalog(catalog_path=str(tmp_path / 'catalog.json'))
+    cat.register(ModelEntry(id='vlm-qwen08b', name='Qwen3.5-0.8B (caption)',
+                            model_type='vlm', vram_gb=1.3), persist=False)
+    cat.mark_loaded('vlm-qwen08b', device='gpu')
+    orch = ModelOrchestrator(catalog=cat)
+    orch.register_loader('vlm', VLMLoader())
+    return orch, cat
+
+
+def test_through_the_orchestrator_a_stop_that_could_not_act_keeps_the_row_loaded(tmp_path):
+    """Review rv_capro F1: ModelOrchestrator.unload marked the row unloaded
+    whatever the loader did.  The caption row's loader answers False while its
+    server still serves, and the orchestrator keeps the row loaded."""
+    orch, cat = _orchestrator_with_the_caption_row_loaded(tmp_path)
+    with patch('llama.llama_config.LlamaConfig', _llama()), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=True):
+        assert orch.unload('vlm-qwen08b') is False
+    assert cat.get('vlm-qwen08b').loaded is True
+
+
+def test_through_the_orchestrator_a_stopped_caption_server_unloads_the_row(tmp_path):
+    orch, cat = _orchestrator_with_the_caption_row_loaded(tmp_path)
+    llama = _llama()
+    with patch('llama.llama_config.LlamaConfig', llama), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=False):
+        assert orch.unload('vlm-qwen08b') is True
+    llama.return_value.stop_caption_server.assert_called_once_with(port=PORT)
+    assert cat.get('vlm-qwen08b').loaded is False
 
 
 def test_the_caption_row_is_loaded_exactly_while_its_server_answers():

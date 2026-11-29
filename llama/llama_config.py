@@ -3181,35 +3181,58 @@ class LlamaConfig:
                          f"caption start-lock rule is not importable ({e})")
             return False
         lock_file = Path(Qwen08BBackend.start_lock_path(port, self.config_dir))
-        if lock_file.exists():
+        # The lock is TAKEN in one step (O_CREAT|O_EXCL), not checked and then
+        # written: with the boot start, the camera's start and an admin load
+        # arriving together, check-then-write let two or three callers all see
+        # no lock and all spawn (review rv_capro F2: 2-3 servers in 5 of 5
+        # trials).  A caller that finds the lock held waits, as before, for that
+        # start's server or for the lock to go, and then reuses or takes it.
+        held = False
+        for _ in range(3):
             try:
-                lock_age = time.time() - lock_file.stat().st_mtime
-                if lock_age < Qwen08BBackend.START_LOCK_STALE_S:
-                    logger.info(f"Caption server start on port {port} already in "
-                                f"progress (lock age: {lock_age:.0f}s) — waiting...")
-                    for _ in range(120):
-                        time.sleep(0.5)
-                        if self.check_server_running(port):
-                            logger.info("Caption server started by another "
-                                        "process — reusing")
-                            return True
-                        if not lock_file.exists():
-                            break
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, 'w') as fh:
+                    fh.write(str(os.getpid()))
+                held = True
+                break
+            except FileExistsError:
+                try:
+                    lock_age = time.time() - lock_file.stat().st_mtime
+                except FileNotFoundError:
+                    continue            # released between the two calls: take it
+                if lock_age >= Qwen08BBackend.START_LOCK_STALE_S:
+                    logger.warning(f"Stale caption server lock ({lock_age:.0f}s old) "
+                                   "— removing")
+                    lock_file.unlink(missing_ok=True)
+                    continue
+                logger.info(f"Caption server start on port {port} already in "
+                            f"progress (lock age: {lock_age:.0f}s) — waiting...")
+                for _ in range(120):
+                    time.sleep(0.5)
                     if self.check_server_running(port):
+                        logger.info("Caption server started by another "
+                                    "process — reusing")
                         return True
+                    if not lock_file.exists():
+                        break
+                if self.check_server_running(port):
+                    return True
+                if lock_file.exists():
                     logger.warning("Caption server start by another process "
                                    "timed out")
                     return False
-                logger.warning(f"Stale caption server lock ({lock_age:.0f}s old) "
-                               "— removing")
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
-        try:
-            lock_file.parent.mkdir(parents=True, exist_ok=True)
-            lock_file.write_text(str(os.getpid()))
-        except Exception:
-            pass
+                # The other start ended without a server: try to take the lock.
+            except Exception as e:
+                # The lock cannot be made at all (a read-only config dir): start
+                # without it, as this did before (logged, not silent).
+                logger.warning(f"Caption server start lock not taken ({e}); "
+                               f"starting without it")
+                break
+        else:
+            logger.warning(f"Caption server on port {port}: the start lock could "
+                           f"not be taken after 3 tries")
+            return False
         try:
             # The other process may have finished between our probe and
             # our lock; ask again now that nobody else can be spawning.
@@ -3219,10 +3242,11 @@ class LlamaConfig:
                 return True
             return self._do_start_caption_server(port)
         finally:
-            try:
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if held:        # only the lock this call took
+                try:
+                    lock_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     @staticmethod
     def _caption_preset():
