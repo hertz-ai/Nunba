@@ -3982,17 +3982,16 @@ def _run_chat_turn(data):
                 logger.warning(f'LangChain pipeline unavailable, falling back to raw llama: {e}')
 
         # --- Tier 2: Fallback to raw llama-server (HARTOS Tier-1 unavailable) ---
-        # Try the 0.8B draft first, then the 4B.  The 0.8B is frequently NOT
-        # running: should_boot_draft() returning enabled is only a DECISION —
-        # the separate draft server (start_caption_server on :8081) actually
-        # comes up only when its 0.8B preset + the llama-server binary + spare
-        # VRAM are all present.  On a single-model box (e.g. 8 GB already
-        # holding the 4B + mmproj + KV + TTS) it does NOT, so :8081 isn't
-        # listening and this probe instant-fails (connection-refused, ~ms, not
-        # the 5 s timeout) straight through to the 4B.  In that state the 4B is
-        # the ONLY model — it serves chat draft+main passes AND vision caption —
-        # so a daemon mid-turn here means both tiers fail and we surface the
-        # "busy" stub below.
+        # The main model answers.  It used to try the 0.8B on :8081 first, but
+        # :8081 is the CAPTION server (start_caption_server): under 10 GB of
+        # VRAM the draft IS the main model and the 0.8B only captions (owner
+        # design, restated 2026-11-29), and on an 8 GB box the caption server
+        # IS listening there (build #15: "Caption server ready on port 8081"),
+        # so a chat would have gone to the captioning model.  HARTOS resolves
+        # the draft the same way (core.port_registry.get_local_draft_url: the
+        # main URL unless HEVOLVE_DRAFT_LLM_URL names a separate draft).  A
+        # daemon mid-turn on the main model means this tier fails too and we
+        # surface the "busy" stub below.
         # #591: keep WHY the tier failed.  It used to be logged and dropped,
         # so every failure on a live server became "busy" regardless of cause.
         _tier_error = None
@@ -4003,24 +4002,9 @@ def _run_chat_turn(data):
                 messages.insert(0, {"role": "system", "content": system_prompt})
             _payload = {"model": "local", "messages": messages, "stream": False}
 
-            # Try 0.8B draft first (port 8081) — 5s timeout, fast fallback
             response_text = ''
-            try:
-                _draft_resp = requests.post(
-                    "http://127.0.0.1:8081/v1/chat/completions",
-                    json={**_payload, "max_tokens": 200},
-                    timeout=5,
-                )
-                if _draft_resp.status_code == 200:
-                    _dr = _draft_resp.json()
-                    if 'choices' in _dr:
-                        response_text = _dr["choices"][0]["message"]["content"]
-                        logger.info(f"Tier-2 draft 0.8B responded: {response_text[:60]}...")
-            except Exception:
-                pass
-
-            # If draft didn't respond, try 4B (may be slow/stuck)
-            if not response_text and check_llama_health():
+            # The main model (may be slow/stuck)
+            if check_llama_health():
                 endpoint = get_llama_endpoint()
                 # This is a COMPLETION, so it carries the canonical LLM budget
                 # from core.http_pool rather than a local literal.  The 30s
@@ -4033,8 +4017,6 @@ def _run_chat_turn(data):
                 # shape as the HARTOS-side 15s bug fixed in 600c7301.
                 # Same constant as agentic_router / self_chat / worker_loop /
                 # mcp_server (all 120s) — no new number, no second budget.
-                # The 8081 draft probe above keeps its 5s: that one is a
-                # deliberate fast-fallback, not a completion we wait on.
                 from core.http_pool import LLM_COMPLETION_TIMEOUT
                 response = requests.post(
                     f"{endpoint}/v1/chat/completions",
