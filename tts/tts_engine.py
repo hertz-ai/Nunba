@@ -1587,17 +1587,6 @@ def _install_fingerprint(backend: str, required_pkg: str | None) -> str:
         return ''
 
 
-def _probe_did_not_finish(backend) -> bool:
-    """True when ``backend``'s last import probe ran out of time or could
-    not start (tts._torch_probe.probe_unfinished): no answer, so nothing
-    about it is kept."""
-    try:
-        from tts._torch_probe import probe_unfinished
-        return probe_unfinished(backend)
-    except Exception:
-        return False
-
-
 def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
     """Single-call probe: is this backend runnable right now?
 
@@ -1607,7 +1596,7 @@ def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
 
     Returns False on any probe error (never raises) — the caller can
     choose to retry install rather than propagate an exception.
-    A False that is no answer is told apart by _probe_did_not_finish.
+    None means the probe did not finish (tts._torch_probe): no answer.
     """
     try:
         if _is_venv_backend(backend):
@@ -1920,7 +1909,7 @@ class TTSEngine:
             cache_key = f'venv:{backend}' if _is_venv_backend(backend) else required_pkg
             if cache_key not in TTSEngine._import_check_cache:
                 _ran = _probe_backend_runnable(backend, required_pkg)
-                if not _ran and _probe_did_not_finish(backend):
+                if _ran is None:
                     # The probe ran out of time or could not start: that
                     # says nothing about the packages (tts._torch_probe
                     # ._unfinished).  Not runnable for this call, unless it

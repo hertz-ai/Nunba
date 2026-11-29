@@ -11,6 +11,7 @@ Passes paths via sys.argv (not f-string interpolation) to avoid code injection.
 import logging
 import os
 import subprocess
+import threading
 import sys
 
 logger = logging.getLogger(__name__)
@@ -202,14 +203,72 @@ def probe_unfinished(backend: str) -> bool:
     return backend in _unfinished
 
 
-def _probe_timeout() -> int:
-    """The one import-probe wait every probe site shares
-    (backend_venv._IMPORT_PROBE_TIMEOUT); this site used 20 s of its own."""
+#: What a caller waits for the first probe of a voice: the wait this site
+#: always had.  A reply is on that path, so it is not made longer.
+_FIRST_PROBE_WAIT = 20
+#: The probe now running for a voice (one at a time), and the lock that
+#: guards the table.
+_inflight = {}
+_probe_lock = threading.Lock()
+
+
+def _later_probe_wait() -> int:
+    """What a probe waits when no caller waits on it: the one import-probe
+    time the other probe sites share (backend_venv._IMPORT_PROBE_TIMEOUT,
+    90 s unless set).  It runs in the background after a first probe that
+    did not finish."""
+    from tts.backend_venv import _IMPORT_PROBE_TIMEOUT
+    return _IMPORT_PROBE_TIMEOUT
+
+
+def _probe_main(backend: str, import_name: str, wait: int):
+    """Run the import of ``import_name`` in python-embed once.  True or
+    False is an answer and is kept; None means the probe did not finish
+    (out of time, or the process could not start) and nothing is kept."""
     try:
-        from tts.backend_venv import _IMPORT_PROBE_TIMEOUT
-        return _IMPORT_PROBE_TIMEOUT
-    except Exception:
-        return 30
+        r = _run_in_embed(
+            'import sys,os;'
+            'sys.path.insert(0,sys.argv[1]);'
+            'os.add_dll_directory(sys.argv[2]) if hasattr(os,"add_dll_directory") else None;'
+            'mod=sys.argv[3];'
+            'exec(f"import {mod}");'
+            'print("OK")',
+            extra_argv=[import_name],
+            timeout=wait,
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _unfinished.add(backend)
+        logger.info(
+            "Backend probe: %s (%s) did not finish in %s s (%s: %s); not "
+            "counted as 'not importable', asked again off the reply's path",
+            backend, import_name, wait, type(e).__name__, e)
+        return None
+    except Exception as e:
+        logger.debug("Backend probe error for %s: %s", backend, e)
+        _backend_cache[backend] = False
+        return False
+    _unfinished.discard(backend)
+    ok = r.returncode == 0 and 'OK' in r.stdout
+    _backend_cache[backend] = ok
+    if ok:
+        logger.info("Backend probe: %s (%s) importable (subprocess)", backend, import_name)
+    else:
+        # Single source of truth for probe-err file writes (#refactor:
+        # was a duplicate try/except + path-compute block prior to
+        # consolidation with _write_probe_err).
+        _write_probe_err(backend, r.stderr)
+        logger.info("Backend probe: %s (%s) NOT importable (see probe_%s.err)",
+                    backend, import_name, backend)
+    return ok
+
+
+def _probe_in_background(backend: str, import_name: str) -> None:
+    try:
+        _probe_main(backend, import_name, _later_probe_wait())
+    finally:
+        with _probe_lock:
+            if _inflight.get(backend) is threading.current_thread():
+                _inflight.pop(backend, None)
 
 
 def check_backend_runnable(backend: str, import_name: str) -> bool:
@@ -374,39 +433,37 @@ def check_backend_runnable(backend: str, import_name: str) -> bool:
         # invoke_in_venv unavailable — fall through to the embed probe
         # below; not ideal but keeps the probe non-fatal.
 
+    # ONE PROBE PER VOICE AT A TIME, AND ONLY THE FIRST ON THE CALLER'S PATH.
+    # Review of ebefa008 (rv_heard): with nothing kept after a probe that
+    # did not finish, every call probed again and waited the whole time (5
+    # calls, 5 waits; 4 callers at once, 4 probes), under exactly the low
+    # memory that makes a probe slow, and one line's two selection passes
+    # could wait twice.  Now: while a probe of this voice runs, any other
+    # caller is told "not for now" at once; after a first probe that did
+    # not finish, the next call starts one more in the background, with the
+    # longer shared wait, and is told "not for now" at once too.  Its
+    # answer is kept when it comes, so a later call reads it with no wait.
+    me = threading.current_thread()
+    with _probe_lock:
+        running = _inflight.get(backend)
+        if running is not None and running.is_alive() and running is not me:
+            _unfinished.add(backend)
+            return None   # no answer for now (falsy, and not kept)
+        if backend in _unfinished:
+            worker = threading.Thread(
+                target=_probe_in_background, args=(backend, import_name),
+                name=f'tts-probe-{backend}', daemon=True)
+            _inflight[backend] = worker
+            worker.start()
+            return None   # no answer for now
+        _inflight[backend] = me
     try:
-        r = _run_in_embed(
-            'import sys,os;'
-            'sys.path.insert(0,sys.argv[1]);'
-            'os.add_dll_directory(sys.argv[2]) if hasattr(os,"add_dll_directory") else None;'
-            'mod=sys.argv[3];'
-            'exec(f"import {mod}");'
-            'print("OK")',
-            extra_argv=[import_name],
-            timeout=_probe_timeout(),
-        )
-        _unfinished.discard(backend)
-        ok = r.returncode == 0 and 'OK' in r.stdout
-        _backend_cache[backend] = ok
-        if ok:
-            logger.info("Backend probe: %s (%s) importable (subprocess)", backend, import_name)
-        else:
-            # Single source of truth for probe-err file writes (#refactor:
-            # was a duplicate try/except + path-compute block prior to
-            # consolidation with _write_probe_err).
-            _write_probe_err(backend, r.stderr)
-            logger.info("Backend probe: %s (%s) NOT importable (see probe_%s.err)",
-                        backend, import_name, backend)
-        return ok
-    except (subprocess.TimeoutExpired, OSError) as e:
-        # Not an answer: nothing is kept, so the next call probes again.
-        _unfinished.add(backend)
-        logger.info(
-            "Backend probe: %s (%s) did not finish (%s: %s); not counted as "
-            "'not importable', asked again on the next call",
-            backend, import_name, type(e).__name__, e)
-        return False
-    except Exception as e:
-        logger.debug("Backend probe error for %s: %s", backend, e)
-        _backend_cache[backend] = False
-        return False
+        # True or False is an answer; None means it did not finish.  The
+        # caller is told which in the value itself: asked separately, an
+        # answer that arrived in between was read as "not importable" and
+        # kept for the run.
+        return _probe_main(backend, import_name, _FIRST_PROBE_WAIT)
+    finally:
+        with _probe_lock:
+            if _inflight.get(backend) is me:
+                _inflight.pop(backend, None)
