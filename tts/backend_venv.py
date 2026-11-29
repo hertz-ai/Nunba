@@ -452,13 +452,19 @@ def install_into_venv(
     # If the import fails (pure-Nunba env without HARTOS tts present),
     # a local shim does the best-effort parse.
     try:
-        from tts.package_installer import _canonical_import_name  # type: ignore
+        from tts.package_installer import (  # type: ignore
+            _canonical_import_name,
+            spec_applies_here,
+        )
     except Exception:
         import re
 
         def _canonical_import_name(pkg_spec: str) -> str:  # noqa: N802
-            bare = re.split(r"[<>=!~]", pkg_spec, maxsplit=1)[0].strip()
+            bare = re.split(r"[<>=!~;@\[]", pkg_spec, maxsplit=1)[0].strip()
             return bare.replace("-", "_")
+
+        def spec_applies_here(pkg_spec: str) -> bool:  # noqa: N802
+            return True
 
     pyexe = ensure_venv(backend)
     log_path = _venv_log_path(backend)
@@ -609,6 +615,11 @@ def install_into_venv(
         # Verify importability inside the venv. For each pip spec, strip
         # to the import name and try `python -c "import <name>"`.
         for pkg in packages:
+            if not spec_applies_here(pkg):
+                # pip skipped it ("Ignoring ...: markers ... don't match"),
+                # e.g. a Windows-only prebuilt wheel on macOS.
+                log_f.write(f"-- verify skipped for {pkg!r}: marker false here\n")
+                continue
             mod = _canonical_import_name(pkg)
             rc, out, err = invoke_in_venv(
                 backend,

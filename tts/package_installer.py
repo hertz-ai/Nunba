@@ -348,6 +348,9 @@ _PIP_TO_IMPORT = {
     'pysocks':               'socks',
     'pillow':                'PIL',
     'pycryptodomex':         'Cryptodome',
+    # NeuTTS Air's GGUF backbone runtime (neutts[all]); HARTOS's plan installs
+    # it first from a prebuilt wheel so no C++ toolchain is needed.
+    'llama-cpp-python':      'llama_cpp',
 }
 
 # Human-readable names for progress messages.  Must cover the full
@@ -519,8 +522,43 @@ def _canonical_import_name(pkg_spec: str) -> str:
     leaked into ``importlib.util.find_spec`` which raises
     ``ModuleNotFoundError`` on strings like ``huggingface_hub>=0``.
     """
-    bare = re.split(r'[<>=!~]', pkg_spec, maxsplit=1)[0].strip()
+    bare = _requirement_name(pkg_spec)
     return _PIP_TO_IMPORT.get(bare, bare.replace('-', '_'))
+
+
+def _parse_requirement(pkg_spec: str):
+    """``packaging``'s reading of a pip requirement, or None if it cannot."""
+    try:
+        from packaging.requirements import Requirement
+        return Requirement(pkg_spec)
+    except Exception:
+        return None
+
+
+def _requirement_name(pkg_spec: str) -> str:
+    """The distribution name of a pip requirement, without its extras
+    (``neutts[all]``), version (``torchao<0.18``), direct URL
+    (``llama-cpp-python @ https://...whl``) or marker (``; sys_platform ...``).
+    Measured 2026-11-29: the version-only split turned ``neutts[all]`` into
+    ``import neutts[all]``, so a NeuTTS install pip had completed read as
+    failed (tests/test_tts_install_spec_parsing.py)."""
+    req = _parse_requirement(pkg_spec)
+    if req is not None:
+        return req.name
+    return re.split(r'[<>=!~;@\[]', pkg_spec, maxsplit=1)[0].strip()
+
+
+def spec_applies_here(pkg_spec: str) -> bool:
+    """Whether pip installs ``pkg_spec`` on this interpreter: False only when
+    its environment marker is false here (pip then says "Ignoring ...").  An
+    entry that cannot be parsed applies, so it is still verified."""
+    req = _parse_requirement(pkg_spec)
+    if req is None or req.marker is None:
+        return True
+    try:
+        return bool(req.marker.evaluate())
+    except Exception:
+        return True
 
 
 def pip_name_for_import(import_name: str) -> str:
