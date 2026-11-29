@@ -982,7 +982,7 @@ class LlamaConfig:
             mmproj (vision projector)       ~0.3 GB
             llama buffers + KV              ~1.5 GB
             TTS headroom:
-                kokoro / piper              ~0.5–1.0 GB   (fits on 8 GB w/ draft)
+                kokoro / piper              ~0.5–1.0 GB   (fits on 8 GB beside the 0.8B)
                 indic_parler                ~2.0 GB       (needs 10 GB total)
                 cosyvoice                   ~4.0 GB       (needs 10 GB total)
                 chatterbox                  ~5.6 GB       (needs 16 GB, no draft anyway)
@@ -1040,11 +1040,11 @@ class LlamaConfig:
 
             # Everyone else: main-only.
             #
-            # Draft skip-gate: non-Latin-script langs (all Indic, CJK,
-            # Arabic, etc.) skip the draft model entirely.  The 0.8B
-            # draft is English-dominant and produces garbled speculative
-            # tokens for those scripts, forcing main-model rejection on
-            # every turn and wiping out the latency win.  Constant lives
+            # Skip-gate: non-Latin-script langs (all Indic, CJK, Arabic,
+            # etc.) skip the 0.8B pre-start entirely.  (Written when the
+            # 0.8B was used as a speculative draft: English-dominant, it
+            # produced garbled tokens for those scripts.  It is now the
+            # caption model only; the rule is unchanged.)  Constant lives
             # in core.constants.NON_LATIN_SCRIPT_LANGS per the DRY fix
             # from an earlier session.
             _skip_draft_langs = None
@@ -3260,7 +3260,7 @@ class LlamaConfig:
         # draft-first dispatcher silently fell through to the 4B main model for
         # every request. Use the same resolver the main start_server calls.
         # Version-aware, same as the main start_server path (which the comment
-        # above promises).  Resolving preset-blind here spawned the draft on a
+        # above promises).  Resolving preset-blind here spawned the 0.8B on a
         # first-existing binary while the main model ran on a version-aware
         # pick — two different llama.cpp builds serving in one app.
         binary_path = self.installer.find_llama_server(
@@ -3269,7 +3269,7 @@ class LlamaConfig:
         if not binary_path:
             logger.error(
                 "llama-server binary not found by installer.find_llama_server() — "
-                "draft caption server cannot start. Run the main LLM setup first "
+                "0.8B caption server cannot start. Run the main LLM setup first "
                 "or call installer.install_llama_cpp() to provision the binary."
             )
             return False

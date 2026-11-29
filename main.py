@@ -695,17 +695,17 @@ def _deferred_platform_init():
     #
     # Why both, and why parallel:
     #   - The 0.8B (port 8081) is the low-latency vision CAPTION model, and
-    #     the smallest model, so it is up early.  It is never the chat draft:
-    #     a draft is 2B to half the main model and only at >= 10 GB VRAM;
-    #     under that the main model is the draft (owner design, 2026-11-29;
-    #     HARTOS core.port_registry.get_local_draft_url).
+    #     the smallest model, so it is up early.  It is never the chat draft.
+    #     Owner design (2026-11-29): a separate draft is 2B to half the main
+    #     model and only at >= 10 GB VRAM; under that the main model is the
+    #     draft.  Today nothing starts a separate draft: HARTOS
+    #     core.port_registry.get_local_draft_url answers the main URL unless
+    #     HEVOLVE_DRAFT_LLM_URL is set.
     #   - The main 4B (port 8080) services the full agentic path
     #     (LangChain + autogen tool calls). Lazy-starting it on first
     #     chat adds ~8-15s of cold-start on top of LangChain setup.
     #   - Each model has its OWN mmproj file — mmproj-Qwen3.5-0.8B-F16.gguf
     #     for the caption model and mmproj-Qwen3.5-4B-F16.gguf for the main.
-    # (The pre-start below is still gated by LlamaConfig.should_boot_draft(),
-    # unchanged; only its labels say what it starts.)
     #     The installer.get_mmproj_path(preset) resolver inside
     #     start_server / start_caption_server handles the preset-specific
     #     download + path independently, so booting both in parallel
@@ -715,7 +715,10 @@ def _deferred_platform_init():
     #     blocks the Flask app thread.
     #
     # Env var overrides; otherwise LlamaConfig.should_boot_draft() decides
-    # based on VRAMManager (≥8GB → dual, 4-6GB → main only, ≤2GB → single 0.8B).
+    # (LlamaConfig._decide_draft_boot: CUDA and >= 1 GB free, and either
+    # >= 10 GB total or 8–10 GB English with a Kokoro/Piper voice → also
+    # pre-start the 0.8B caption server).  The gate is unchanged; only the
+    # labels say what it starts.
     _draft_env = os.environ.get('HEVOLVE_DRAFT_FIRST', '').strip()
     # Accept BOTH env var names so pytest fixtures using either spelling
     # toggle eager-LLM-boot correctly.  Historically the flag migrated
@@ -756,7 +759,7 @@ def _deferred_platform_init():
                 else:
                     logging.warning(
                         "Caption server (0.8B) pre-start at boot failed — it "
-                        "starts on the vision service's first request")
+                        "is tried again on the vision service's first request")
             except Exception as e:
                 logging.warning(f"Caption server (0.8B) pre-start at boot failed: {e}")
 
