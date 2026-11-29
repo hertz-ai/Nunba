@@ -542,7 +542,9 @@ def answer_when_known(backend: str, import_name: str):
             # with no probe running).  Its event is set when the probe ends.
             first[0].wait(_later_probe_wait() + _FIRST_PROBE_WAIT)
         else:
-            # A background retry has a thread of its own that ends with it.
+            # A background retry (_probe_in_background) has a thread of its
+            # own that ends with it; every probe run on a caller's thread
+            # announces its end with an event (above and below).
             running.join(_later_probe_wait() + _FIRST_PROBE_WAIT)
     if backend in _backend_cache:
         return _backend_cache[backend]
@@ -551,9 +553,20 @@ def answer_when_known(backend: str, import_name: str):
         if running is not None and running.is_alive() and running is not me:
             return None   # still running after its whole wait
         _inflight[backend] = me
+        # This probe runs on the install thread, which lives on after it.
+        # Its end is announced the way a first probe's is, so another
+        # install check waits for the probe and not for this thread (review
+        # of 403604c7, rv_face2: two overlapping checks, the second joined
+        # the first one's thread).  The time is now: a reply-path caller is
+        # not held by it, it reads "no answer for now" at once.
+        mine = (threading.Event(), time.monotonic())
+        _first_wait[backend] = mine
     try:
         return _probe_main(backend, import_name, _later_probe_wait())
     finally:
         with _probe_lock:
             if _inflight.get(backend) is me:
                 _inflight.pop(backend, None)
+            if _first_wait.get(backend) is mine:
+                _first_wait.pop(backend, None)
+        mine[0].set()

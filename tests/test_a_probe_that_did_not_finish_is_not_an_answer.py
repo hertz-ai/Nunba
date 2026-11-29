@@ -304,3 +304,58 @@ def test_the_install_check_waits_for_the_probe_not_for_the_thread_that_ran_it(en
     finally:
         turn_over.set()
     assert took < 3.0, f'waited {took:.1f} s for a thread whose probe had ended'
+
+
+def test_the_install_checks_own_probe_announces_its_end(eng, monkeypatch):
+    """Two install checks of one voice at once: the second joined the first
+    one's install thread, which lives on after its probe (rv_face2).  The
+    probe an install check runs itself now carries an event, set at its end,
+    which is what a waiter waits on (the test above)."""
+    tp = eng.tp
+    seen = []
+
+    def probe(backend, import_name, wait):
+        entry = tp._first_wait.get(backend)
+        seen.append(entry)
+        if len(seen) == 1:
+            return None                       # the first look did not finish
+        assert entry is not None and not entry[0].is_set(), 'no event while it runs'
+        return True
+    monkeypatch.setattr(tp, '_probe_main', probe)
+    assert tp.answer_when_known('mms_tts', 'transformers') is True
+    assert len(seen) == 2
+    assert seen[1][0].is_set(), 'its end was not announced'
+    assert 'mms_tts' not in tp._first_wait and 'mms_tts' not in tp._inflight
+
+
+def test_a_reply_is_not_held_by_an_install_checks_probe(eng, monkeypatch):
+    """The event carries a wait that is already used up, so a reply-path
+    caller reads "no answer for now" at once."""
+    import threading
+    import time
+    tp = eng.tp
+    hold, started = threading.Event(), threading.Event()
+    calls = []
+
+    def probe(backend, import_name, wait):
+        calls.append(wait)
+        if len(calls) == 1:
+            return None
+        started.set()
+        hold.wait(5)
+        return True
+    monkeypatch.setattr(tp, '_probe_main', probe)
+    out = []
+    installer = threading.Thread(
+        target=lambda: out.append(tp.answer_when_known('mms_tts', 'transformers')))
+    installer.start()
+    try:
+        assert started.wait(3)
+        began = time.monotonic()
+        assert tp.check_backend_runnable('mms_tts', 'transformers') is None
+        assert time.monotonic() - began < 1.0
+        assert len(calls) == 2, 'the reply started a probe of its own'
+    finally:
+        hold.set()
+        installer.join(5)
+    assert out == [True]
