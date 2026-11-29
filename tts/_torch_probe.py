@@ -512,6 +512,13 @@ def answer_when_known(backend: str, import_name: str):
     True or False; None only when even that did not finish, which the
     caller must read as "not known", never as "not installed".
 
+    How long it can hold its caller: the first look (_FIRST_PROBE_WAIT,
+    20 s), then the rest of a probe already running (up to that again plus
+    _later_probe_wait, 90 s unless set), then at most one full probe of its
+    own (_later_probe_wait): about 220 s at the outside, and only on an
+    install thread, never on a reply.  Each part is bounded; nothing here
+    waits without a limit (review of 1b29e1b6, nit 2).
+
     Review of e1ee777b (rv_heard, R6): the install decision read the
     reply path's "no answer for now" as "not installed", so one slow first
     probe started a reinstall of a voice whose packages were all there, and
