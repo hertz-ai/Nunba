@@ -31,7 +31,11 @@ logger = logging.getLogger(__name__)
 
 # Auth decorator — single source of truth in routes/auth.py
 from routes.auth import require_local_or_token as _require_local_or_token
-from routes.auth import admitted_device_user, require_local_token_or_device
+from routes.auth import (
+    admitted_device_user,
+    is_admitted_device,
+    require_local_token_or_device,
+)
 
 # ============== Nunba-layer TTS (works on ALL tiers) ==============
 
@@ -73,12 +77,27 @@ def _busy_text_for_failure(err_text):
     return None
 
 
-def _fire_nunba_tts(text, user_id, request_id, language='en'):
+def _avatar_id_of(value):
+    """The avatar id a chat body carries, by HARTOS's one reader
+    (core.teacher_avatar.avatar_id_from); None when it carries none."""
+    try:
+        from core.teacher_avatar import avatar_id_from
+        return avatar_id_from(value)
+    except Exception as e:
+        logger.warning(f"avatar id unread (HARTOS core.teacher_avatar unavailable): {e}")
+        return None
+
+
+def _fire_nunba_tts(text, user_id, request_id, language='en',
+                    media_mode=None, avatar_id=None):
     """Synthesize TTS and push audio via SSE — works regardless of HARTOS tier.
 
     Called from chat_route when HARTOS Tier-1 didn't handle TTS.
     Uses Nunba's own tts_engine (kokoro/piper/indic_parler) and pushes
-    the audio URL to the frontend via SSE broadcast.
+    the audio URL to the frontend via SSE broadcast.  On a video turn
+    (media_mode 'video') of an avatar with a face, the same bundle also
+    carries its live talking-face stream: HARTOS's add_live_avatar, the
+    one helper both TTS publishers call.
     """
     # Internal error text must never be spoken.  The reply string was
     # handed straight to TTS, so backend faults got READ ALOUD: the owner
@@ -140,6 +159,15 @@ def _fire_nunba_tts(text, user_id, request_id, language='en'):
                     'request_id': str(request_id),
                     'action': 'TTS',
                 }
+                if media_mode == 'video':
+                    try:
+                        from core.port_registry import get_advertisable_base_url
+                        from integrations.service_tools.avatarforcing_tool import add_live_avatar
+                        add_live_avatar(_payload, audio_path=audio_path, avatar_id=avatar_id,
+                                        media_mode=media_mode, user_id=user_id,
+                                        phone_base=get_advertisable_base_url())
+                    except Exception as e:
+                        logger.warning(f"Nunba TTS: live avatar skipped: {e}")
                 # Push via ALL transports so every consumer gets audio:
                 # 1. SSE (local Nunba desktop)
                 # 2. Local embedded WAMP (LAN clients)
@@ -1302,7 +1330,7 @@ def tts_synthesize():
         # Support both 'voice' and 'voice_id' for backwards compatibility
         voice = data.get("voice") or data.get("voice_id")
         speed = float(data.get("speed", 1.0))
-        language = data.get("language")  # Auto-routes to correct TTS engine
+        language = _named_language(data.get("language"))  # routes to the engine for it
 
         if not text:
             return jsonify({"error": "No text provided"}), 400
@@ -1349,6 +1377,48 @@ def tts_synthesize():
                 download_name="speech.wav"
             )
         else:
+            # No audio.  When the ladder knows why (voices demoted, out of
+            # GPU memory, failed on this line) that is "no voice available
+            # right now", which the caller can show and retry later, not a
+            # server fault.  Live 28 Nov 2026: Japanese answered a bare 500
+            # "Synthesis failed" while the log held the whole reason.
+            lang = language or detect_language(text)
+            set_aside = []
+            reason = ''
+            try:
+                from tts.tts_engine import why_no_voice
+                set_aside, reason = why_no_voice(lang)
+            except Exception:
+                logger.debug("tts_synthesize: no set-aside reason",
+                             exc_info=True)
+            # Only voices kept out beforehand (demoted, no GPU memory) make
+            # this "no voice available".  A voice that was tried on this
+            # very line and failed is a fault, and stays a 500: a bug in
+            # the one ready voice must not read as "nothing installed"
+            # (review of 83e0259e).
+            # A language no voice on this machine can speak at all (its own
+            # empty row: Serbian, Kashmiri, Sinhala) has nothing set aside
+            # either, and is "no voice available" too, not a fault (review
+            # of 873fee00: it answered 500 "Synthesis failed").
+            try:
+                from tts.tts_engine import _capable_backends_for
+                if not _capable_backends_for(lang):
+                    return jsonify({"error": "No voice available",
+                                    "language": lang,
+                                    "reason": ("no voice on this device "
+                                               f"speaks '{lang}'"),
+                                    "set_aside": [],
+                                    "spoken_text": spoken}), 503
+            except Exception:
+                logger.debug("tts_synthesize: capable lookup failed",
+                             exc_info=True)
+            if set_aside and all(
+                    e.get('why') in ('demoted', 'vram') for e in set_aside):
+                return jsonify({"error": "No voice available",
+                                "language": lang,
+                                "reason": reason,
+                                "set_aside": set_aside,
+                                "spoken_text": spoken}), 503
             return jsonify({"error": "Synthesis failed",
                             "spoken_text": spoken}), 500
 
@@ -1701,6 +1771,15 @@ KIDS_VOICE_MAP = {
 }
 
 
+def _named_language(value):
+    """The language a caller named, or None.  Only a non-blank string names
+    one: a number or a blank reached the engine as a language, raised in
+    the segmenter, and was then kept as the shared engine's language."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def tts_kids_quick():
     """
     POST /api/social/tts/quick
@@ -1716,6 +1795,9 @@ def tts_kids_quick():
         data = request.get_json() or {}
         text = data.get("text", "").strip()
         voice = data.get("voice", "kids-friendly")
+        # The language the caller names picks the voice, as on /tts/synthesize;
+        # left out, the engine's own choice stands.
+        language = _named_language(data.get("language"))
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1745,7 +1827,7 @@ def tts_kids_quick():
         def _kids_worker():
             try:
                 _kids_box['path'] = synthesize_text(
-                    text, voice=mapped_voice, speed=speed)
+                    text, voice=mapped_voice, speed=speed, language=language)
             except Exception as _e:
                 _kids_box['err'] = str(_e)
             finally:
@@ -1769,8 +1851,15 @@ def tts_kids_quick():
             def _piper_worker():
                 try:
                     from tts.piper_tts import synthesize_text as _piper_synth
+                    from tts.piper_tts import voice_for_lang as _piper_voice
+                    # The named language picks Piper's voice too.  Piper has
+                    # none for some languages (Tamil): voice_for_lang
+                    # raises, and the card gets the "warming up" answer below
+                    # instead of the words read in an English voice.
                     _kids_box2['path'] = _piper_synth(
-                        text, voice_id=None, speed=speed)
+                        text,
+                        voice_id=_piper_voice(language) if language else None,
+                        speed=speed)
                 except Exception as _pe:
                     _kids_box2['err'] = str(_pe)
                 finally:
@@ -1829,6 +1918,9 @@ def tts_kids_submit():
         data = request.get_json() or {}
         text = data.get("text", "").strip()
         voice = data.get("voice", "kids-friendly")
+        # The language the caller names picks the voice, as on /tts/synthesize;
+        # left out, the engine's own choice stands.
+        language = _named_language(data.get("language"))
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1850,7 +1942,8 @@ def tts_kids_submit():
 
         def _bg_synthesize():
             try:
-                audio_path = synthesize_text(text, voice=mapped_voice, speed=speed)
+                audio_path = synthesize_text(text, voice=mapped_voice, speed=speed,
+                                             language=language)
                 if audio_path and os.path.exists(audio_path):
                     import base64 as b64mod
                     with open(audio_path, 'rb') as f:
@@ -2349,6 +2442,113 @@ CLOUD_API_CONFIG = {
 }
 
 
+def _cloud_turn_can_reach_central(agent_config, online):
+    """Whether the current request's cloud-agent turn can be answered by
+    central: ``(endpoint, authorization, miss)``.
+
+    The one rule for both the /prompts availability flag and the CLOUD AGENT
+    forward, so a listed cloud agent is one whose turn goes.  ``endpoint``
+    is the agent's cloud_endpoint, else CLOUD_API_CONFIG's.  The turn goes
+    only online, with a bearer, to a central: the bearer is the page's own
+    login (the inbound Authorization), and it goes only when the endpoint's
+    ORIGIN is a known central (HARTOS's sync_engine.is_central_origin).  No
+    other credential stands in: HEVOLVE_LLM_API_KEY is the person's own key
+    for their LLM provider (desktop/ai_key_vault.py), which central cannot
+    take; a phone's device token only this desktop proves (central answers
+    it 401, measured 2026-11-23 on the Cafe agent 344), so it never leaves
+    the node.  A phone's turn goes instead as the phone's account, on that
+    account's credits, with the login this desktop holds for it
+    (sync_engine.central_login_for; owner rule: a central agent runs on
+    central, as the account), else it is a miss.  A caller with no
+    Authorization gets no stored login: desktop /chat is reachable on the
+    LAN (#52), and a body's user_id is not who the caller is.  Waits on
+    #306: verify_device_jwt must hold a phone's token to the account it was
+    paired as.  ``authorization`` is the header to send, None with ``miss``
+    the reason when the turn cannot go.  The cheap misses come before
+    HARTOS's rules are imported, so a turn that needs no bearer never
+    depends on them (app.py --validate holds a bundle to having them).  The
+    reason names what about the endpoint is not a central's (HARTOS's
+    sync_engine.central_origin_mismatch: its host, scheme, port, userinfo
+    or characters) and its address as written, without userinfo, never a
+    bearer: a tab in it shows as \\t, not as the host urlsplit would clean
+    it to.
+
+    Design limit, named: an endpoint on a regional host is a miss today.
+    Only a central takes these logins; a regional relay of cloud turns does
+    not exist yet.
+    """
+    endpoint = ((agent_config or {}).get('cloud_endpoint')
+                or CLOUD_API_CONFIG['chat_endpoint'])
+    authorization = request.headers.get('Authorization')
+    phone = is_admitted_device()
+    if not online:
+        return endpoint, None, 'no internet'
+    if not phone and not authorization:
+        return endpoint, None, 'not signed in'
+    from integrations.social.sync_engine import (
+        central_login_for,
+        central_origin_mismatch,
+    )
+    mismatch = central_origin_mismatch(endpoint)
+    if mismatch:
+        # The authority as written (no urlsplit cleaning), userinfo cut off.
+        address = endpoint.split('://', 1)[-1]
+        for cut in '/?#':
+            address = address.split(cut, 1)[0]
+        address = address.rsplit('@', 1)[-1]
+        return (endpoint, None,
+                f'endpoint is not a known central: its {mismatch} '
+                f'({f"address {address!r}" if address else "no address"})')
+    if phone:
+        account = admitted_device_user()
+        login = central_login_for(account, endpoint) if account else ''
+        if not login:
+            return endpoint, None, 'not signed in on this desktop'
+        authorization = f'Bearer {login}'
+    return endpoint, authorization, ''
+
+
+def _pull_central_agent_here(prompt_id, body_user_id):
+    """Pull a central agent's recipe to this node so its turn runs here, on
+    the free local model; True when ``<prompt_id>.json`` landed.
+
+    Owner rule 11-23: anything in central syncs to local and works locally
+    if possible; central costs credits.  Measured 11-23: the tablet's Cafe
+    (344) and Luna (345) turns were labelled cloud because no file was
+    here, so HARTOS's own pull-on-demand never ran, and local_assistant
+    answered after central's 401.
+
+    The pull is HARTOS's own pair (core.recipe_sync.pull_recipe with
+    sync_engine.recipe_sync_route, as its /chat pull-on-demand), as the
+    caller's account: a phone's token account (#306 holds it to the account
+    it was paired as), else the body's user_id under the page's own
+    Authorization.  A caller with no Authorization pulls nothing (desktop
+    /chat is reachable on the LAN, #52), nor does one offline or one whose
+    account this desktop holds no login for: recipe_sync_route sends the
+    login only to a central, for a cloud id.  A pull the parent refused
+    (404/403/410) is not asked again for ten minutes (pull_recipe), so a
+    real-time conversation does not pay that round trip every turn.
+    """
+    if is_admitted_device():
+        account = admitted_device_user()
+    elif request.headers.get('Authorization'):
+        account = body_user_id
+    else:
+        return False
+    if not account or not check_internet_connection():
+        return False
+    from core.platform_paths import get_recipe_prompts_dir
+    from core.recipe_sync import pull_recipe
+    from integrations.social.sync_engine import recipe_sync_route
+    parent, login = recipe_sync_route(account)
+    if not (parent and login):
+        return False
+    prompts_dir = get_recipe_prompts_dir()
+    return (pull_recipe(prompts_dir, prompt_id, str(account),
+                        central_url=parent, bearer=login)
+            and os.path.isfile(os.path.join(prompts_dir, f'{prompt_id}.json')))
+
+
 _internet_cache = {'online': False, 'checked_at': 0}
 # Concurrency primitives for check_internet_connection.
 #   _internet_check_lock guards _internet_cache writes + _internet_check_in_flight
@@ -2540,13 +2740,16 @@ def get_prompts_route():
         except Exception as e:
             logger.warning(f'HARTOS agent fetch failed: {e}')
 
-    # ── 3. Cloud agents last (only when online + authenticated) ──
-    has_auth = bool(request.headers.get('Authorization') or os.environ.get('HEVOLVE_LLM_API_KEY'))
+    # ── 3. Cloud agents last (only when online; usable when its turn goes) ──
+    # Available exactly when the CLOUD AGENT forward would send its turn
+    # (_cloud_turn_can_reach_central, the one rule): guests can see but
+    # not use.
     if agent_type in ['all', 'cloud'] and is_online:
         for agent in CLOUD_AGENTS:
             if not any(_is_same_agent(a, agent) for a in agents):
                 agent_copy = agent.copy()
-                agent_copy['available'] = has_auth  # guests can see but not use
+                agent_copy['available'] = bool(
+                    _cloud_turn_can_reach_central(agent, is_online)[1])
                 agent_copy['origin'] = ORIGIN_HIVE
                 agents.append(agent_copy)
 
@@ -2578,9 +2781,17 @@ def chat_route():
 
 
 #: The turns running now, by (user_id, request_id), each with the outcome its
-#: run ends with: an arrival whose turn is here waits for it (_chat_turn).
+#: run ends with, the ONE copy of it that waits for that outcome, and whether
+#: a later copy was answered at once (_chat_turn).
 _RUNNING_TURNS = {}
 _RUNNING_TURNS_LOCK = threading.Lock()
+#: Turns that have answered, by (user_id, request_id): their reply, for a copy
+#: the page sends after the run ended, and until when it is kept.
+_FINISHED_TURNS = {}
+#: How long a finished reply answers a late copy of its request: the chat
+#: page's give-up on a silent chat (landing-page socialApi.js
+#: CHAT_DEADLINE_MS, 180 s), after which its retry loop sends the same id.
+_PAGE_GIVE_UP_S = 180.0
 
 
 def _chat_turn(data):
@@ -2601,19 +2812,52 @@ def _chat_turn(data):
     the id before they hand the turn here, and an id minted from the clock
     is the same for two different turns sent within one tick.  A turn with
     another id, with no id, or with an id the node does not take from a
-    client runs as before; nothing is kept once the run has answered.  The
-    turn itself is _run_chat_turn.
+    client runs as before.  The turn itself is _run_chat_turn.
+
+    At most ONE copy of a running turn waits for it; every later copy is
+    answered at once with the hold's kept line, and the run's reply then also
+    goes to the person as the agent's message (core.peer_link.crossbar_
+    publish.publish_agent_message), since by then the page has given up on
+    every earlier copy.  Measured 2026-11-26 12:14-12:17 IST: :5000 stopped
+    answering every route, health included, with 118 CLOSE_WAIT sockets,
+    each a copy waiting here after the page had gone.  And a copy that comes
+    after its run answered (the page's give-up window, _PAGE_GIVE_UP_S) gets
+    that reply at once instead of a second run: 12:12-12:17 msa3sk, v07kbv,
+    v70pq8, zt1897 and gs4kgc were re-sent after their runs ended and ran
+    again, and an open-mic final the agent had judged not for it was judged
+    again and answered.
     """
     request_id = _turn_request_id(data, str(int(time.time())))
     data = {**data, 'request_id': request_id}
     if not (has_request_context() and g.get('turn_id_from_client')):
         return _run_chat_turn(data)
     key = (str(data.get('user_id', 'guest')), request_id)
+    now = time.monotonic()
     with _RUNNING_TURNS_LOCK:
+        for old in [k for k, f in _FINISHED_TURNS.items() if f['until'] <= now]:
+            del _FINISHED_TURNS[old]
+        finished = _FINISHED_TURNS.get(key)
         running = _RUNNING_TURNS.get(key)
-        mine = running is None
+        mine = running is None and finished is None
+        waits = False
         if mine:
-            running = _RUNNING_TURNS[key] = {'done': threading.Event()}
+            running = _RUNNING_TURNS[key] = {'done': threading.Event(), 'waiting': 0,
+                                             'answered_early': False}
+        elif running is not None:
+            waits = running['waiting'] < 1
+            if waits:
+                running['waiting'] += 1
+            else:
+                running['answered_early'] = True
+    if finished is not None:
+        logger.info("[CHAT] turn received again after it answered: user_id=%s "
+                    "request_id=%s; this arrival gets that reply", *key)
+        return _reply_copy(finished['result'])
+    if not mine and not waits:
+        logger.info("[CHAT] turn received again while it runs and a copy already "
+                    "waits: user_id=%s request_id=%s; answered at once, the run's "
+                    "reply goes as the agent's message", *key)
+        return _a_copy_answered_at_once(request_id)
     if not mine:
         logger.info("[CHAT] turn received again while it runs: user_id=%s "
                     "request_id=%s; this arrival waits for that run's reply",
@@ -2635,7 +2879,45 @@ def _chat_turn(data):
     finally:
         with _RUNNING_TURNS_LOCK:
             _RUNNING_TURNS.pop(key, None)
+            if 'result' in running:
+                _FINISHED_TURNS[key] = {'result': running['result'],
+                                        'until': time.monotonic() + _PAGE_GIVE_UP_S}
+            early = running['answered_early']
         running['done'].set()
+        if early and 'result' in running:
+            _publish_the_runs_reply(running['result'], data, request_id)
+
+
+def _a_copy_answered_at_once(request_id):
+    """The answer of a copy of a running turn that does not wait for it (the
+    one copy that may wait already does): the hold's kept line, as the person
+    reads it, so the page shows it and stops sending the turn again."""
+    from core.agent_tools import held_for_another_turn_reply, held_reply_as_the_person_reads_it
+    line = held_reply_as_the_person_reads_it(held_for_another_turn_reply(kept=True))
+    return jsonify({'text': line, 'response': line, 'request_id': request_id,
+                    'agent_type': 'local', 'source': 'langchain_local',
+                    'success': True})
+
+
+def _publish_the_runs_reply(result, data, request_id):
+    """A run's reply, as the agent's message to the person: once a copy of
+    its turn was answered at once, no copy is left that the page waits on.
+    Never raises."""
+    try:
+        response, _status = _reply_and_status(result)
+        body = response.get_json(silent=True) if isinstance(response, Response) else None
+        text = (body or {}).get('text') or (body or {}).get('response')
+        if not isinstance(text, str) or not text.strip():
+            return
+        from core.peer_link.crossbar_publish import publish_agent_message
+        if not publish_agent_message(text=text, user_id=str(data.get('user_id', 'guest')),
+                                     request_id=request_id,
+                                     prompt_id=data.get('prompt_id') or data.get('agent_id')):
+            logger.warning("[CHAT] the reply of request_id %s could not be published",
+                           request_id)
+    except Exception:
+        logger.warning("[CHAT] the reply of request_id %s was not published", request_id,
+                       exc_info=True)
 
 
 def _reply_and_status(result):
@@ -2680,6 +2962,9 @@ def _run_chat_turn(data):
     # A19).  The cloud leg never has them.
     attachments = data.get('attachments')
     goal_tags = data.get('goal_tags')
+    # The create form's public/private choice, named on each creation turn
+    # like the hint above; HARTOS keeps it on the agent's record.
+    is_public = data.get('is_public')
     conversation_id = data.get('conversation_id')
     video_req = data.get('video_req', False)
     # The body's id names the turn only when a client may name one (the rule
@@ -2718,6 +3003,10 @@ def _run_chat_turn(data):
     intelligence_preference = data.get('intelligence_preference')
     if intelligence_preference not in ('local_only', 'auto', 'hive_preferred'):
         intelligence_preference = None
+    # open_mic: the page's always-on mic heard this, nobody clicked it.
+    # Forwarded to HARTOS, which decides from context whether the agent
+    # answers or stays silent (owner 2026-11-24: no keyword gate).
+    open_mic = data.get('open_mic') is True
     # Honor the body, then fall back to the canonical persisted reader — the
     # same shape as preferred_lang below.  The bare 'auto' default overrode a
     # stored 'local_only' choice on every turn, which is the same defect the
@@ -2787,32 +3076,59 @@ def _run_chat_turn(data):
             media_mode = 'text'   # Cloud/web default
     audio_mode = media_mode in ('audio', 'video')
 
-    # ── Video mode: synchronous inline camera-frame caption ──
-    # When media_mode='video', poll the per-user frame store for the
-    # latest JPEG and prepend a "live observation" line to the user's
-    # prompt before the LLM call.  Closes the first-turn race window
-    # where VisionService's async `_description_loop` hasn't run yet
-    # and the LLM otherwise responds "I can't see anything."
+    # ── Synchronous inline camera-frame caption ──
+    # When the person's camera is live, read the per-user frame store's latest JPEG and prepend a
+    # "live observation" line to the user's prompt before the LLM call.  Closes the first-turn race
+    # where VisionService's async `_description_loop` hasn't run yet and the LLM otherwise answers
+    # "I can't see anything."  Failure non-fatal: falls through to the plain LLM call.
     #
-    # Polls up to ~1.5s (10 × 150ms) ONLY when frame store is empty;
-    # exits on iter 1 once a frame arrives.  Failure non-fatal — falls
-    # through to vanilla LLM call.
+    # The camera is the person's input in ANY mode (owner 2026-11-27, asked whether voice-mode turns
+    # with the camera on should also auto-describe it: "yes when the camera is on all the existing
+    # vision services and features shd work"; "media mode is primaryly for output and not input").
+    # media_mode chooses only how the agent answers, and the wording of the prepend.
     #
-    # Cross-OS: same flow on Windows / macOS / Linux.  Windows/Linux
-    # feed frames via existing WebSocket; macOS feeds via the new
-    # /api/vision/frame HTTP transport (commit 4f1c56ab).  Both write
-    # to the same `svc.store.put_frame()` consumed here.
-    if media_mode == 'video' and not image_url:
+    # A live camera is one with a frame younger than the store's age limit (FrameStore frame_ttl,
+    # 10 s); the store holds none while the camera is cut or refused (core.ai_sensing, which stores
+    # a No, never a Yes).  Frames reach the store from the page's WebSocket, Nunba's
+    # /api/vision/frame (the macOS page; a phone through the device link) and the ROS bridge.  No
+    # live camera: no caption and no wait.  The one wait (up to 1.5 s, 10 x 150 ms) is a VIDEO turn
+    # with no frame yet from a person who said yes to the camera (the granted consent row) and has
+    # not cut it: a stream starting (a page that opened straight into video; consent just given).
+    if not image_url:
         try:
             _svc = _get_vision_service()
             _store = getattr(_svc, 'store', None) if _svc is not None else None
-            _frame_bytes = None
-            if _store is not None:
-                for _ in range(10):
+            _frame_bytes = _store.get_frame(str(user_id)) if _store is not None else None
+            if not _frame_bytes and _store is not None and media_mode == 'video':
+                # A stream can be starting only for a person who said YES to the camera: the granted
+                # 'camera_capture' row the page's useCameraConsent reads (ConsentService), and not
+                # cut since (core.ai_sensing).  ai_sensing alone is not that: it stores only a No, so
+                # a person who never answered reads allowed and every camera-off video turn waited
+                # 1.5 s (review rv_page).
+                # This turn's agent is passed, so a grant for this agent counts as well as a
+                # blanket one (check_consent: exact, the agent's '*', then the blanket unless the
+                # person said no to this agent since), as the page's own camera state does.  The
+                # grant is filed under the same id the page sends as /chat's user_id (live 27 Nov:
+                # user 10202's blanket 'camera_capture' row).  A pure read: commit=False.
+                try:
+                    from integrations.social.consent_service import ConsentService, known_agent_id
+                    from integrations.social.models import db_session
+                    # The one agent-id normaliser every consent ask files under (rv_page DRY nit).
+                    _consent_agent = known_agent_id(prompt_id) or known_agent_id(
+                        agent_id if agent_id != 'local_assistant' else None)
+                    with db_session(commit=False) as _db:
+                        _starting = bool(ConsentService.check_consent(
+                            _db, str(user_id), 'camera_capture', agent_id=_consent_agent))
+                    if _starting:
+                        from core.ai_sensing import allowed as _sense_allowed
+                        _starting = bool(_sense_allowed('camera'))
+                except Exception:
+                    _starting = False
+                for _ in range(10 if _starting else 0):
+                    time.sleep(0.15)
                     _frame_bytes = _store.get_frame(str(user_id))
                     if _frame_bytes:
                         break
-                    time.sleep(0.15)
             if _frame_bytes:
                 import tempfile
                 with tempfile.NamedTemporaryFile(suffix='.jpg',
@@ -2840,8 +3156,11 @@ def _run_chat_turn(data):
                         # turns.  Imperative instruction + labelled
                         # OBSERVATION / USER QUESTION separator overrides
                         # that baseline.
+                        # A video turn is a video call; a voice or text turn is the same camera
+                        # but no call (review rv_page /chat: the call wording assumed one).
                         text = (
-                            "You are on a live video call with the user. "
+                            ("You are on a live video call with the user. "
+                             if media_mode == 'video' else "The user's camera is on. ") +
                             "You CAN see them through the camera right now. "
                             "Use the visual observation below to answer "
                             "their question. Do not say you cannot see.\n"
@@ -2864,9 +3183,8 @@ def _run_chat_turn(data):
                     except Exception:
                         pass
             else:
-                logger.info(
-                    f"Video mode: no frame in store for user {user_id}"
-                )
+                # Every turn with the camera off lands here: not worth an INFO line each.
+                logger.debug(f"camera caption: no live frame for user {user_id}")
         except Exception as _ve:
             logger.warning(f"Video-mode inline describe skipped: {_ve}")
 
@@ -2966,8 +3284,10 @@ def _run_chat_turn(data):
                its questions, so without this the setup deadlocked:
                forwarded to the cloud, 401, answered by the generic
                assistant (HARTOS task #136, measured live 2026-10-18);
-             - otherwise the agent exists only in the cloud -> type
-               'cloud', and the CLOUD branch forwards the turn there.
+             - otherwise the agent is central's: its recipe is pulled here
+               when it can be (_pull_central_agent_here; owner 11-23,
+               local first) and the turn runs here, type 'local'; else
+               type 'cloud', and the CLOUD branch forwards the turn there.
                Owner rule 2026-10-04: an agent with an id on this node
                runs here, a cloud-only agent runs in the cloud.  This
                used to force create-mode for every unknown id too, which
@@ -3048,9 +3368,18 @@ def _run_chat_turn(data):
                     else "HARTOS's stored record of the agent")
                 return ({'id': _pid_int, 'type': 'local'}, _pid_int,
                         'local', _pid_int, False)
+            # Central's agent runs HERE when its recipe can be pulled (owner
+            # 11-23: local first; the local model is free, central costs
+            # credits); only an agent that cannot be pulled goes to central.
+            if _pull_central_agent_here(_pid_int, user_id):
+                logger.info(
+                    'prompt_id=%s had no recipe on this node; pulled it from '
+                    'central and the turn runs here', _pid_int)
+                return ({'id': _pid_int, 'type': 'local'}, _pid_int,
+                        'local', _pid_int, False)
             logger.info(
-                'prompt_id=%s has no recipe on this node - cloud-only '
-                'agent, forwarding the turn to the cloud', _pid_int)
+                'prompt_id=%s has no recipe on this node and none was '
+                'pulled - forwarding the turn to the cloud', _pid_int)
             return ({'id': _pid_int, 'type': 'cloud'}, _pid_int,
                     'cloud', _pid_int, False)
         # 5. No usable prompt_id and either no agent_id_legacy OR a
@@ -3113,21 +3442,20 @@ def _run_chat_turn(data):
     # A cloud agent's turn goes to the cloud.  When the cloud does not answer
     # it (offline, not signed in, an error), local_assistant answers it here:
     # no turn is refused.
+    #
+    # Whether it can go, where and with which bearer is
+    # _cloud_turn_can_reach_central's answer, the same one /prompts lists
+    # cloud agents by.  No bearer is ever logged, only the reason.
     if agent_type == 'cloud':
         logger.info(f'Chat with CLOUD agent: {agent_id}')
-        auth_header = request.headers.get('Authorization')
-        api_key = os.environ.get('HEVOLVE_LLM_API_KEY')
-        if not check_internet_connection():
-            _cloud_miss = 'no internet'
-        elif not auth_header and not api_key:
-            _cloud_miss = 'not signed in'
-        else:
-            cloud_endpoint = CLOUD_API_CONFIG['chat_endpoint']
-            if agent_config and agent_config.get('cloud_endpoint'):
-                cloud_endpoint = agent_config['cloud_endpoint']
+        cloud_endpoint, auth_header, _cloud_miss = _cloud_turn_can_reach_central(
+            agent_config, check_internet_connection())
+        if auth_header:
             payload = {
                 'text': text,
-                'user_id': user_id,
+                # A phone acts as its token's account only, never as a
+                # user_id its body names.
+                'user_id': admitted_device_user() or user_id,
                 'teacher_avatar_id': teacher_avatar_id or 1,
                 'request_id': request_id,
                 'video_req': video_req
@@ -3136,11 +3464,8 @@ def _run_chat_turn(data):
             # chatbot.py custom_gpt: getprompt/?prompt_id=).
             if prompt_id:
                 payload['prompt_id'] = prompt_id
-            cloud_headers = {'Content-Type': 'application/json'}
-            if auth_header:
-                cloud_headers['Authorization'] = auth_header
-            if api_key and 'Authorization' not in cloud_headers:
-                cloud_headers['Authorization'] = f'Bearer {api_key}'
+            cloud_headers = {'Content-Type': 'application/json',
+                             'Authorization': auth_header}
             try:
                 response = requests.post(
                     cloud_endpoint,
@@ -3384,6 +3709,8 @@ def _run_chat_turn(data):
                     device_id=device_id,
                     attachments=attachments,
                     goal_tags=goal_tags,
+                    open_mic=open_mic,
+                    is_public=is_public,
                 )
                 # Surface explicit LangChain errors (guardrails, prompt injection, etc.)
                 if result.get('error') and not (result.get('text') or result.get('response')):
@@ -3415,6 +3742,25 @@ def _run_chat_turn(data):
                     # "all at once" rendering the user reported.  Drained
                     # buffer is now diag-only; not attached to HTTP responses.
                     return jsonify(error_response)
+
+                # An open-mic turn HARTOS judged not meant for the agent: the
+                # agent stays silent.  No reply, no TTS, and NOT the raw-llama
+                # fallback below, which would answer the room's words.  The
+                # agent's own verdict and its one-line reason go to the page,
+                # which shows the bubble as heard.
+                if open_mic and result.get('not_addressed'):
+                    logger.info(f'open-mic turn judged not addressed '
+                                f'(request_id={request_id}), no reply')
+                    return jsonify({
+                        'text': '',
+                        'agent_id': agent_id,
+                        'agent_type': 'local',
+                        'source': 'langchain_local',
+                        'success': True,
+                        'addressed': False,
+                        'not_addressed': True,
+                        'reason': result.get('reason') or '',
+                    })
 
                 response_text = result.get('text') or result.get('response')
                 # The `media` HARTOS's /chat reply carries (a Reel Studio
@@ -3513,6 +3859,11 @@ def _run_chat_turn(data):
                         response_json['agent_name'] = result['agent_name']
                     if result.get('agent_display_name'):
                         response_json['agent_display_name'] = result['agent_display_name']
+                    # The persona of this turn's person in the agent (HARTOS
+                    # _chat_reply, design_1125 B): the page names it beside
+                    # the agent's name.  None named, none passed on.
+                    if result.get('persona'):
+                        response_json['persona'] = result['persona']
                     # Pass through creation_suggested flag
                     if result.get('creation_suggested'):
                         response_json['creation_suggested'] = True
@@ -3618,7 +3969,9 @@ def _run_chat_turn(data):
                                           (preferred_lang and not preferred_lang.startswith('en')
                                            and result.get('_tier') != 'direct'))
                     if audio_mode and response_text and _nunba_handles_tts:
-                        _fire_nunba_tts(response_text, user_id, request_id, preferred_lang)
+                        _fire_nunba_tts(response_text, user_id, request_id, preferred_lang,
+                                        media_mode=media_mode,
+                                        avatar_id=_avatar_id_of(teacher_avatar_id))
                     return jsonify(response_json)
                 else:
                     logger.warning(f'LangChain returned error or empty: {result}')
@@ -3696,7 +4049,9 @@ def _run_chat_turn(data):
                     'success': True
                 }
                 if audio_mode and response_text:
-                    _fire_nunba_tts(response_text, user_id, request_id, preferred_lang)
+                    _fire_nunba_tts(response_text, user_id, request_id, preferred_lang,
+                                    media_mode=media_mode,
+                                    avatar_id=_avatar_id_of(teacher_avatar_id))
                 return jsonify(_resp)
         except ImportError:
             logger.warning('Llama config not available')
@@ -4118,7 +4473,9 @@ def agents_sync_get():
 
 
 def agents_sync_post():
-    """POST /agents/sync - Push agent configs, last-write-wins merge."""
+    """POST /agents/sync - Push agent configs, last-write-wins merge, per key:
+    a newer client copy wins on the keys it sends; a key it does not send is
+    kept as stored (tests/test_agent_sync_keeps_stored_keys.py)."""
     user_id = _get_user_id_from_auth()
     if not user_id:
         return jsonify({'success': False, 'error': 'Authentication required'}), 401
@@ -4144,10 +4501,13 @@ def agents_sync_post():
                     existing = json.load(f)
                 server_ts = existing.get('updated_at', '')
                 if client_ts > server_ts:
-                    # Client is newer — overwrite
-                    agent['creator_user_id'] = str(user_id)
+                    # Client is newer: it wins on the keys it sends, and nothing
+                    # stored is dropped -- a phone's copy lacks what the desktop's
+                    # CREATE wrote (flows, personas, an avatar id ...), and writing
+                    # that copy whole erased it (coordinator hevolve-66e6, 11-26).
+                    merged = {**existing, **agent, 'creator_user_id': str(user_id)}
                     with open(fpath, 'w', encoding='utf-8') as f:
-                        json.dump(agent, f, indent=2)
+                        json.dump(merged, f, indent=2)
                     updated.append(pid)
                 else:
                     # Server is newer — return it
@@ -5029,31 +5389,30 @@ def register_routes(app):
     app.route("/agents/<prompt_id>/post", methods=["POST"])(agent_post)
 
     # TTS audio serving — for async push playback (pupit topic)
-    # Cache the search_dirs list (perf-engineer: glob on every request is ~2ms)
-    _tts_search_dirs = None
-    _tts_search_dirs_ts = 0
 
     def tts_serve_audio(filename):
-        """Serve a TTS audio file by filename. Used by frontend after WAMP/SSE push."""
-        nonlocal _tts_search_dirs, _tts_search_dirs_ts
+        """Serve a reply's stored voice by file name. Used by frontend after WAMP/SSE push.
+
+        The folders, the name rule and the type are HARTOS core.spoken_media's: the one reader the
+        stored face is replayed through too (/avatar/live), and the one list its pruner keeps within
+        a share of the free disk.  It follows HEVOLVE_MODEL_DIR (model_storage.get_base_dir) where
+        this route's own list did not, and caches the list 30 s as this route did."""
         from pathlib import Path
 
         from flask import abort, send_file
         # Security: only serve from known dirs, no path traversal
         if '..' in filename or '/' in filename or '\\' in filename:
             abort(400)
-        # Cache search dirs for 30s — engine dirs don't change often
+        try:
+            from core.spoken_media import find_spoken_media, media_type
+            path = find_spoken_media(filename, kind='audio')
+            if path is not None:
+                return send_file(str(path), mimetype=media_type(path), conditional=True)
+        except ImportError as e:
+            logger.warning(f"tts audio: the spoken media store is not importable ({e})")
         import tempfile as _tempfile
-        import time as _t
-        now = _t.time()
-        if _tts_search_dirs is None or now - _tts_search_dirs_ts > 30:
-            _home = Path.home()
-            _tts_search_dirs = list((_home / '.hevolve' / 'models').glob('*/output'))
-            _tts_search_dirs += [
-                _home / '.nunba' / 'piper' / 'cache',
-                _home / '.nunba' / 'vibevoice' / 'cache',
-                _home / '.nunba' / 'tts_cache' / 'presynth',
-                _home / '.nunba' / 'tts_cache',
+        if filename.lower().endswith('.wav'):
+            search_dirs = [
                 # _fire_nunba_tts's synthesize_text() call can land here
                 # depending on which backend/fallback path handled the
                 # request — some write via bare tempfile.NamedTemporaryFile
@@ -5063,12 +5422,10 @@ def register_routes(app):
                 # to decode the JSON error body as audio.
                 Path(_tempfile.gettempdir()),
             ]
-            _tts_search_dirs_ts = now
-        search_dirs = _tts_search_dirs
-        for d in search_dirs:
-            path = d / filename
-            if path.is_file():
-                return send_file(str(path), mimetype='audio/wav')
+            for d in search_dirs:
+                path = d / filename
+                if path.is_file():
+                    return send_file(str(path), mimetype='audio/wav')
         abort(404)
     app.route("/tts/audio/<filename>", methods=["GET"])(tts_serve_audio)
 

@@ -28,6 +28,14 @@ from pathlib import Path
 # Single source of truth for the probe-err file path — the writer
 # (`tts._torch_probe._write_probe_err`) and the readers/context
 # builders below all use this so the path formula cannot drift.
+from tts._overlay_bundle import (
+    _bundle_needs,
+    _dist_key,
+    _packaging,
+    _site_dists,
+)
+from tts._overlay_bundle import drain_report as _drain_sweep_report
+from tts._overlay_bundle import sweep as _overlay_sweep
 from tts._torch_probe import probe_err_path
 
 logger = logging.getLogger('NunbaTTSInstaller')
@@ -796,8 +804,16 @@ def _child_io_counters(pid):
 _CONSTRAINTS_FILENAME = 'hart-runtime-constraints.txt'
 
 
-def _write_hart_constraints(dest_dir: str) -> str | None:
-    """Write a pip constraints file from hart-backend's OWN declared pins.
+def _write_hart_constraints(dest_dir: str, requested=()) -> str | None:
+    """Write a pip constraints file from hart-backend's OWN declared pins,
+    and from what every distribution the app ships declares it needs.
+
+    The second part (28 Nov 2026) is the same idea one step wider: see
+    tts/_overlay_bundle.py.  ``requested`` is
+    the names this install asks for by name: an install that asks for
+    ``torch`` means to put its own build there, so neither bounds ON those
+    names nor bounds declared BY the shipped copies of those names are
+    written (the GPU torch install keeps resolving as it always did).
 
     WHY
     ───
@@ -835,7 +851,7 @@ def _write_hart_constraints(dest_dir: str) -> str | None:
         reqs = _md.distribution('hart-backend').requires or []
     except Exception as exc:                       # not installed / no metadata
         logger.debug("constraints: hart-backend pins unreadable (%s)", exc)
-        return None
+        reqs = []
 
     lines = []
     for raw in reqs:
@@ -853,6 +869,24 @@ def _write_hart_constraints(dest_dir: str) -> str | None:
             continue
         lines.append(req)
 
+    hart_count = len(lines)
+    try:
+        bundle_sp = _bundle_site()
+        if bundle_sp:
+            asked = {_dist_key(n) for n in requested}
+            needs = _bundle_needs(bundle_sp, _site_dists(bundle_sp),
+                                  skip_from=asked) or {}
+            for target in sorted(needs):
+                if target in asked:
+                    continue
+                for spec in sorted({s for s, _owner in needs[target]}):
+                    line = f'{target}{spec}'
+                    if line not in lines:
+                        lines.append(line)
+    except Exception as exc:                       # fail open, as above
+        logger.warning("constraints: shipped needs unreadable (%s)", exc)
+        del lines[hart_count:]
+
     if not lines:
         return None
 
@@ -860,15 +894,116 @@ def _write_hart_constraints(dest_dir: str) -> str | None:
         os.makedirs(dest_dir, exist_ok=True)
         path = os.path.join(dest_dir, _CONSTRAINTS_FILENAME)
         with open(path, 'w', encoding='utf-8') as fh:
-            fh.write("# Generated from the installed hart-backend metadata.\n")
+            fh.write("# Generated from the installed hart-backend metadata\n")
+            fh.write("# and from what the shipped distributions declare.\n")
             fh.write("# Do not edit: rewritten on every runtime pip install.\n")
             fh.write("\n".join(lines) + "\n")
-        logger.info("constraints: %d hart-backend pins -> %s", len(lines), path)
+        logger.info("constraints: %d hart-backend pins + %d shipped needs "
+                    "-> %s", hart_count, len(lines) - hart_count, path)
         return path
     except OSError as exc:
         logger.warning("constraints: could not write file (%s) — "
                        "install will proceed UNCONSTRAINED", exc)
         return None
+
+
+# ─── The overlay may not break what the app ships ──────────────────────
+# The rule, the sweep and their helpers live in tts/_overlay_bundle.py
+# (stdlib only, so app.py can run the sweep before anything is imported
+# from an overlay).  Here: where this app's bundle and overlays are, and
+# what a pip install may ask for.
+
+def _bundle_site() -> str | None:
+    """The shipped site-packages of the running app; None outside a
+    frozen build (a developer's tree is not a bundle)."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    return get_embed_site_packages()
+
+
+def _requested_names(args: list) -> list:
+    """Distribution names a pip install was asked for by name."""
+    names = []
+    skip_next = False
+    for a in args[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if a.startswith('-'):
+            # options that take a value in the next argument
+            skip_next = a in ('--target', '-t', '--index-url', '-i',
+                              '--extra-index-url', '--constraint', '-c',
+                              '--requirement', '-r', '--find-links', '-f',
+                              '--progress-bar', '--python-version',
+                              '--platform', '--only-binary', '--no-binary')
+            continue
+        if os.path.sep in a or '/' in a or a.endswith(('.whl', '.txt')):
+            continue
+        m = re.match(r'[A-Za-z0-9][A-Za-z0-9._-]*', a)
+        if m:
+            names.append(m.group(0))
+    return names
+
+
+def _drop_specs_the_bundle_contradicts(args: list) -> list:
+    """Take out requested specs whose version range excludes the copy the
+    app ships.
+
+    ``huggingface_hub>=0.27,<0.29`` asked for in the main interpreter of an
+    app that ships 1.4.1 cannot be honoured: the shipped copy is what the
+    app's own libraries need.  A bare name (``torch``) is not touched: it
+    asks for the build an index serves (the GPU one), which is a hardware
+    choice, not a downgrade.
+    """
+    bundle_sp = _bundle_site()
+    tools = _packaging(bundle_sp) if bundle_sp else None
+    if not bundle_sp or tools is None:
+        return args
+    Requirement, _SpecifierSet, Version = tools
+    bundle = _site_dists(bundle_sp)
+    kept = [args[0]]
+    for a in args[1:]:
+        try:
+            req = Requirement(a) if not a.startswith('-') else None
+        except Exception:
+            req = None
+        if req is not None and str(req.specifier):
+            shipped = bundle.get(_dist_key(req.name))
+            try:
+                if shipped and len(shipped) == 1 and not req.specifier.contains(
+                        Version(shipped[0][0]), prereleases=True):
+                    logger.warning(
+                        "install: '%s' left out: the app ships %s %s and its "
+                        "own libraries need that copy", a, req.name,
+                        shipped[0][0])
+                    continue
+            except Exception:
+                pass
+        kept.append(a)
+    return kept
+
+
+def sweep_overlays_against_bundle() -> list:
+    """The sweep (tts._overlay_bundle.sweep) over this app's own overlays:
+    the home one and the private D: one."""
+    bundle_sp = _bundle_site()
+    if not bundle_sp:
+        return []
+    sites = []
+    try:
+        sites.append(get_user_site_packages())
+    except OSError:
+        pass
+    try:
+        sites.extend(_private_d_drive_sites())
+    except Exception:
+        pass
+    return _overlay_sweep(bundle_sp, sites)
+
+
+# The sweep app.py ran at start said its lines before logging was set up.
+for _level, _line in _drain_sweep_report():
+    logger.log(_level, _line)
 
 
 def _verify_user_site_imports(success_line: str | None, args: list,
@@ -1075,6 +1210,12 @@ def _run_pip(args: list[str], progress_cb: Callable | None = None,
                 "present in user-site — pip rewriting them would truncate "
                 "(next boot's warmup installs before they load)", _live)
             return False, f"deferred: live modules {_live} in user-site"
+        _asked_before = _requested_names(args)
+        args = _drop_specs_the_bundle_contradicts(args)
+        if _asked_before and not _requested_names(args):
+            return True, ("nothing to install: the app already ships "
+                          + ", ".join(_asked_before))
+        _asked = _requested_names(args)
         args = args[:1] + [
             '--target', user_sp,
             '--no-build-isolation',  # Use system setuptools (pip's isolated build fails in frozen builds)
@@ -1085,7 +1226,7 @@ def _run_pip(args: list[str], progress_cb: Callable | None = None,
         # elsewhere, so hart-backend's pins are invisible to the resolver.
         # Feeding them back as constraints is what turns the warning into a
         # refusal.  See _write_hart_constraints for the incident this fixes.
-        _cfile = _write_hart_constraints(user_sp)
+        _cfile = _write_hart_constraints(user_sp, _asked)
         if _cfile:
             args = args[:1] + ['--constraint', _cfile] + args[1:]
 
@@ -2160,7 +2301,7 @@ def _self_heal_missing_transitives(
         return True, []
 
     try:
-        from tts._torch_probe import _resolve_paths, check_backend_runnable
+        from tts._torch_probe import _resolve_paths, answer_when_known
     except Exception:
         return True, []  # probe unavailable in dev mode — treat as healthy
 
@@ -2180,7 +2321,16 @@ def _self_heal_missing_transitives(
     healed: list[str] = []
     for iteration in range(max_iter):
         _invalidate_import_cache()
-        if check_backend_runnable(backend, required_pkg):
+        _ran = answer_when_known(backend, required_pkg)
+        if _ran is None:
+            # Not even a probe of the full length finished: that says
+            # nothing about the packages, so nothing is judged failed on
+            # it (the same rule as a probe that cannot run, above).
+            logger.info(
+                "Self-heal: the import check of '%s' did not finish; "
+                "not counted as a failed install", backend)
+            return True, healed
+        if _ran:
             return True, healed
 
         # Deep probe failed — read the error file the probe just wrote
@@ -2257,7 +2407,7 @@ def _self_heal_missing_transitives(
             # now resolvable, the next iteration of the outer loop
             # will pick up whatever NEW transitive surfaces.
             _invalidate_import_cache()
-            if check_backend_runnable(backend, required_pkg):
+            if answer_when_known(backend, required_pkg):
                 logger.info(
                     "Self-heal: pip rc!=0 for '%s' but deep probe now "
                     "passes — treating as healed.", missing,
@@ -2284,6 +2434,59 @@ def _self_heal_missing_transitives(
         f"{healed}; deep probe still fails"
     )
     return False, healed
+
+
+def _clear_half_built_venv(engine: str, created_here: bool = False) -> None:
+    """After a venv install's pip step failed: remove the venv when it is
+    known to hold no engine, and only then.
+
+    Live 28 Nov 2026: melotts' pip step failed and left a venv folder with
+    python.exe and no ``melo``.  A reply's fallback later took the folder for
+    a voice and stopped Whisper to start it.  Owner, the same day: clear and
+    install from scratch when something half-built is in the way.
+
+    Known to hold no engine means one of two things (review of 35266de3):
+    this install created the venv (``created_here``: there was nothing in it
+    before), or the venv's own interpreter says "No module named <engine>".
+    A probe that timed out, or failed any other way, says nothing about the
+    engine: a slow probe under load after an offline failed repair would
+    have wiped a voice that works, and getting it back is a download of
+    several GB.  So anything else keeps the venv.  When the engine's import
+    name cannot be read, nothing is removed.  Never raises.
+    """
+    try:
+        spec = (_hartos_engine_registry() or {}).get(engine)
+        required = getattr(spec, 'required_package', None)
+        if not required:
+            return
+        from tts import backend_venv
+        if not created_here:
+            rc, _out, err = backend_venv.invoke_in_venv(
+                engine, required, [],
+                timeout=backend_venv._IMPORT_PROBE_TIMEOUT, _probe_mode=True)
+            # The file's one reading of the interpreter's own line
+            # (_MISSING_MODULE_RE, as the heal step reads it).
+            top = str(required).split('.')[0]
+            missing = _MISSING_MODULE_RE.search(err or '')
+            # Only the engine's own top package being absent says the venv
+            # holds no engine.  A missing submodule of it ('melo.x') is a
+            # broken engine that IS there: kept, for a repair to fix.
+            if rc == 0 or not missing or missing.group(1) != top:
+                return
+        logger.warning(
+            "[venv] %s: the install failed and its venv holds no '%s' (%s); "
+            "removing the venv so the next install starts clean",
+            engine, required,
+            'made by this install' if created_here else 'its interpreter says so')
+        backend_venv.wipe_venv(engine)
+        if backend_venv.venv_path(engine).exists():
+            # wipe_venv ignores what it cannot delete (a file held open on
+            # Windows): say so, the folder is still half-built.
+            logger.warning("[venv] %s: its venv could not be removed whole; "
+                           "what is left is not a voice", engine)
+    except Exception as exc:
+        logger.warning("[venv] %s: could not clear its venv after a failed "
+                       "install: %s", engine, exc)
 
 
 def install_backend_full(backend: str,
@@ -2332,10 +2535,18 @@ def install_backend_full(backend: str,
                     f"Step 1/2: Creating dedicated venv for {display_name} "
                     f"({len(venv_pkgs)} packages)..."
                 )
+            from tts import backend_venv as _bv
             from tts.backend_venv import ensure_venv, install_into_venv
+            # Was there a venv before this install?  One made here holds
+            # nothing a failed pip step could have left working.
+            try:
+                _venv_was_there = _bv._python_exe_in(_bv.venv_path(engine)).is_file()
+            except Exception:
+                _venv_was_there = True
             venv_python = ensure_venv(engine)
             venv_ok, venv_msg = install_into_venv(engine, venv_pkgs)
             if not venv_ok:
+                _clear_half_built_venv(engine, created_here=not _venv_was_there)
                 return False, f"venv install failed: {venv_msg}"
             pkg_ok, pkg_msg = True, venv_msg
             # Drop the "cannot run" answers cached before this install, as
@@ -2402,13 +2613,60 @@ def install_backend_full(backend: str,
         _release_file_lock(f'install_{engine}')
 
 
-def _is_hf_model_cached(model_id: str) -> bool:
-    """Check if a HuggingFace model is already cached (any location)."""
-    # Check standard HF cache
+def _hf_cache_model_dir(model_id: str) -> Path:
+    """Where the Hugging Face cache keeps ``model_id``."""
     hf_cache = Path.home() / '.cache' / 'huggingface' / 'hub'
-    model_dir = hf_cache / f'models--{model_id.replace("/", "--")}'
+    return hf_cache / f'models--{model_id.replace("/", "--")}'
+
+
+def _cut_downloads(model_id: str) -> list:
+    """The part-files a cut download of ``model_id`` left in the cache.
+
+    huggingface_hub writes each file as ``blobs/<hash>.<id>.incomplete`` and
+    renames it when the file is whole, so one that is still there is a
+    download that stopped.  A later attempt from another process starts its
+    own part-file and never finishes or removes these.
+    """
+    blobs = _hf_cache_model_dir(model_id) / 'blobs'
+    try:
+        return sorted(blobs.glob('*.incomplete'))
+    except OSError:
+        return []
+
+
+def _clear_cut_downloads(model_id: str) -> None:
+    """Remove the part-files of cut downloads, so the next download starts
+    clean.  One another process is writing right now cannot be removed (it is
+    open); that one is left, and it stays counted as a cut download."""
+    for part in _cut_downloads(model_id):
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
+def _is_hf_model_cached(model_id: str) -> bool:
+    """Check if a HuggingFace model is already cached (any location).
+
+    In the standard cache a model counts only when its folder holds a
+    snapshot and no cut download.  The folder alone is made by the first
+    byte of a download: live 2026-11-28 a voice whose 2 GB had never
+    finished (8 of 10 files, 12 part-files, 2.5 GB) was "Already
+    downloaded" here, so setup never fetched it and its worker tried to,
+    inside its start window, at every boot.
+    """
+    # Check standard HF cache
+    model_dir = _hf_cache_model_dir(model_id)
     if model_dir.exists():
-        return True
+        snapshots = model_dir / 'snapshots'
+        try:
+            has_snapshot = any(
+                f for rev in snapshots.iterdir() if rev.is_dir()
+                for f in rev.iterdir())
+        except OSError:
+            has_snapshot = False
+        if has_snapshot and not _cut_downloads(model_id):
+            return True
     # Check ~/.nunba/models/tts/
     nunba_tts = Path.home() / '.nunba' / 'models' / 'tts'
     if nunba_tts.exists():
@@ -2461,10 +2719,9 @@ def _hub_snapshot_download(repo_id: str, used_by: str = 'voice setup',
     HARTOS's, the ones the voice worker uses.  ``engine`` is the voice's
     registry id: HARTOS words the ask from it (rv_66voice S2), so the voice
     has one name whether its download or its worker hit the gate."""
-    from huggingface_hub import snapshot_download
-    from huggingface_hub.errors import (
-        GatedRepoError, HfHubHTTPError, RepositoryNotFoundError)
     from hartos.ai_key_vault import gated_weights_answer, hf_token
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, RepositoryNotFoundError
     token = hf_token()
     if token:
         kwargs.setdefault('token', token)
@@ -2519,8 +2776,13 @@ def _download_model_weights(backend: str,
         return False, "huggingface_hub not available"
 
     def snapshot_download(repo_id, **kwargs):   # its key ask names this voice
-        return _hub_snapshot_download(
+        path = _hub_snapshot_download(
             repo_id, engine=registry_engine_id(backend), **kwargs)
+        # Every file is whole now.  Part-files still there are from earlier
+        # attempts that stopped; removing them only after a finished
+        # download keeps them as the evidence while it has not finished.
+        _clear_cut_downloads(repo_id)
+        return path
 
     if backend in ('chatterbox_turbo', 'chatterbox_multilingual'):
         model_id = 'ResembleAI/chatterbox-turbo'

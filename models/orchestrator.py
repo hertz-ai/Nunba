@@ -328,7 +328,30 @@ class TTSLoader(ModelLoader):
             entry.error = None
             return True
 
-        # 3. GPU backends: eagerly spawn the ToolWorker subprocess.
+        # 3. GPU backends: the weights first, then the worker.  A worker
+        # started without them fetches them inside its start window; a
+        # download longer than that window was killed and begun again at
+        # every boot, with VRAM booked and the speech-in model put off the
+        # GPU for it each time (chatterbox_turbo, live 2026-11-28).  Setup's
+        # own download has no window, and answers "Already downloaded"
+        # without the network when the weights are whole.
+        try:
+            from tts.package_installer import _download_model_weights
+            weights_ok, weights_msg = _download_model_weights(backend_name)
+        except Exception as e:
+            weights_ok, weights_msg = False, f"weights download failed: {e}"
+        if not weights_ok:
+            logger.warning(
+                f"TTS backend {backend_name} not started: {weights_msg}")
+            # The row keeps it, as it keeps a failed install: the same
+            # download is not run at every boot, and select_best moves on
+            # (a "needs <KEY>: ..." answer returns once the key is stored).
+            from tts.tts_engine import _remember_setup_failure
+            _remember_setup_failure(backend_name, weights_msg)
+            entry.loaded = False
+            entry.error = weights_msg
+            return False
+
         try:
             # Sync idle_timeout from the catalog entry so the admin UI's
             # "idle auto-stop" setting takes effect on this instance
@@ -608,10 +631,31 @@ class STTLoader(ModelLoader):
             return False
 
     def is_downloaded(self, entry: ModelEntry) -> bool:
+        """True when THIS row's model is on disk and its engine imports.
+
+        The catalog's downloaded flag is the one answer to "which speech
+        model is here" (owner 2026-11-24, single source of truth).  It used
+        to be "faster_whisper is importable" for every row, so sizes never
+        fetched read as present.  The files are checked by whisper_tool's
+        own two checks, the ones it loads models through: the HF cache for
+        a faster-whisper size, the extracted folder for a sherpa-onnx model.
+        """
         try:
             import importlib.util
-            return importlib.util.find_spec('faster_whisper') is not None
+
+            from integrations.service_tools import whisper_tool as wt
+            size = wt._CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            if size:
+                return (importlib.util.find_spec('faster_whisper') is not None
+                        and wt._faster_whisper_model_cached(size))
+            key = wt._CATALOG_ID_TO_SHERPA.get(entry.id)
+            if key:
+                return (importlib.util.find_spec('sherpa_onnx') is not None
+                        and wt._sherpa_model_cached(key))
+            return False
         except Exception:
+            logger.debug("STTLoader.is_downloaded(%s) failed",
+                         getattr(entry, 'id', '?'), exc_info=True)
             return False
 
     def validate(self, entry: ModelEntry) -> tuple:
@@ -922,7 +966,9 @@ def get_orchestrator() -> ModelOrchestrator:
 
     Shares the singleton with HARTOS's model_orchestrator module so that
     both import paths return the same instance.  Registers Nunba-specific
-    loaders (LLM, TTS, STT, VLM) on the instance.
+    loaders (LLM, TTS, STT, VLM) on the instance, and on one it builds, the
+    loaders HARTOS owns (speaker, phonetic) through HARTOS's
+    register_hartos_loaders.
     """
     if _hartos_mod._orchestrator_instance is not None:
         _register_loaders(_hartos_mod._orchestrator_instance)
@@ -934,6 +980,9 @@ def get_orchestrator() -> ModelOrchestrator:
             catalog = get_catalog()
             inst = ModelOrchestrator(catalog=catalog)
             _register_loaders(inst)
+            # HARTOS's own get_orchestrator registers these only on a
+            # singleton it builds (design 1125 H3).
+            _hartos_mod.register_hartos_loaders(inst)
             _hartos_mod._orchestrator_instance = inst
         else:
             _register_loaders(_hartos_mod._orchestrator_instance)

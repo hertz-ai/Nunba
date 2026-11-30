@@ -22,5 +22,8 @@ test('both transports go through the one player', () => {
   expect(calls.length).toBe(1);
   expect(SRC).toMatch(/const playPushedTts = useCallback\(/);
   const callers = SRC.match(/playPushedTts\(/g) || [];
-  expect(callers.length).toBe(2); // the SSE 'tts' listener and handleDataReceived (WAMP)
+  // playReply (both transports call it), startFace when no stream can start, and a face's
+  // fallback (it could not play, or it was cut short: the rest of its reply from startAt).
+  // The count was 2 before the live face; it was already 3 at 5b17a549 and this pin was stale.
+  expect(callers.length).toBe(3);
 });
