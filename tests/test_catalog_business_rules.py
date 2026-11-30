@@ -186,6 +186,24 @@ class TestMediaGenBusinessRules:
             assert 'music' in (e.tags or []), f"{e.id} missing 'music' tag"
             assert e.model_type == ModelType.AUDIO_GEN
 
+    def test_ace_step_is_music_on_a_fresh_catalog(self, tmp_path, monkeypatch):
+        """The rule above on a FIRST boot, which is what CI runs.
+
+        The shared catalog above is the box's persisted one, so locally it
+        is a second boot.  On an empty catalogue HARTOS's audio-gen built-in
+        replaced Nunba's row with an untagged one; the post-populate rule
+        has to put 'music' back.
+        """
+        import models.catalog as nunba_catalog
+        monkeypatch.setattr(nunba_catalog, '_business_rules_enforced_at', -1)
+        cat = ModelCatalog(catalog_path=str(tmp_path / 'model_catalog.json'))
+        cat.register_populator('media_gen', nunba_catalog.populate_media_gen)
+        cat.populate_from_subsystems()
+        nunba_catalog._enforce_nunba_business_rules(cat)
+        ace = cat.get('audio_gen-acestep')
+        assert ace is not None
+        assert 'music' in ace.tags, ace.tags
+
     def test_ltx_is_video(self, all_entries):
         ltx = [e for e in all_entries if 'ltx' in e.id]
         assert len(ltx) >= 1, "LTX Video must be in catalog"
