@@ -1,14 +1,16 @@
-"""app.py's GPT2 pre-bind goes through HARTOS's one implementation.
+"""app.py carries no GPT2 pre-bind of its own: HARTOS's load hook does it.
 
 Three copies of one workaround (bind transformers.GPT2TokenizerFast before
-langchain_core's lazy lookup can recurse) drifted: the copy that ran first
-had no transformers-5 branch.  HARTOS #142 made
-core._transformers_lazy_guard.bind_gpt2_tokenizer_fast the one
-implementation and pointed hart_intelligence_entry at it.  app.py's macOS
-frozen-boot copy was the third; it now calls the same function.
+langchain_core's lazy lookup can recurse) drifted: app.py's frozen-macOS copy
+had no transformers-5 branch.  HARTOS's core._transformers_lazy_guard is the
+one implementation: importing core arms a hook on sys.meta_path that binds the
+name when transformers loads (HARTOS 5d5c17dda, and #174 for transformers 5).
+app.py imports core before transformers loads, so a call here would only
+repeat what the hook did (review of #52, item 3).
 
-Static check (the block only runs in a frozen macOS build): app.py must not
-import the fast-tokenizer module itself, and must call the HARTOS function.
+Source guards: the block only ran in a frozen macOS build.  The hook's
+behaviour is tested in HARTOS (tests/unit/test_gpt2_bind_on_transformers5.py,
+tests/unit/test_transformers_guard_installs_when_it_loads.py).
 """
 
 import ast
@@ -17,42 +19,28 @@ import os
 APP_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app.py')
 
 with open(APP_PY, encoding='utf-8') as _f:
-    TREE = ast.parse(_f.read(), APP_PY)
+    SRC = _f.read()
+TREE = ast.parse(SRC, APP_PY)
 
 
 def _imports_from(module):
-    return [n for n in ast.walk(TREE)
+    return [n.lineno for n in ast.walk(TREE)
             if isinstance(n, ast.ImportFrom) and n.module == module]
 
 
-def test_app_has_no_inline_gpt2_prebind():
-    inline = _imports_from('transformers.models.gpt2.tokenization_gpt2_fast')
-    assert inline == [], (
-        "app.py imports the fast GPT2 tokenizer itself at line(s) %s; call "
-        "core._transformers_lazy_guard.bind_gpt2_tokenizer_fast instead"
-        % [n.lineno for n in inline])
+def test_source_guard_app_imports_no_gpt2_tokenizer_itself():
+    lines = _imports_from('transformers.models.gpt2.tokenization_gpt2_fast')
+    assert lines == [], (
+        f"app.py imports the fast GPT2 tokenizer itself at line(s) {lines}; "
+        "HARTOS's load hook binds it (core._transformers_lazy_guard)")
 
 
-def test_app_calls_the_hartos_prebind():
-    imported = [n for n in _imports_from('core._transformers_lazy_guard')
-                if any(a.name == 'bind_gpt2_tokenizer_fast' for a in n.names)]
-    assert imported, "app.py must import bind_gpt2_tokenizer_fast from HARTOS"
-    calls = [n for n in ast.walk(TREE)
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id == 'bind_gpt2_tokenizer_fast']
-    assert calls, "app.py imports bind_gpt2_tokenizer_fast but never calls it"
-
-
-def test_the_prebind_import_cannot_stop_the_boot():
-    """The block runs before the splash.  Importing the HARTOS function first
-    runs core/__init__.py, which can raise more than ImportError (a corrupt
-    dist-info raises KeyError('Name')), so the try must also catch Exception
-    (review of #52); the old inline copy swallowed everything."""
-    guarded = [n for n in ast.walk(TREE) if isinstance(n, ast.Try)
-               and any(isinstance(s, ast.ImportFrom)
-                       and s.module == 'core._transformers_lazy_guard'
-                       for s in n.body)]
-    assert guarded, "the HARTOS pre-bind import must sit inside a try"
-    caught = {h.type.id for t in guarded for h in t.handlers
-              if isinstance(h.type, ast.Name)}
-    assert "Exception" in caught, f"only {caught} is caught; a KeyError would stop boot"
+def test_source_guard_app_runs_no_second_gpt2_bind():
+    """One path: app.py neither calls HARTOS's bind nor writes the name."""
+    lines = _imports_from('core._transformers_lazy_guard')
+    assert lines == [], (
+        f"app.py imports the guard module at line(s) {lines}; importing core "
+        "already arms the hook that binds GPT2TokenizerFast")
+    writes = [n.lineno for n in ast.walk(TREE)
+              if isinstance(n, ast.Constant) and n.value == 'GPT2TokenizerFast']
+    assert writes == [], f"app.py names 'GPT2TokenizerFast' at line(s) {writes}"
