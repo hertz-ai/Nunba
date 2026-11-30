@@ -25,6 +25,10 @@
  *   9. TTS Graceful Degradation - Chat works when TTS unavailable (NEW)
  *  10. TTS Toggle Triggers Synthesis - UI toggle actually works (NEW)
  */
+// The chat composer's speech toggle (pages/chat/ChatInputBar.js): its title
+// reads "Text-to-Speech enabled|disabled (click to ...)".
+const TTS_TOGGLE = 'button[title*="Text-to-Speech"]';
+
 describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
   const API = `${Cypress.env('apiUrl')}`;
   const TTS_BASE = `${API}/tts`;
@@ -489,6 +493,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
       // The TTS toggle button contains either Volume2 or VolumeX icon from lucide-react
       // These are rendered as <svg> elements within a <button>
       // Look for the button with TTS-related title attribute
+      cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
       cy.get('button').then(($buttons) => {
         const ttsButton = $buttons.filter((_, el) => {
           const title = el.getAttribute('title') || '';
@@ -501,15 +506,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
           // Verify it contains an SVG icon (Volume2 or VolumeX from lucide)
           cy.wrap(ttsButton.first()).find('svg').should('exist');
         } else {
-          // Fallback: look for SVG elements that are Volume icons (lucide-react class)
-          // Volume2 and VolumeX both have class w-5 h-5 inside a button
-          cy.task(
-            'log',
-            'TTS button not found by title -- user may not be logged in. ' +
-              'Verifying page loads without TTS crash instead.'
-          );
-          // At minimum, the app should not have crashed
-          cy.get('#root').invoke('html').should('not.be.empty');
+          // ChatInputBar always renders this toggle beside the composer, so
+          // its absence is a failure, not a skip.
+          expect(ttsButton, 'the Text-to-Speech toggle').to.have
+            .length.greaterThan(0);
         }
       });
     });
@@ -520,6 +520,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
       cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(2000);
 
+      cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
       cy.get('button').then(($buttons) => {
         const ttsButton = $buttons.filter((_, el) => {
           const title = el.getAttribute('title') || '';
@@ -537,10 +538,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
           // The button title should have toggled between enabled/disabled
           cy.wrap(ttsButton.first()).should('have.attr', 'title');
         } else {
-          cy.task(
-            'log',
-            'TTS toggle button not visible -- skipping click test'
-          );
+          // ChatInputBar always renders this toggle beside the composer, so
+          // its absence is a failure, not a skip.
+          expect(ttsButton, 'the Text-to-Speech toggle').to.have
+            .length.greaterThan(0);
         }
       });
     });
@@ -981,6 +982,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
       cy.get('#root').invoke('html').should('not.be.empty');
 
       // Find TTS toggle button
+      cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
       cy.get('button').then(($buttons) => {
         const ttsButton = $buttons.filter((_, el) => {
           const title = el.getAttribute('title') || '';
@@ -991,7 +993,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
           // Button should still be clickable even if TTS is unavailable
           cy.wrap(ttsButton.first()).should('not.be.disabled');
         } else {
-          cy.task('log', 'TTS button not found -- may require login');
+          // ChatInputBar always renders this toggle beside the composer, so
+          // its absence is a failure, not a skip.
+          expect(ttsButton, 'the Text-to-Speech toggle').to.have
+            .length.greaterThan(0);
         }
       });
     });
@@ -1086,6 +1091,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
       cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(2000);
 
+      cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
       cy.get('button').then(($buttons) => {
         const ttsButton = $buttons.filter((_, el) => {
           const title = el.getAttribute('title') || '';
@@ -1115,7 +1121,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
             });
           });
         } else {
-          cy.task('log', 'TTS button not found -- user may not be logged in');
+          // ChatInputBar always renders this toggle beside the composer, so
+          // its absence is a failure, not a skip.
+          expect(ttsButton, 'the Text-to-Speech toggle').to.have
+            .length.greaterThan(0);
         }
       });
     });
@@ -1126,6 +1135,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
       cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(2000);
 
+      cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
       cy.get('button').then(($buttons) => {
         const ttsButton = $buttons.filter((_, el) => {
           const title = el.getAttribute('title') || '';
@@ -1146,7 +1156,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
                 .should('not.eq', initialTitle);
             });
         } else {
-          cy.task('log', 'TTS button not found -- skipping title change test');
+          // ChatInputBar always renders this toggle beside the composer, so
+          // its absence is a failure, not a skip.
+          expect(ttsButton, 'the Text-to-Speech toggle').to.have
+            .length.greaterThan(0);
         }
       });
     });
@@ -1157,6 +1170,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
       cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(2000);
 
+      cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
       cy.get('button').then(($buttons) => {
         const ttsButton = $buttons.filter((_, el) => {
           const title = el.getAttribute('title') || '';
@@ -1182,7 +1196,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
                 .should('not.eq', initialSvg);
             });
         } else {
-          cy.task('log', 'TTS button not found -- skipping icon change test');
+          // ChatInputBar always renders this toggle beside the composer, so
+          // its absence is a failure, not a skip.
+          expect(ttsButton, 'the Text-to-Speech toggle').to.have
+            .length.greaterThan(0);
         }
       });
     });
@@ -1200,6 +1217,7 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
 
       // Clear any initial status calls
       cy.wait('@ttsStatus', {timeout: 30000}).then(() => {
+        cy.get(TTS_TOGGLE, {timeout: 30000}).should('exist');
         cy.get('button').then(($buttons) => {
           const ttsButton = $buttons.filter((_, el) => {
             const title = el.getAttribute('title') || '';
@@ -1214,7 +1232,10 @@ describe('TTS (Text-to-Speech) Setup & Integration E2E', () => {
             // (This verifies the useTTS hook is properly integrated)
             cy.get('#root').invoke('html').should('not.be.empty');
           } else {
-            cy.task('log', 'TTS button not found -- skipping enable test');
+            // ChatInputBar always renders this toggle beside the composer, so
+            // its absence is a failure, not a skip.
+            expect(ttsButton, 'the Text-to-Speech toggle').to.have
+              .length.greaterThan(0);
           }
         });
       });
