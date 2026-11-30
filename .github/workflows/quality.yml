@@ -551,19 +551,19 @@ jobs:
           name: cypress-reports-shard${{ matrix.shard }}
           path: landing-page/cypress/reports/
 
-      # The Flask a whole shard ran against: its stdout (/tmp/flask.log, see
-      # "Start Flask backend") and the app's own log (core.platform_paths
-      # get_log_dir), which records SSE client counts per broadcast.  Later
-      # specs in a shard have run slowly while the same spec is fast on a
-      # fresh server; these are what show whether the server degraded.
-      - name: Upload Flask logs
+      # The stdout of the Flask a whole shard ran against (/tmp/flask.log,
+      # see "Start Flask backend").  Run standalone, main.py gives the root
+      # logger a console handler beside server.log at the same level and
+      # format, so this holds every line server.log would, SSE client
+      # counts per broadcast included.  Later specs in a shard have run
+      # slowly while the same spec is fast on a fresh server; this is what
+      # shows whether the server degraded.
+      - name: Upload Flask log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: flask-logs-shard${{ matrix.shard }}
-          path: |
-            /tmp/flask.log
-            ~/Documents/Nunba/logs/server.log
+          path: /tmp/flask.log
           if-no-files-found: warn
 
       - name: Stop Flask backend
