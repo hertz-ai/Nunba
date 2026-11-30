@@ -45,6 +45,9 @@ def _isolate(monkeypatch, tmp_path):
     exe.write_text('')                       # exists -> is_file() True
     monkeypatch.setattr(backend_venv, 'venv_path', lambda b: tmp_path)
     monkeypatch.setattr(backend_venv, '_python_exe_in', lambda p: exe)
+    # Built from the current plan: this file is about the probe cache, not
+    # the plan stamp (tests/test_venv_plan_stamp.py).
+    monkeypatch.setattr(backend_venv, 'plan_is_current', lambda b: True)
 
     calls = []
 

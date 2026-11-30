@@ -285,6 +285,7 @@ build_exe_options = {
         "desktop.file_sync",
         "desktop.memory_sync",
         "tts.backend_venv",
+        "tts.venv_gpu_torch",  # GPU torch inside an engine venv
         "tts.tts_handshake",
         "tts.verified_synth",
         "tts.verified_llm",

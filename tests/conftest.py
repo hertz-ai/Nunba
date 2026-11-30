@@ -88,6 +88,27 @@ def _no_real_voice_venvs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_background_voice_setup(monkeypatch):
+    """A test's engine never sets up better voices in the background.
+
+    When the ladder picks a voice, the running engine sets up the voices
+    ranked above it on a thread of its own (TTSEngine._set_up_better_voices),
+    which runs real installs.  A test that selects a voice on the app's
+    engine would otherwise start one that outlives the test (2026-11-30:
+    test_chat_tts_agent_api's /tts/status started a real NeuTTS install that
+    a later test's thread wait then hung on).
+    tests/test_tts_better_voices_are_set_up.py tests the walk with its own.
+    """
+    try:
+        import tts.tts_engine as _te
+        monkeypatch.setattr(_te.TTSEngine, '_set_up_better_voices',
+                            lambda self, better, language: None)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _private_weights_cache(tmp_path, monkeypatch):
     """Point setup's weights cache at this test's tmp dir unless the test
     gave a home folder of its own.

@@ -517,6 +517,7 @@ build_exe_options = {
         "tts.piper_tts",  # Piper TTS for CPU text-to-speech
         "tts.package_installer",  # Runtime TTS package installer
         "tts.backend_venv",  # Per-backend venv infra (Track A)
+        "tts.venv_gpu_torch",  # GPU torch inside an engine venv
         # Imported inside function bodies (package_installer, _torch_probe),
         # which the tracer cannot follow: the "is this D: site private to this
         # user" check before anything there is loaded or installed.
