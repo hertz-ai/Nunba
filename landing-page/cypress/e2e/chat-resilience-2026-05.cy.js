@@ -18,7 +18,6 @@
  */
 
 const APP = Cypress.config('baseUrl') || 'http://localhost:3000';
-const API = `${Cypress.env('apiUrl')}`;
 
 describe('#207 guest session survives 401 mid-chat (functional)', () => {
   beforeEach(() => {
@@ -65,26 +64,12 @@ describe('#207 guest session survives 401 mid-chat (functional)', () => {
 // uid=d68c9dee-real-uid registered there during a run against :5001).
 
 
-describe('#170 autogen prompt stays within llama-server n_ctx budget', () => {
-  it('AUTOGEN_MESSAGE_TOKEN_BUDGET is <= 3500 (safe headroom)', () => {
-    // Tested indirectly via the backend health endpoint that reports
-    // the active token budget.  Pinning the contract here so a UI
-    // dev who increases the constant can't silently regress chat
-    // reliability.
-    // Options object, not cy.request(url, {...}): the second argument of
-    // that form is the request BODY, so failOnStatusCode never applied and
-    // the 404 below failed the test.
-    cy.request({url: `${API}/api/admin/autogen-budget`, failOnStatusCode: false})
-      .then((res) => {
-        if (res.status === 200 && res.body?.budget) {
-          expect(res.body.budget).to.be.at.most(3500);
-          expect(res.body.budget).to.be.at.least(1500);
-        }
-        // 404 acceptable — endpoint optional, the python-side test
-        // tests/unit/test_autogen_token_budget.py is authoritative.
-      });
-  });
-});
+// #170 (the autogen message budget stays within llama-server's n_ctx) is
+// pinned by HARTOS tests/unit/test_autogen_token_budget.py on
+// core.constants.AUTOGEN_MESSAGE_TOKEN_BUDGET (1500 to 3500), and that
+// create_recipe uses the constant.  The Cypress test that stood here asked
+// /api/admin/autogen-budget, which neither Nunba nor HARTOS serves, and
+// asserted only on a 200: it answered 404 and could not fail.
 
 
 describe('#125 retry cap surfaces clear failure', () => {
