@@ -26,10 +26,14 @@ const LANGCHAIN_API = 'http://localhost:6777';
 const LLAMA_API = 'http://localhost:8080';
 
 describe('Live Agent Creation E2E (Requires Local LLM)', () => {
-  // Service availability, probed in before(); a test that needs a service
-  // skips itself when it is not on this machine.
-  let langchainAvailable = false;
-  let llamaAvailable = false;
+  // Probed in before().  A service is "here" when anything answers on its
+  // port (httpStatus gives null only for no answer): a test that needs it
+  // skips when it is not here, and fails when it is here but unhealthy.
+  let langchainHere = false;
+  let llamaHere = false;
+  // /chat has a local model: Nunba's own send-gate signal, /api/llm/status
+  // `available` (llama-server's /health on its configured port).
+  let chatHasModel = false;
 
   // =========================================================================
   // Helpers
@@ -108,11 +112,16 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
   // (CI runs this spec against a Flask with no model and no :6777).
   before(() => {
     cy.task('httpStatus', {url: `${LANGCHAIN_API}/health`}).then((s) => {
-      langchainAvailable = s === 200;
+      langchainHere = s !== null;
     });
     cy.task('httpStatus', {url: `${LLAMA_API}/health`}).then((s) => {
-      llamaAvailable = s === 200;
+      llamaHere = s !== null;
     });
+    cy.request({url: `${API}/api/llm/status`, failOnStatusCode: false}).then(
+      (res) => {
+        chatHasModel = res.status === 200 && res.body?.available === true;
+      },
+    );
   });
 
   describe('1. Backend Health Verification', () => {
@@ -126,11 +135,12 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
       });
     });
 
-    // Skipped, not passed, when the service is not on this machine: cy.request
+    // Skipped, not passed, when nothing answers on the port: cy.request
     // failed these at the network level on a closed port, so the spec's
-    // "gracefully skip" never held.  When it is up, its health must be 200.
+    // "gracefully skip" never held.  When something answers, its health must
+    // be 200, so a service up but answering 500 or 503 fails here.
     it('1.2 LangChain service is running on :6777', function () {
-      if (!langchainAvailable) {
+      if (!langchainHere) {
         this.skip();
       }
       cy.task('httpStatus', {url: `${LANGCHAIN_API}/health`}).then((s) => {
@@ -139,7 +149,7 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     });
 
     it('1.3 Llama.cpp is running on :8080', function () {
-      if (!llamaAvailable) {
+      if (!llamaHere) {
         this.skip();
       }
       cy.task('httpStatus', {url: `${LLAMA_API}/health`}).then((s) => {
@@ -212,10 +222,11 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
 
     // Needs the model: without one, /chat answers 200 with the model setup
     // prompt ("Setting up Qwen3.5 9B VL... Click below to start.") and no
-    // prompt_id, which is right for a machine with no model.  llama-server's
-    // health on :8080 stands in for "/chat has a model"; /chat is not asked.
+    // prompt_id, which is right for a machine with no model.  Runs when
+    // /api/llm/status says a local model is up; a cloud-only setup is not
+    // counted and skips.
     it('2.4 Explicit create_agent=true returns agent_status', function () {
-      if (!llamaAvailable) {
+      if (!chatHasModel) {
         this.skip();
       }
       const promptId = Date.now();
