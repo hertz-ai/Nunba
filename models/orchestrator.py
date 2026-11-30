@@ -867,6 +867,13 @@ class VLMLoader(ModelLoader):
     #: server up (2026-11-29 15:57 IST), so a swap of this row freed nothing.
     CAPTION_ROW = 'vlm-qwen08b'
 
+    def unload_stops_only_this_row(self, entry: ModelEntry) -> bool:
+        """The caption row's unload stops its server on its port and nothing else (the camera
+        pipeline keeps running), so HARTOS's lifecycle may unload that row through this loader
+        (model_lifecycle._do_unload, design 1125 M5): a swap of it then frees its VRAM.  Any other
+        vlm row's unload stops VisionService, which is not one row's process."""
+        return entry.id == self.CAPTION_ROW
+
     @staticmethod
     def _caption_port() -> int:
         from llama.llama_config import LlamaConfig

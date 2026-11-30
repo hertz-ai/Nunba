@@ -3006,7 +3006,7 @@ def admin_models_swap():
             return jsonify({
                 "success": False,
                 "needed_model": needed,
-                "error": "no evictable model found",
+                "error": "no evictable model found, or it could not be stopped",
             }), 409
 
         # 2. Load new model (eagerly spawns the new worker subprocess)

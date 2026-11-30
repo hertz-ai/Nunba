@@ -13,6 +13,8 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 _NUNBA = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _NUNBA not in sys.path:
     sys.path.insert(0, _NUNBA)
@@ -179,3 +181,42 @@ def test_the_caption_row_is_loaded_exactly_while_its_server_answers():
         h.assert_called_once_with(f'http://127.0.0.1:{PORT}')
         with patch('integrations.vision.lightweight_backend._health_ok', return_value=False):
             assert VLMLoader().is_loaded(entry) is False
+
+
+def test_only_the_caption_row_is_one_the_lifecycle_may_unload_through_this_loader():
+    """HARTOS model_lifecycle._do_unload sends a row to its loader when the loader says its unload
+    stops exactly that row (design 1125 M5).  The caption row's unload stops its server on its port
+    and nothing else; any other vlm row's unload stops VisionService."""
+    loader = VLMLoader()
+    assert loader.unload_stops_only_this_row(_entry('vlm-qwen08b')) is True
+    assert loader.unload_stops_only_this_row(_entry('vlm-minicpm-v2')) is False
+
+
+@pytest.mark.parametrize('still_serving', [False, True])
+def test_a_lifecycle_swap_of_the_caption_row_stops_its_server_through_this_loader(
+        tmp_path, monkeypatch, still_serving):
+    """The real chain across both repos (review of HARTOS design 1125 M5(a), finding 3):
+    ModelLifecycleManager.request_swap -> _do_unload -> this orchestrator's unload -> VLMLoader.unload
+    -> LlamaConfig.stop_caption_server on the port.  A stop that could not act (the server still
+    answers /health) fails the swap, takes back its queue entry and keeps the row loaded."""
+    import integrations.service_tools.model_orchestrator as mo
+    from integrations.service_tools.model_lifecycle import (
+        ModelDevice, ModelLifecycleManager, ModelPriority, ModelState)
+    orch, cat = _orchestrator_with_the_caption_row_loaded(tmp_path)
+    monkeypatch.setattr(mo, '_orchestrator_instance', orch)
+    mgr = ModelLifecycleManager()
+    mgr._persist_state_to_disk = MagicMock()
+    mgr._emit_event = MagicMock()
+    mgr._get_model_capabilities = MagicMock(return_value={})
+    mgr._models['vlm-qwen08b'] = ModelState(name='vlm-qwen08b', model_type='vlm',
+                                            device=ModelDevice.GPU, priority=ModelPriority.EVICTABLE)
+    llama = _llama()
+    with patch('llama.llama_config.LlamaConfig', llama), \
+            patch('integrations.vision.lightweight_backend._health_ok', return_value=still_serving):
+        swapped = mgr.request_swap('video_gen-avatarforcing', evict_target='vlm-qwen08b')
+    llama.return_value.stop_caption_server.assert_called_once_with(port=PORT)
+    assert swapped is (not still_serving)
+    assert cat.get('vlm-qwen08b').loaded is still_serving
+    assert len(mgr._swap_queue) == (0 if still_serving else 1)
+    assert mgr._models['vlm-qwen08b'].device == (ModelDevice.GPU if still_serving
+                                                 else ModelDevice.UNLOADED)
