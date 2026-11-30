@@ -120,8 +120,16 @@ describe('auth-hydration: useStorageSync', () => {
   it('writes no identity when storage has no sign-in (no cloud signin yet)', () => {
     interceptStorageGet({});
     cy.visit('/local', {onBeforeLoad: (win) => win.localStorage.clear()});
-    // The hook's writes, if any, follow its last read in the same tick.
-    cy.wait('@storage_get_hart_language');
+    // With no user_id or access_token on file the hook asks for both again,
+    // backing off 0.5, 1, 2 and 4 s (useStorageSync.js, the back-off loop),
+    // and decides only after the last of those reads: access_token is asked
+    // 5 times in all, last in each round.  Wait for the 5th, then give the
+    // page a moment to act on it: a write that does not happen has no event
+    // to wait for.
+    for (let i = 0; i < 5; i += 1) {
+      cy.wait('@storage_get_access_token');
+    }
+    cy.wait(500);
 
     // Keys only this hook writes.  (guest_user_id is not one: the page's
     // own guest identity sets it, measured at ~8 s on /local.)
