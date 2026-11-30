@@ -238,3 +238,71 @@ describe('the chat page mic', () => {
     expect(controls(sockets[0])[0]).toEqual({type: 'config', continuous: true});
   });
 });
+
+// The page's unmount effect, cut out of Demopage.js and run with a fake
+// useEffect; returns what React would call when the page goes away.
+function leavePage(page, {nativeOn = false, nativeStop = null} = {}) {
+  const effect = cut(SRC, '// Leaving the page closes its mic', '// ── Wake word');
+  let cleanup = null;
+  const names = ['useEffect', 'recognitionRef', 'nativeMicActiveRef', 'window'];
+  // eslint-disable-next-line no-new-func
+  new Function(...names, effect)(
+    (fn) => { cleanup = fn(); },
+    page.recognitionRef,
+    {current: nativeOn},
+    nativeStop ? {pywebview: {api: {native_mic_stop: nativeStop}}} : {},
+  );
+  if (typeof cleanup !== 'function') throw new Error('Demopage unmount effect returned no cleanup');
+  return cleanup;
+}
+
+describe('the chat page going away', () => {
+  // Owner 2026-11-30 ~01:45 IST: "multiple audio played simultaneoiusly wtf".
+  // /local and /agents/:name mount separate Demopages (Agent has a key per
+  // route) and the new one opens its own mic, so the page that goes away must
+  // close its own, the way the shared hook does on unmount: no last words, no
+  // reconnect, nothing sent from a page that is gone.
+  test('leaving the page closes its mic and leaves nothing listening or sending', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('hello there', true);      // words waiting for the 1 s send
+
+    leavePage(page)();
+
+    expect(sockets[0].readyState).toBe(3);
+    expect(controls(sockets[0])).not.toContainEqual({control: 'final'});
+    expect(page.audio.tracks[0].stop).toHaveBeenCalled();
+    expect(page.audio.processor.disconnect).toHaveBeenCalled();
+    expect(page.audio.ctx.close).toHaveBeenCalled();
+    expect(page.recognitionRef.current).toBe(null);
+
+    jest.advanceTimersByTime(60000);
+    expect(page.sent).toEqual([]);            // the gone page sends no turn
+    expect(sockets).toHaveLength(1);          // and never reconnects
+    expect(page.toasts).toEqual([]);
+  });
+
+  test('after the old page leaves, the new page is the only one listening', async () => {
+    const oldPage = await started(chatPage());
+    leavePage(oldPage)();
+
+    const newPage = chatPage();
+    expect(await newPage.start()).toBe(true);
+    sockets[1].open();
+
+    expect(sockets.filter((s) => s.readyState === 1)).toEqual([sockets[1]]);
+    sockets[1].say('hello', true);
+    jest.advanceTimersByTime(2000);
+    expect(newPage.sent).toEqual(['hello']);
+    expect(oldPage.sent).toEqual([]);
+  });
+
+  test('the native mic is stopped and its words are not sent', async () => {
+    const page = chatPage();
+    const nativeStop = jest.fn(() => Promise.resolve('words in flight'));
+    leavePage(page, {nativeOn: true, nativeStop})();
+    expect(nativeStop).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(page.sent).toEqual([]);
+    expect(page.composer).toEqual([]);
+  });
+});

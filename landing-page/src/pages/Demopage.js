@@ -4034,6 +4034,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             });
             stopAudio();
           },
+          // The page went away: drop the stream without asking for its last
+          // words and stop the audio, so nothing is sent from a gone page.
+          close: () => {
+            clearTimeout(autoSendTimer);
+            link.close();
+            stopAudio();
+          },
           _type: 'whisper-stream',
         };
         setIsRecording(true);
@@ -4212,6 +4219,27 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setIsRecording(false);
     micBusyRef.current = false;
   };
+
+  // Leaving the page closes its mic. /local and /agents/:name mount separate
+  // pages and the new one opens its own mic, so a page that goes away must not
+  // keep listening (owner 2026-11-30: "multiple audio played simultaneoiusly").
+  // As the shared hook's unmount does: no last words, no reconnect, nothing
+  // sent. A browser recogniser is aborted, which drops its pending results.
+  useEffect(() => () => {
+    const mic = recognitionRef.current;
+    recognitionRef.current = null;
+    if (mic) {
+      try {
+        (mic.close || mic.abort || mic.stop).call(mic);
+      } catch (e) {
+        // the page is going away; nothing left to tell
+      }
+    }
+    if (nativeMicActiveRef.current && window.pywebview?.api?.native_mic_stop) {
+      nativeMicActiveRef.current = false;
+      window.pywebview.api.native_mic_stop().catch(() => {});
+    }
+  }, []);
 
   // ── Wake word ("Hey Nunba") — reuses same SpeechRecognition API ──
   const wakeListenerRef = useRef(null);
