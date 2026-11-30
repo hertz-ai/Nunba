@@ -378,6 +378,10 @@ class _FakePopen:
         # potential .close() call both work without AttributeError.
         self.stdout = _FakePopen._Stdout(self._lines)
         self._polls = 0
+        # _run_pip reads proc.pid (psutil io counters, the stall detector's
+        # progress signal).  A pid no host has: psutil answers "gone" and
+        # _child_io_counters returns None, which the caller reads as progress.
+        self.pid = 4_194_305
 
     def poll(self):
         # Let the drain thread deliver all lines before we signal exit.
