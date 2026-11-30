@@ -17,11 +17,13 @@ refusal that says so and can run again once they allow it.
 Behavioural: the real route through the Flask test client, the real gate,
 with only the owner's answer lookup faked as "not answered yet".  A second
 look means the gate polled -- i.e. it held the request -- so the fake fails
-on it instead of letting the old code sleep out its 90 s.
+on it instead of letting the old code sleep out its 90 s.  That, not a
+clock, is the check: the first request through the test client also runs
+the app's first-request start-up (key generation, peer links), which a
+time limit would measure too (review of e3a7916a: 27.1 s on a cold app).
 """
 import os
 import sys
-import time
 
 import pytest
 
@@ -65,13 +67,10 @@ def test_an_unanswered_consent_ask_returns_at_once(client, monkeypatch):
 
     monkeypatch.setattr(safety, '_computer_control_answer', _not_answered_yet)
 
-    started = time.monotonic()
     resp = client.post('/execute', json={'command': 'echo hello', 'shell': True})
-    elapsed = time.monotonic() - started
 
     assert resp.status_code == 403
     body = resp.get_json()
     assert body['exit_reason'] == 'consent_required'
     assert 'They have been asked' in body['error'], body['error']
     assert looks == ['owner-under-test'], 'the owner must be asked exactly once'
-    assert elapsed < 2.0, f'/execute held the request {elapsed:.1f}s'
