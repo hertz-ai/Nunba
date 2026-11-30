@@ -846,6 +846,8 @@ def chat(
     device_id=None,
     attachments=None,
     goal_tags=None,
+    open_mic=False,
+    is_public=None,
     **kwargs
 ) -> dict[str, Any]:
     """
@@ -946,6 +948,11 @@ def chat(
     # into that avatar's recorded voice.  Sent only when a caller has one.
     if teacher_avatar_id is not None:
         payload["teacher_avatar_id"] = teacher_avatar_id
+    # The creator's public/private choice for an agent being made (Nunba's
+    # create form): HARTOS keeps it on the agent's record from a creation
+    # turn, as it keeps the face.  Sent only as a true bool.
+    if isinstance(is_public, bool):
+        payload["is_public"] = is_public
     # The device the turn came from: HARTOS stamps it on the mirrored turn so
     # that device drops its own turns from the cross-device feed.
     if device_id:
@@ -962,6 +969,11 @@ def chat(
     goal_tags = turn_goal_tags(goal_tags)
     if goal_tags:
         payload["goal_tags"] = goal_tags
+    # Heard by the page's always-on mic, nobody clicked: HARTOS /chat decides
+    # from context whether the agent answers or stays silent (not_addressed).
+    # Sent only when true, so every other caller's body is unchanged.
+    if open_mic is True:
+        payload["open_mic"] = True
     # Per-request draft override: HARTOS /chat honours `draft_first` in the
     # body.  Sent only when a caller sets it, so every other caller keeps
     # HARTOS's default.
@@ -1653,7 +1665,9 @@ _INPROCESS_DISPATCH_ROUTES = (
     ('/api/vlm/stop', ('POST',)),        # Stop AI Control (call_stop_api)
     ('/time_agent', ('POST',)),          # scheduled recipe actions
     ('/visual_agent', ('POST',)),        # scheduled visual (VLM) actions
-    ('/api/agent/approval', ('POST',)),  # consent card Approve / Deny
+    # consent card Approve / Deny; GET ?ask_id= is a phone's read of the one
+    # ask its tapped Firebase banner names (Android PersonAsk.read)
+    ('/api/agent/approval', ('GET', 'POST')),
     ('/api/voice/transcribe', ('POST',)),  # phone call STT + watch relay (multipart WAV)
 )
 # /api/voice/transcribe measured 2026-10-02 on 731864e3: 404, so the phone's
@@ -1728,7 +1742,10 @@ def create_inprocess_dispatch_blueprint():
                     'status': 'backend_unavailable',
                 }), 503
             with _hevolve_app.test_client() as client:
+                # the query too: a read names what it reads there
+                # (GET /api/agent/approval?ask_id=)
                 resp = client.open(path, method=flask_request.method,
+                                   query_string=flask_request.query_string.decode('latin-1'),
                                    **_forward_kwargs())
                 return Response(resp.get_data(), status=resp.status_code,
                                 content_type=resp.content_type)

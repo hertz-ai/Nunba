@@ -48,6 +48,26 @@ test('no element or no url is a no-op, never a throw', () => {
   expect(playTtsClip(fakeAudio(), '')).toBe('no-url');
 });
 
+test('startAt: a reply whose face was cut is heard from where the face stopped', () => {
+  // critic review 29 Nov: a face stream cut mid-reply lost the rest of the reply.
+  const el = fakeAudio();
+  el.readyState = 0;
+  const listeners = {};
+  el.addEventListener = (ev, fn) => { listeners[ev] = fn; };
+  playTtsClip(el, '/tts/audio/a.wav', { startAt: 3.2 });
+  expect(el.currentTime).toBeUndefined(); // not seekable before its metadata
+  listeners.loadedmetadata();
+  expect(el.currentTime).toBe(3.2);
+  expect(el.plays).toBe(1);
+  const ready = fakeAudio();
+  ready.readyState = 1;
+  playTtsClip(ready, '/tts/audio/b.wav', { startAt: 1.5 });
+  expect(ready.currentTime).toBe(1.5);
+  const plain = fakeAudio();
+  playTtsClip(plain, '/tts/audio/c.wav');
+  expect(plain.currentTime).toBeUndefined(); // no startAt: from the start, as before
+});
+
 test('a rejected play() reports through onError', async () => {
   const el = fakeAudio();
   el.play = () => Promise.reject(new Error('blocked'));

@@ -161,3 +161,80 @@ describe('startTurn: every send is a new turn', () => {
     expect(seen).toBe(id);
   });
 });
+
+// Review of Nunba 873f5a06 + 1c90e2a4 (rv_heard, 2026-11-29): the heard-turn
+// helpers had source guards only.  These drive them.
+describe('an open-mic final takes the turn only when HARTOS takes it up', () => {
+  const fresh = () => {
+    jest.resetModules();
+    return require('../../utils/chatRetry');
+  };
+
+  test('minting leaves the turn the person is in current', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    const typed = cr.startTurn(ref);
+    const heard = cr.mintHeardTurn();
+    expect(heard).not.toBe(typed);
+    expect(ref.current).toBe(typed);
+  });
+
+  test('promotion takes the turn once, and only once', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    cr.startTurn(ref);
+    const heard = cr.mintHeardTurn();
+    expect(cr.promoteHeardTurn(ref, heard)).toBe(true);
+    expect(ref.current).toBe(heard);
+    expect(cr.promoteHeardTurn(ref, heard)).toBe(false);
+  });
+
+  test('a send id with its mark promotes the turn it names', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    cr.startTurn(ref);
+    const heard = cr.mintHeardTurn();
+    expect(cr.promoteHeardTurn(ref, `${heard}-intermediate-2`)).toBe(true);
+    expect(ref.current).toBe(heard);
+  });
+
+  test('a final minted before a newer typed send never takes the turn back', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    cr.startTurn(ref);
+    const heard = cr.mintHeardTurn();
+    const typed = cr.startTurn(ref);
+    expect(cr.promoteHeardTurn(ref, heard)).toBe(false);
+    expect(ref.current).toBe(typed);
+  });
+
+  test('of two pending finals the newer one wins and the older is dropped', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    cr.startTurn(ref);
+    const first = cr.mintHeardTurn();
+    const second = cr.mintHeardTurn();
+    expect(cr.promoteHeardTurn(ref, second)).toBe(true);
+    expect(cr.promoteHeardTurn(ref, first)).toBe(false);
+    expect(ref.current).toBe(second);
+  });
+
+  test('an id that is no pending final, or no id, promotes nothing', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    const typed = cr.startTurn(ref);
+    for (const id of [typed, 'msg_1_other', '', null, undefined, 'None']) {
+      expect(cr.promoteHeardTurn(ref, id)).toBe(false);
+    }
+    expect(ref.current).toBe(typed);
+  });
+
+  test('many unanswered finals do not pile up: an old one can no longer promote', () => {
+    const cr = fresh();
+    const ref = {current: null};
+    cr.startTurn(ref);
+    const oldest = cr.mintHeardTurn();
+    for (let i = 0; i < 400; i += 1) cr.mintHeardTurn();
+    expect(cr.promoteHeardTurn(ref, oldest)).toBe(false);
+  });
+});
