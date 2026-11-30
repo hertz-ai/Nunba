@@ -948,7 +948,14 @@ const realtimeService = new RealtimeService();
 // before the app's scripts load): CI's Cypress job serves the production
 // build (`npm run build`), where the NODE_ENV check alone left the handle
 // out, so the specs that drive it (agent_overlay_ui_update, agent-consent-
-// ui) could never pass there.  A person's browser has no window.Cypress.
+// ui) could never pass there.
+//
+// The risk this adds is low, not none: any page script that sets
+// window.Cypress gets the handle, in Nunba and on a site that embeds
+// <hart-agent> (embed/transports/gatewayTransport imports this module).
+// Only a script already running on the page, with the page's own rights,
+// can set it; the handle lets such a script feed this service synthetic
+// events, the agent overlay's among them, as well.
 if (typeof window !== 'undefined' &&
     (process.env.NODE_ENV !== 'production' || window.Cypress)) {
   window.__realtimeService = realtimeService;
