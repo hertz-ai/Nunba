@@ -551,19 +551,23 @@ jobs:
           name: cypress-reports-shard${{ matrix.shard }}
           path: landing-page/cypress/reports/
 
-      # The stdout of the Flask a whole shard ran against (/tmp/flask.log,
-      # see "Start Flask backend").  Run standalone, main.py gives the root
-      # logger a console handler beside server.log at the same level and
-      # format, so this holds every line server.log would, SSE client
-      # counts per broadcast included.  Later specs in a shard have run
-      # slowly while the same spec is fast on a fresh server; this is what
-      # shows whether the server degraded.
-      - name: Upload Flask log
+      # The Flask a whole shard ran against: its stdout (/tmp/flask.log, see
+      # "Start Flask backend"), which has the HARTOS lines and the SSE client
+      # counts per broadcast, and main.py's own server.log, which has its
+      # boot lines.  Those do not reach stdout: desktop.indicator_window
+      # gives the root logger a FileHandler first, so main.py adds server.log
+      # and no console handler.  On Linux server.log sits under
+      # get_data_dir() (~/.config/nunba; no data-dir override is set here).
+      # Later specs in a shard have run slowly while the same spec is fast
+      # on a fresh server; these are what show whether the server degraded.
+      - name: Upload Flask logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: flask-logs-shard${{ matrix.shard }}
-          path: /tmp/flask.log
+          path: |
+            /tmp/flask.log
+            ~/.config/nunba/logs/server.log
           if-no-files-found: warn
 
       - name: Stop Flask backend
