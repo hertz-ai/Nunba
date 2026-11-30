@@ -598,13 +598,18 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   useEffect(() => {
     const startTime = Date.now();
     let pollId = null;
+    // A page that is gone opens no mic: its timers are cleared below, and a
+    // check already in flight stops here (rv_6e20: the first check was never
+    // cleared, so a page left before it still opened a mic nothing closed).
+    let gone = false;
     const poll = async () => {
+      if (gone) return;
       if (Date.now() - startTime > 60000) { clearInterval(pollId); return; }
       try {
         const r = await fetch('/api/ai/bootstrap/status');
-        if (!r.ok) return;
+        if (gone || !r.ok) return;
         const data = await r.json();
-        if (!data.steps) return;
+        if (gone || !data.steps) return;
         for (const [type, step] of Object.entries(data.steps)) {
           if (step.status === 'ready' && !announcedCapsRef.current.has(type)) {
             announcedCapsRef.current.add(type);
@@ -626,8 +631,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     };
     pollId = setInterval(poll, 3000);
     // Initial check after 4s (give bootstrap time to start)
-    setTimeout(poll, 4000);
-    return () => clearInterval(pollId);
+    const firstCheck = setTimeout(poll, 4000);
+    return () => {
+      gone = true;
+      clearInterval(pollId);
+      clearTimeout(firstCheck);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Retry agent fetch when backend transitions to healthy/degraded after a failed cold-boot attempt
@@ -4166,6 +4175,19 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         if (!_handedOffToNativeMic) micBusyRef.current = false;
       };
 
+      // The page going away closes this mic and sends nothing more: the send
+      // waiting on its 1 s pause is dropped, and abort() fires onend, which
+      // would send the same words (rv_6e20 on aa66cae8 and 1e96c148).  The
+      // unmount effect calls close() on whichever mic is open.
+      recognition.close = () => {
+        clearTimeout(autoSendTimer);
+        committedText = '';
+        recognition.onresult = null;
+        recognition.onend = null;
+        recognition.onerror = null;
+        recognition.abort();
+      };
+
       recognition.start();
       recognitionRef.current = recognition;
       setIsRecording(true);
@@ -4229,11 +4251,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const mic = recognitionRef.current;
     recognitionRef.current = null;
     if (mic) {
-      // A browser recogniser's abort() fires onend, and onend sends a final
-      // heard in its last second (rv_6e20 N1): its handlers go first.
-      mic.onresult = null;
-      mic.onend = null;
-      mic.onerror = null;
       try {
         (mic.close || mic.abort || mic.stop).call(mic);
       } catch (e) {
