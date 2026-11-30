@@ -296,6 +296,27 @@ describe('the chat page going away', () => {
     expect(oldPage.sent).toEqual([]);
   });
 
+  test('a browser recogniser is aborted with its handlers cleared, so its last words are not sent', () => {
+    // rv_6e20 N1 on aa66cae8: abort() fires onend, and Demopage's onend sends
+    // a final heard in the last second. A page that is gone must send nothing.
+    const page = chatPage();
+    const sent = [];
+    const recogniser = {
+      onresult: () => sent.push('result'),
+      onend: () => sent.push('end'),
+      onerror: () => sent.push('error'),
+      abort: jest.fn(function abort() {
+        if (this.onresult) this.onresult();
+        if (this.onend) this.onend();
+      }),
+    };
+    page.recognitionRef.current = recogniser;
+    leavePage(page)();
+    expect(recogniser.abort).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([]);
+    expect(page.recognitionRef.current).toBe(null);
+  });
+
   test('the native mic is stopped and its words are not sent', async () => {
     const page = chatPage();
     const nativeStop = jest.fn(() => Promise.resolve('words in flight'));

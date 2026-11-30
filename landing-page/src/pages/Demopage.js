@@ -4229,6 +4229,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const mic = recognitionRef.current;
     recognitionRef.current = null;
     if (mic) {
+      // A browser recogniser's abort() fires onend, and onend sends a final
+      // heard in its last second (rv_6e20 N1): its handlers go first.
+      mic.onresult = null;
+      mic.onend = null;
+      mic.onerror = null;
       try {
         (mic.close || mic.abort || mic.stop).call(mic);
       } catch (e) {
