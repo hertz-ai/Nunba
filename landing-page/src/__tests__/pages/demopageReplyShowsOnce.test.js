@@ -25,7 +25,7 @@ const path = require('path');
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 const {isRemoteChatTurn} = require('../../services/realtimeService');
 const guards = require('../../utils/ttsGuards');
-const {rememberOwnTurn} = require('../../utils/chatRetry');
+const {rememberOwnTurn, promoteHeardTurn} = require('../../utils/chatRetry');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
@@ -76,6 +76,7 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
   let duration = 0;
   const spoken = [];
   const noop = () => {};
+  const requestIdRef = {current: currentTurn};
   const scope = {
     repeatsShownMessage,
     setMessages: (v) => { messages = typeof v === 'function' ? v(messages) : v; },
@@ -92,7 +93,7 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     isDraftReply: () => false,
     hasServerAudioPayload: () => false,
     realtimeService: {connected: true},
-    requestIdRef: {current: currentTurn},
+    requestIdRef,
     logger: {log: noop, warn: noop},
     setTimeout: () => 0, clearTimeout: noop,
     // the chat.new subscription hands back its listener
@@ -100,6 +101,11 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     isRemoteChatTurn,
     deviceId: DESK,
     currentAgentRef: {current: {prompt_id: AGENT}},
+    // 07ebe6b9: a pushed reply tells the page HARTOS took up a heard turn.
+    // The page's own turn rule (promoteHeardTurn) on this page's current
+    // turn; the speech it would cut and the state it would set are not
+    // part of what these tests count.
+    takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
   };
   const names = Object.keys(scope);
   const values = names.map((n) => scope[n]);

@@ -975,22 +975,31 @@ class LlamaConfig:
 
     @staticmethod
     def _decide_draft_boot() -> bool:
-        """Whether the system has enough VRAM to run a separate draft model.
+        """Whether boot pre-starts the 0.8B as a second llama-server beside the
+        main model (main.py's caption-server pre-start).
 
-        Cohort-aware gate (post-2acf21a rework):
+        NOTE on the name: despite "draft", what this gates is the 0.8B CAPTION
+        server's pre-start (start_caption_server on :8081).  The 0.8B is the
+        low-latency vision caption model and never the chat draft: a draft is
+        2B to half the main model and only at >= 10 GB VRAM; under that the
+        main model is the draft (owner design, 2026-11-29; HARTOS
+        core.port_registry.get_local_draft_url answers the main URL unless
+        HEVOLVE_DRAFT_LLM_URL names a separate draft).  The rule below is
+        unchanged:
 
-            VRAM >= 10 GB                    → draft (any lang, any TTS)
+            VRAM >= 10 GB                    → pre-start (any lang, any TTS)
             VRAM in [8,10) GB AND lang=='en' AND active_tts in {kokoro, piper}
-                                             → draft (small-TTS English cohort)
-            otherwise                        → main-only
+                                             → pre-start (small-TTS English cohort)
+            otherwise                        → main only at boot (the caption
+                                               server starts on its first request)
 
-        Budget math for dual (main + draft + TTS):
+        Budget math for main + 0.8B + TTS:
             main LLM (Qwen3-4B, Q4)        ~3.0 GB
-            draft LLM (Qwen3.5-0.8B, Q4)   ~1.0 GB
+            0.8B (Qwen3.5-0.8B, Q4)        ~1.0 GB
             mmproj (vision projector)       ~0.3 GB
             llama buffers + KV              ~1.5 GB
             TTS headroom:
-                kokoro / piper              ~0.5–1.0 GB   (fits on 8 GB w/ draft)
+                kokoro / piper              ~0.5–1.0 GB   (fits on 8 GB beside the 0.8B)
                 indic_parler                ~2.0 GB       (needs 10 GB total)
                 cosyvoice                   ~4.0 GB       (needs 10 GB total)
                 chatterbox                  ~5.6 GB       (needs 16 GB, no draft anyway)
@@ -1048,11 +1057,11 @@ class LlamaConfig:
 
             # Everyone else: main-only.
             #
-            # Draft skip-gate: non-Latin-script langs (all Indic, CJK,
-            # Arabic, etc.) skip the draft model entirely.  The 0.8B
-            # draft is English-dominant and produces garbled speculative
-            # tokens for those scripts, forcing main-model rejection on
-            # every turn and wiping out the latency win.  Constant lives
+            # Skip-gate: non-Latin-script langs (all Indic, CJK, Arabic,
+            # etc.) skip the 0.8B pre-start entirely.  (Written when the
+            # 0.8B was used as a speculative draft: English-dominant, it
+            # produced garbled tokens for those scripts.  It is now the
+            # caption model only; the rule is unchanged.)  Constant lives
             # in core.constants.NON_LATIN_SCRIPT_LANGS per the DRY fix
             # from an earlier session.
             _skip_draft_langs = None
@@ -3189,35 +3198,58 @@ class LlamaConfig:
                          f"caption start-lock rule is not importable ({e})")
             return False
         lock_file = Path(Qwen08BBackend.start_lock_path(port, self.config_dir))
-        if lock_file.exists():
+        # The lock is TAKEN in one step (O_CREAT|O_EXCL), not checked and then
+        # written: with the boot start, the camera's start and an admin load
+        # arriving together, check-then-write let two or three callers all see
+        # no lock and all spawn (review rv_capro F2: 2-3 servers in 5 of 5
+        # trials).  A caller that finds the lock held waits, as before, for that
+        # start's server or for the lock to go, and then reuses or takes it.
+        held = False
+        for _ in range(3):
             try:
-                lock_age = time.time() - lock_file.stat().st_mtime
-                if lock_age < Qwen08BBackend.START_LOCK_STALE_S:
-                    logger.info(f"Caption server start on port {port} already in "
-                                f"progress (lock age: {lock_age:.0f}s) — waiting...")
-                    for _ in range(120):
-                        time.sleep(0.5)
-                        if self.check_server_running(port):
-                            logger.info("Caption server started by another "
-                                        "process — reusing")
-                            return True
-                        if not lock_file.exists():
-                            break
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, 'w') as fh:
+                    fh.write(str(os.getpid()))
+                held = True
+                break
+            except FileExistsError:
+                try:
+                    lock_age = time.time() - lock_file.stat().st_mtime
+                except FileNotFoundError:
+                    continue            # released between the two calls: take it
+                if lock_age >= Qwen08BBackend.START_LOCK_STALE_S:
+                    logger.warning(f"Stale caption server lock ({lock_age:.0f}s old) "
+                                   "— removing")
+                    lock_file.unlink(missing_ok=True)
+                    continue
+                logger.info(f"Caption server start on port {port} already in "
+                            f"progress (lock age: {lock_age:.0f}s) — waiting...")
+                for _ in range(120):
+                    time.sleep(0.5)
                     if self.check_server_running(port):
+                        logger.info("Caption server started by another "
+                                    "process — reusing")
                         return True
+                    if not lock_file.exists():
+                        break
+                if self.check_server_running(port):
+                    return True
+                if lock_file.exists():
                     logger.warning("Caption server start by another process "
                                    "timed out")
                     return False
-                logger.warning(f"Stale caption server lock ({lock_age:.0f}s old) "
-                               "— removing")
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
-        try:
-            lock_file.parent.mkdir(parents=True, exist_ok=True)
-            lock_file.write_text(str(os.getpid()))
-        except Exception:
-            pass
+                # The other start ended without a server: try to take the lock.
+            except Exception as e:
+                # The lock cannot be made at all (a read-only config dir): start
+                # without it, as this did before (logged, not silent).
+                logger.warning(f"Caption server start lock not taken ({e}); "
+                               f"starting without it")
+                break
+        else:
+            logger.warning(f"Caption server on port {port}: the start lock could "
+                           f"not be taken after 3 tries")
+            return False
         try:
             # The other process may have finished between our probe and
             # our lock; ask again now that nobody else can be spawning.
@@ -3227,10 +3259,11 @@ class LlamaConfig:
                 return True
             return self._do_start_caption_server(port)
         finally:
-            try:
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if held:        # only the lock this call took
+                try:
+                    lock_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     @staticmethod
     def _caption_preset():
@@ -3268,7 +3301,7 @@ class LlamaConfig:
         # draft-first dispatcher silently fell through to the 4B main model for
         # every request. Use the same resolver the main start_server calls.
         # Version-aware, same as the main start_server path (which the comment
-        # above promises).  Resolving preset-blind here spawned the draft on a
+        # above promises).  Resolving preset-blind here spawned the 0.8B on a
         # first-existing binary while the main model ran on a version-aware
         # pick — two different llama.cpp builds serving in one app.
         binary_path = self.installer.find_llama_server(
@@ -3277,7 +3310,7 @@ class LlamaConfig:
         if not binary_path:
             logger.error(
                 "llama-server binary not found by installer.find_llama_server() — "
-                "draft caption server cannot start. Run the main LLM setup first "
+                "0.8B caption server cannot start. Run the main LLM setup first "
                 "or call installer.install_llama_cpp() to provision the binary."
             )
             return False
@@ -3604,9 +3637,28 @@ class LlamaConfig:
             return True
         return self.start_caption_server(port=port)
 
-    def stop_caption_server(self):
-        """Stop the caption server and free GPU memory."""
+    def stop_caption_server(self, port: int | None = None):
+        """Stop the caption server and free GPU memory.
+
+        The server is the PORT's, not this instance's: every caller builds its
+        own LlamaConfig() (the boot thread, the event subscriber, the loader),
+        so a stop that knew only self._caption_process stopped nothing when
+        another instance had started the server (2026-11-29 15:57 IST: an
+        unload of vlm-qwen08b, "VisionService stopped", :8081 still serving;
+        review rv_facecap item 2).  With no process of its own it stops the
+        llama-server listening on the caption port (_stop_caption_listener).
+        """
         proc = getattr(self, '_caption_process', None)
+        if not proc:
+            port = int(port or self._caption_server_port())
+            if port == self.config.get('server_port'):
+                logger.error(f"Caption server not stopped: port {port} is the "
+                             f"main model's")
+                return
+            if self._stop_caption_listener(port):
+                self._write_caption_status(False)
+                self._release_caption_vram()
+            return
         if proc:
             try:
                 proc.terminate()
@@ -3627,12 +3679,55 @@ class LlamaConfig:
                     pass
                 self._caption_log_fh = None
             self._write_caption_status(False)
-            # Release VRAM
-            vm = self._get_vram_manager()
-            if vm:
-                freed = vm._allocations.pop('vlm_caption', 0)
-                if freed:
-                    logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
+            self._release_caption_vram()
+
+    def _release_caption_vram(self):
+        vm = self._get_vram_manager()
+        if vm:
+            freed = vm._allocations.pop('vlm_caption', 0)
+            if freed:
+                logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
+
+    @staticmethod
+    def _stop_caption_listener(port: int) -> list:
+        """Stop the llama-server(s) listening on ``port``; the PIDs stopped.
+
+        Read from the OS socket table through HARTOS
+        core.resource_governor._listen_rows (the one reader of it, which
+        Qwen08BBackend._port_listener also uses), not from /health: a server
+        that is still loading answers 503 and must be stopped all the same.
+        Only a llama-server is stopped; anything else on the port is left and
+        logged.  A table that cannot be read stops nothing."""
+        try:
+            import psutil
+            from core.resource_governor import _listen_rows
+            rows = _listen_rows((int(port),))
+        except Exception as e:
+            logger.warning(f"Caption server on port {port} not stopped: "
+                           f"the socket table could not be read ({e})")
+            return []
+        stopped = []
+        for pid in sorted({r.pid for r in rows if r.pid}):
+            try:
+                p = psutil.Process(pid)
+                name = (p.name() or '').lower()
+                if 'llama-server' not in name:
+                    logger.warning(f"Port {port} is held by {name} (PID={pid}), "
+                                   f"not a llama-server: left running")
+                    continue
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    p.kill()
+                stopped.append(pid)
+                logger.info(f"Caption server stopped (PID={pid}, port {port})")
+            except psutil.NoSuchProcess:
+                stopped.append(pid)
+            except Exception as e:
+                logger.warning(f"Caption server PID={pid} on port {port} "
+                               f"could not be stopped: {e}")
+        return stopped
 
     def _write_caption_status(self, running: bool, pid: int | None = None,
                               model: str | None = None, port: int = 8081):

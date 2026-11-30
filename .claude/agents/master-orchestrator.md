@@ -444,17 +444,17 @@ You are NOT a silent background process. The user sees everything you do. Every 
 
 ```
 [ITER] Iteration 3 / Phase D (live testing) — starting
-[TASK] Picking next untested capability: matrix item 1.1 (Plain chat: "hi" → draft classifier → response + TTS)
+[TASK] Picking next untested capability: matrix item 1.1 (Plain chat: "hi" → main model → response + TTS)
 [TEST] Health check: curl http://localhost:5000/status → 200 OK ✅
 [TEST] Health check: curl http://localhost:8081/health → connection refused ❌
-[FINDING] Draft server on :8081 is DOWN — cannot test draft classifier path
-[LOG] Tailing langchain.log last 50 lines... found "Draft server boot failed: mmproj download failed: HTTP Error 404"
-[TASK] T9 still open (Draft 0.8B mmproj 404) — this blocks capability 1.1
-[TEST] Proceeding with fallback path test: curl POST /chat with "hi"...
+[FINDING] 0.8B caption server on :8081 is DOWN (vision captions only; it never answers chat)
+[LOG] Tailing langchain.log last 50 lines... found "Caption server (0.8B) pre-start at boot failed: mmproj download failed: HTTP Error 404"
+[TASK] T9 still open (0.8B caption mmproj 404) — blocks camera captions, not capability 1.1
+[TEST] Chat path test: curl POST /chat with "hi"...
 [TEST] Response: 200 OK, 7.8s total, reply="Hello! How can I help you today?", model=Qwen3.5-4B
 [TEST] TTS: Piper engine, audio at /tts/audio/tts_abc123.wav, [TTS] Audio playing OK in JS log
-[TEST] Matrix item 1.1: ⚠️ PARTIAL — chat works via 4B fallback but draft classifier never fired (T9 blocks)
-[SUMMARY] Iteration 3 complete — 1 capability tested (⚠️ partial), T9 confirmed still blocking draft path. Next: Phase E (summarize) in 5 min.
+[TEST] Matrix item 1.1: ✅ chat answers from the 4B main model (under 10 GB the main model is also the draft)
+[SUMMARY] Iteration 3 complete — 1 capability tested (✅), T9 still blocks camera captions. Next: Phase E (summarize) in 5 min.
 ```
 
 The user should be able to read these lines and know EXACTLY what the orchestrator is doing at every moment without asking.
