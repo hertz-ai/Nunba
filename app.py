@@ -1830,11 +1830,15 @@ if getattr(sys, 'frozen', False):
     # Windows/Linux frozen builds don't exhibit this — scope to macOS only.
     #
     # HARTOS owns the one implementation (core._transformers_lazy_guard.
-    # bind_gpt2_tokenizer_fast; core/__init__ and hart_intelligence_entry
-    # call it too).  This used to be a third inline copy, and the copies
-    # drifted: transformers 5.x has no tokenization_gpt2_fast module, so the
-    # inline import failed and `except: pass` skipped the bind on exactly
-    # the version this fix is for.  Idempotent and never raises.
+    # bind_gpt2_tokenizer_fast).  Importing core arms a hook on
+    # sys.meta_path that runs it the moment transformers is first loaded,
+    # and hart_intelligence_entry calls it again.  This used to be a third
+    # inline copy, and the copies drifted: transformers 5.x has no
+    # tokenization_gpt2_fast module, so the inline import failed and
+    # `except: pass` skipped the bind on exactly the version this fix is
+    # for.  Calling it here imports transformers now (before the splash)
+    # instead of when something first asks for it.  Idempotent and never
+    # raises.
     #
     # This runs before the splash, so nothing here may stop the boot: the
     # import first runs core/__init__.py, and a half-installed dependency can
@@ -1843,7 +1847,9 @@ if getattr(sys, 'frozen', False):
         try:
             from core._transformers_lazy_guard import bind_gpt2_tokenizer_fast
         except ImportError as _e:
-            # HARTOS older than #142: importing the module ran its own bind.
+            # A HARTOS without the public name: importing core armed the
+            # hook, which binds when transformers loads, on transformers 4.x
+            # only (the 5.x branch came with the public name).
             _trace(f"GPT2 pre-bind: HARTOS has no bind_gpt2_tokenizer_fast ({_e})")
         except Exception as _e:
             _trace(f"GPT2 pre-bind skipped: importing it failed ({_e!r})")
