@@ -31,9 +31,11 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
   // skips when it is not here, and fails when it is here but unhealthy.
   let langchainHere = false;
   let llamaHere = false;
-  // /chat has a local model: Nunba's own send-gate signal, /api/llm/status
-  // `available` (llama-server's /health on its configured port).
-  let chatHasModel = false;
+  // /chat has an LLM to answer with: Nunba's own send-gate signal,
+  // /api/llm/status `available` (config.is_llm_server_running): true when a
+  // cloud LLM is configured, or when anything answers llama-server's /health
+  // on its configured port, a model still loading (500/503) included.
+  let chatHasLlm = false;
 
   // =========================================================================
   // Helpers
@@ -119,7 +121,7 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     });
     cy.request({url: `${API}/api/llm/status`, failOnStatusCode: false}).then(
       (res) => {
-        chatHasModel = res.status === 200 && res.body?.available === true;
+        chatHasLlm = res.status === 200 && res.body?.available === true;
       },
     );
   });
@@ -223,10 +225,11 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     // Needs the model: without one, /chat answers 200 with the model setup
     // prompt ("Setting up Qwen3.5 9B VL... Click below to start.") and no
     // prompt_id, which is right for a machine with no model.  Runs when
-    // /api/llm/status says a local model is up; a cloud-only setup is not
-    // counted and skips.
+    // /api/llm/status says /chat has an LLM: a cloud one, or a llama-server
+    // on its configured port (a still-loading one included, which then
+    // fails here rather than skipping).
     it('2.4 Explicit create_agent=true returns agent_status', function () {
-      if (!chatHasModel) {
+      if (!chatHasLlm) {
         this.skip();
       }
       const promptId = Date.now();
