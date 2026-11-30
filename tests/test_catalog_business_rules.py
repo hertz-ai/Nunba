@@ -191,8 +191,8 @@ class TestMediaGenBusinessRules:
 
         The shared catalog above is the box's persisted one, so locally it
         is a second boot.  On an empty catalogue HARTOS's audio-gen built-in
-        replaced Nunba's row with an untagged one; the post-populate rule
-        has to put 'music' back.
+        replaced Nunba's row with one tagged only ['local', 'audio_gen'];
+        the post-populate rule has to put 'music' back.
         """
         import models.catalog as nunba_catalog
         monkeypatch.setattr(nunba_catalog, '_business_rules_enforced_at', -1)
