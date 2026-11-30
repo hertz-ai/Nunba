@@ -131,3 +131,86 @@ def test_where_the_draft_gate_said_yes_the_main_boot_starts_no_second_caption(mo
     ns, caption = _main_boot_ns(monkeypatch, start_ok=True, caption_after_main=False)
     _run('_boot_main_server', ns)()
     assert caption == []
+
+
+def _gate_block():
+    """main.py's own draft-gate block, run as written: the contiguous statements of
+    _deferred_platform_init from the HEVOLVE_DRAFT_FIRST read through the `if _boot_draft:` that
+    starts the caption server beside the main model (lifted as
+    test_chat_model_room_is_said_before_its_start.py lifts its boot block).  Review rv_capro of
+    2aea15e0: the tests above take _caption_after_main as a given value, so a change to the real
+    line (its mutants M1, M2) passed them all.  A whole slice, so a statement added inside it runs
+    too; the names check fails loudly when the block's shape changes."""
+    tree = ast.parse(open(MAIN, encoding='utf-8').read())
+    outer = next(n for n in tree.body
+                 if isinstance(n, ast.FunctionDef) and n.name == '_deferred_platform_init')
+    body = outer.body
+
+    def assigns(node, name):
+        return any(isinstance(t, ast.Name) and t.id == name
+                   for s in ast.walk(node) if isinstance(s, ast.Assign) for t in s.targets)
+
+    first = next(i for i, n in enumerate(body)
+                 if isinstance(n, ast.Assign) and assigns(n, '_draft_env'))
+    last = next(i for i, n in enumerate(body)
+                if isinstance(n, ast.Assign) and assigns(n, '_caption_after_main')) + 1
+    block = body[first:last + 1]
+    assert isinstance(block[-1], ast.If) and ast.unparse(block[-1].test) == '_boot_draft'
+    assigned = [t.id for n in block if isinstance(n, ast.Assign)
+                for t in n.targets if isinstance(t, ast.Name)]
+    assert assigned == ['_draft_env', '_main_env', '_boot_main', '_caption_after_main'], assigned
+    assert [n.name for n in block if isinstance(n, ast.FunctionDef)] == ['_boot_caption_server']
+    return ast.Module(body=block, type_ignores=[])
+
+
+def _gate(monkeypatch, env, decided):
+    """Run the gate block with HEVOLVE_DRAFT_FIRST = env (None: unset), where
+    LlamaConfig.should_boot_draft answers ``decided`` (an exception: raises it).  Threads are
+    recorded by name and never run, so nothing starts."""
+    if env is None:
+        monkeypatch.delenv('HEVOLVE_DRAFT_FIRST', raising=False)
+    else:
+        monkeypatch.setenv('HEVOLVE_DRAFT_FIRST', env)
+    monkeypatch.delenv('HEVOLVE_EAGER_LLM', raising=False)
+    monkeypatch.delenv('NUNBA_DISABLE_LLAMA_AUTOSTART', raising=False)
+    asked, started = [], []
+
+    def should_boot_draft(*, refresh=False):
+        asked.append(refresh)
+        if isinstance(decided, Exception):
+            raise decided
+        return decided
+
+    class _Recorder:
+        def __init__(self, target=None, daemon=None, name=None):
+            self.name = name
+
+        def start(self):
+            started.append(self.name)
+
+    llama = types.ModuleType('llama.llama_config')
+    llama.LlamaConfig = types.SimpleNamespace(should_boot_draft=should_boot_draft)
+    monkeypatch.setitem(sys.modules, 'llama.llama_config', llama)
+    ns = {'os': os, 'logging': logging, 'threading': types.SimpleNamespace(Thread=_Recorder),
+          '_close_chat_model_boot': lambda served: None}
+    exec(compile(_gate_block(), MAIN, 'exec'), ns)
+    return ns['_boot_draft'], ns['_caption_after_main'], started, asked
+
+
+BESIDE = ['caption-server-boot']
+
+
+@pytest.mark.parametrize('env, decided, boot_draft, caption_after_main, started, asked', [
+    (None, True, True, False, BESIDE, [True]),  # gate yes: started beside the main model
+    (None, False, False, True, [], [True]),     # gate no: started once the main model is up
+    ('0', None, False, False, [], []),          # HEVOLVE_DRAFT_FIRST=0: not started at boot
+    ('1', None, True, False, BESIDE, []),       # HEVOLVE_DRAFT_FIRST=1: beside the main model
+])
+def test_the_real_gate_block_decides_when_the_caption_server_starts(
+        monkeypatch, env, decided, boot_draft, caption_after_main, started, asked):
+    assert _gate(monkeypatch, env, decided) == (boot_draft, caption_after_main, started, asked)
+
+
+def test_a_gate_that_cannot_decide_starts_the_caption_beside_the_main_model(monkeypatch):
+    """should_boot_draft failing takes the safe default (_boot_draft True): no second start."""
+    assert _gate(monkeypatch, None, RuntimeError('no CUDA probe')) == (True, False, BESIDE, [True])
