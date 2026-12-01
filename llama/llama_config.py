@@ -76,9 +76,18 @@ def fresh_free_vram_gb(vm) -> float:
     return float(vm.get_free_vram())
 
 
-def main_llm_room_gb(vm) -> float:
-    """The VRAM the main LLM can count on, in GB: what is free plus what the
-    main LLM itself already holds (the ledger's 'llm' row).
+def main_llm_room_gb(vm, serving: bool) -> float:
+    """The VRAM the main LLM can count on, in GB: what is free plus, while
+    the main LLM is ``serving``, what it already holds (the ledger's 'llm'
+    row).
+
+    Only while it serves: the row is dropped only by stop_server, so a
+    server that crashed, or one another process started and this one never
+    stops, leaves it behind.  nvidia-smi already counts that freed memory as
+    free, and crediting the row again counts it twice (review of 5fb12e87,
+    F1: 0.6 free + 2.7 freed + 2.7 stale = 6.0 GB "room" on an 8 GB card
+    with the face and speech up, and a 5.5 GB model would be started into
+    an out-of-memory).
 
     get_free_vram() counts the serving main LLM's memory as used, so a model
     that is already loaded never fits "free" alone.  Owner 2026-12-01: "4b is
@@ -88,7 +97,7 @@ def main_llm_room_gb(vm) -> float:
     reader for every fit of the main LLM (diagnose's budget and its
     occupied-GPU test, auto-setup's coexistence check); no other model's row
     is added back."""
-    held = (getattr(vm, '_allocations', None) or {}).get('llm') or 0.0
+    held = ((getattr(vm, '_allocations', None) or {}).get('llm') or 0.0) if serving else 0.0
     return float(vm.get_free_vram()) + float(held)
 
 
@@ -1146,6 +1155,11 @@ class LlamaConfig:
         }
 
         # ── GPU + compute budget via unified VRAMManager (shared with TTS, vision) ──
+        # Whether the main LLM serves now (its port answers, a 503 "loading"
+        # included: check_server_type): only then is its ledger row its room.
+        _main_port = self.config.get('server_port')
+        serving = bool(_main_port) and self.check_server_type(_main_port)[0] in (
+            ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
         vm = self._get_vram_manager()
         if vm:
             gpu_info = vm.detect_gpu()
@@ -1156,7 +1170,7 @@ class LlamaConfig:
             diag['gpu_total_gb'] = gpu_info.get('total_gb', 0.0)
             # Use get_free_vram() — accounts for TTS/vision/other allocations
             diag['gpu_free_gb'] = round(vm.get_free_vram(), 2)
-            diag['llm_room_gb'] = round(main_llm_room_gb(vm), 2)
+            diag['llm_room_gb'] = round(main_llm_room_gb(vm, serving), 2)
             diag['vram_allocations'] = vm.get_allocations()  # what other models hold
         else:
             if self.installer.gpu_available != 'none':
@@ -1183,7 +1197,7 @@ class LlamaConfig:
         try:
             from integrations.service_tools.vram_manager import vram_manager
             gpu = vram_manager.detect_gpu()
-            free_vram = main_llm_room_gb(vram_manager)
+            free_vram = main_llm_room_gb(vram_manager, serving)
             gpu_available = gpu.get('cuda_available', False) or gpu.get('metal_available', False)
             if gpu_available and free_vram > 0.5:
                 budget_mb = int(free_vram * 1024)
@@ -1406,9 +1420,11 @@ class LlamaConfig:
         # while the 4B kept serving (D20).  Only the main port: the caption
         # server on its own port is never taken for the main LLM.
         _main_port = self.config.get('server_port')
+        _main_serving = False      # the main LLM serves: its ledger row is its room
         if _main_port:
             _main_type, _main_info = self.check_server_type(_main_port)
-            if (_main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
+            _main_serving = _main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
+            if (_main_serving
                     and (_main_info or {}).get('status') == 'loading'):
                 logger.info(f"Auto-setup: the LLM on :{_main_port} is still loading "
                             f"its model; waiting up to {MODEL_LOAD_WAIT_S}s before "
@@ -1474,7 +1490,7 @@ class LlamaConfig:
         try:
             vram_mgr = self._get_vram_manager()
             if vram_mgr:
-                free_gb = main_llm_room_gb(vram_mgr)
+                free_gb = main_llm_room_gb(vram_mgr, _main_serving)
                 if free_gb > 0:
                     available_mb = int(free_gb * 1024)
                     if preset.size_mb > available_mb:

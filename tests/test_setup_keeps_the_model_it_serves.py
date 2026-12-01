@@ -274,22 +274,38 @@ def test_reusing_this_machines_server_with_an_unknown_model_keeps_the_choice(cfg
     assert cfg.config['selected_model_index'] == DOWNGRADE
 
 
-def test_the_4b_is_not_swapped_out_for_memory_it_already_holds(cfg):
+def test_a_serving_4b_the_scan_missed_keeps_its_own_memory(cfg):
     """Owner 2026-12-01: "4b is too big for available compute despite the
-    fact model is already loaded".  The 4B holds its own 3.4 GB (the ledger's
-    'llm' row) and the face, speech and caption models leave 0.6 GB free:
-    auto-setup's coexistence check measured the 4B against the 0.6 GB alone
-    and picked a smaller model.  The main LLM's room is free + its own row."""
+    fact model is already loaded".  The 4B serves on the main port and holds
+    its own 3.4 GB (the ledger's 'llm' row); the face, speech and caption
+    models leave 0.6 GB free.  The coexistence check measured the 4B against
+    the 0.6 GB alone and picked the 0.8B.  While it serves, its row is its
+    room (main_llm_room_gb)."""
+    cfg.ledger = types.SimpleNamespace(_allocations={'llm': 3.4},
+                                       get_free_vram=lambda: 0.6)
+    serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
+    _, _, _, _, start = _run(
+        cfg, main_answers=[serving], start_returns=True, served_index=SAVED,
+        scan_after_wait=None, model_index=SAVED)
+    asked = start.call_args.kwargs.get('model_preset')
+    assert asked is MODEL_PRESETS[SAVED], (
+        f'the 4B was swapped for {getattr(asked, "display_name", asked)!r} over '
+        'memory it already holds')
+
+
+def test_a_stale_row_of_a_dead_server_is_no_room(cfg):
+    """Review of 5fb12e87, F1: nothing answers on the main port, but the
+    ledger still holds a dead server's 3.4 GB row (only stop_server drops
+    it).  nvidia-smi already counts that memory as free, so the row is no
+    room: with 0.6 GB free the 4B does not fit and a smaller model is
+    started."""
     cfg.ledger = types.SimpleNamespace(_allocations={'llm': 3.4},
                                        get_free_vram=lambda: 0.6)
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     _, _, _, _, start = _run(
         cfg, main_answers=[(ServerType.NOT_RUNNING, None), serving],
-        start_returns=True, served_index=SAVED, model_index=SAVED)
-    asked = start.call_args.kwargs.get('model_preset')
-    assert asked is MODEL_PRESETS[SAVED], (
-        f'the 4B was swapped for {getattr(asked, "display_name", asked)!r} over '
-        'memory it already holds')
+        start_returns=True, served_index=DOWNGRADE, model_index=SAVED)
+    assert start.call_args.kwargs.get('model_preset') is not MODEL_PRESETS[SAVED]
 
 
 def test_another_models_memory_still_counts_against_the_4b(cfg):

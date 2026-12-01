@@ -50,6 +50,9 @@ def cfg(tmp_path, monkeypatch, vm):
         pass
     c = lc.LlamaConfig(config_dir=str(tmp_path))
     c.config['selected_model_index'] = FOUR_B
+    c.config['server_port'] = 8082
+    # The main port answers: the 4B serves (a test of a dead one says so).
+    c.check_server_type = lambda port: (lc.ServerType.NUNBA_MANAGED, {'status': 'ok'})
     c.installer = MagicMock()
     c.installer.get_model_path.return_value = 'model.gguf'
     c.installer.get_mmproj_path.return_value = 'mm.gguf'
@@ -75,7 +78,20 @@ def test_the_serving_4b_is_not_too_big_for_the_memory_it_holds(cfg, vm):
 
 
 def test_with_nothing_loaded_a_full_card_still_picks_a_smaller_model(cfg, vm):
+    cfg.check_server_type = lambda port: (lc.ServerType.NOT_RUNNING, None)
     d = _diagnose(cfg, vm)
+    assert 'downgrade_model' in d['actions'], d['actions']
+
+
+def test_a_dead_servers_row_is_no_room(cfg, vm):
+    """Review of 5fb12e87, F1: the row is dropped only by stop_server, so a
+    crashed server (or one another process started) leaves it.  nvidia-smi
+    already counts that memory as free; the row must not be added again."""
+    cfg.check_server_type = lambda port: (lc.ServerType.NOT_RUNNING, None)
+    vm._allocations['llm'] = LLM_ROW_GB
+    d = _diagnose(cfg, vm)
+    assert d['llm_room_gb'] == pytest.approx(FREE_GB), d['llm_room_gb']
+    assert d['compute_budget_mb'] == int(FREE_GB * 1024)
     assert 'downgrade_model' in d['actions'], d['actions']
 
 
@@ -96,9 +112,10 @@ def test_the_serving_4b_does_not_read_the_gpu_as_occupied(cfg, vm, tmp_path):
 def test_the_room_reader_adds_the_main_llms_row_only():
     ledger = types.SimpleNamespace(_allocations={'llm': 3.4, 'tts': 2.0, 'avatar': 1.0},
                                    get_free_vram=lambda: 0.6)
-    assert lc.main_llm_room_gb(ledger) == pytest.approx(4.0)
+    assert lc.main_llm_room_gb(ledger, serving=True) == pytest.approx(4.0)
+    assert lc.main_llm_room_gb(ledger, serving=False) == pytest.approx(0.6)
     ledger._allocations = {'tts': 2.0}
-    assert lc.main_llm_room_gb(ledger) == pytest.approx(0.6)
+    assert lc.main_llm_room_gb(ledger, serving=True) == pytest.approx(0.6)
 
 
 def test_another_models_booking_is_not_counted_as_room_for_the_llm(cfg, vm):
