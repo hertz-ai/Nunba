@@ -11,6 +11,7 @@ import {X, Search, ArrowRight, Sparkles, CloudOff} from 'lucide-react';
 
 import AgentPoster from '../../assets/images/AgentPoster.png';
 import {chatApi} from '../../services/socialApi';
+import useAuthSession from '../../hooks/useAuthSession';
 import {agentPath} from '../../utils/agentSlug';
 
 // Hevolve brand spectrum: the steward's six hues. Each card is tinted with one
@@ -31,6 +32,9 @@ const Agents = ({
   onAgentSelect = () => {},
   predefinedAgents = null,
 }) => {
+  // The signed-in person's agents, not the anonymous list: /prompts lists a user's own
+  // agents only for their user_id (live 1 Dec: 82 for the owner, the built-ins without).
+  const userId = useAuthSession()?.identity?.user_id || undefined;
   const [agentsData, setAgentsData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -57,7 +61,7 @@ const Agents = ({
       }
 
       // Otherwise fetch from API
-      const res = await chatApi.getPrompts();
+      const res = await chatApi.getPrompts(userId);
       const data = res?.prompts || res?.data?.prompts || res || [];
 
       // Filter out agents without a name
@@ -74,7 +78,7 @@ const Agents = ({
     } finally {
       setLoading(false);
     }
-  }, [predefinedAgents]);
+  }, [predefinedAgents, userId]);
 
   useEffect(() => {
     fetchAgents();
