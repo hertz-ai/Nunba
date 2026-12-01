@@ -117,12 +117,37 @@ const ENGINE_BOOT_GRACE_MS = 20000;
 // reply came.  The same 2 minutes the cloud branch waited before.
 const PUSHED_REPLY_WAIT_MS = 120000;
 
-// handleStart's argument when the page opens the mic by itself (once speech
-// recognition is ready) rather than the person clicking it.  Such a mic hears
-// the whole room, so its turns are sent marked open_mic and HARTOS decides
-// from context whether the agent answers (useSpeechRecognition.micTurnText).
-// A click passes the click event.
-const UNPROMPTED_MIC = 'unprompted';
+// The box the chat scrolls in: the nearest ancestor of endEl (the marker
+// after the last row) that scrolls, or null.
+export function chatScrollBox(endEl) {
+  let box = endEl ? endEl.parentElement : null;
+  while (box && box.parentElement) {
+    if (/(auto|scroll)/.test(window.getComputedStyle(box).overflowY)) return box;
+    box = box.parentElement;
+  }
+  return null;
+}
+
+// Whether a box shows its end: the distance left to scroll is within a quarter
+// of its own height.
+export function boxAtEnd(box) {
+  return !box || box.scrollHeight - box.scrollTop - box.clientHeight <= box.clientHeight / 4;
+}
+
+// Whether the chat follows a change of its messages down to the end (owner
+// 2026-11-29): always for the person's own send ("this ideally shd scroll on
+// new message by user"), and for anything else only when they were at the
+// end; one who has scrolled up to read is never moved ("scroll to last
+// message shd not interrupt a user held scroll").  shouldScroll: a caller
+// asked for it.
+export function followsNewMessages({lastType, shouldScroll, wasAtEnd}) {
+  return Boolean(shouldScroll) || lastType === 'user' || Boolean(wasAtEnd);
+}
+
+// Samples per captured mic frame (the Whisper tier's ScriptProcessor).  The
+// agent-voice tail is computed from it on both speech tiers
+// (useSpeechRecognition.agentVoiceTailMs).
+const MIC_FRAME_SAMPLES = 4096;
 
 // Setup/install cards (CUDA torch, GPU-whisper ctranslate2, model downloads,
 // TTS engine setup) report SYSTEM-global state — they are NOT tied to the
@@ -234,6 +259,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
+  // What the mic is hearing right now, drawn as greyed ghost text in the text
+  // box while the person speaks (ChatInputBar), never written into what they
+  // type (owner 2026-11-29: live words in the box, as the clicked mic showed
+  // them before 11-03; d5b850d4's reason, the typed text is never touched,
+  // kept).  Never stored, never sent; '' when nothing is being said.
+  const [liveHeard, setLiveHeard] = useState('');
   const [pdffileUrl, setpdfFileUrl] = useState(null);
   const [pdfFile, setPdfFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState();
@@ -567,13 +598,18 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   useEffect(() => {
     const startTime = Date.now();
     let pollId = null;
+    // A page that is gone opens no mic: its timers are cleared below, and a
+    // check already in flight stops here (rv_6e20: the first check was never
+    // cleared, so a page left before it still opened a mic nothing closed).
+    let gone = false;
     const poll = async () => {
+      if (gone) return;
       if (Date.now() - startTime > 60000) { clearInterval(pollId); return; }
       try {
         const r = await fetch('/api/ai/bootstrap/status');
-        if (!r.ok) return;
+        if (gone || !r.ok) return;
         const data = await r.json();
-        if (!data.steps) return;
+        if (gone || !data.steps) return;
         for (const [type, step] of Object.entries(data.steps)) {
           if (step.status === 'ready' && !announcedCapsRef.current.has(type)) {
             announcedCapsRef.current.add(type);
@@ -586,7 +622,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               pushNotification({ type: 'success', message: label });
             }
             if (opensMic) {
-              handleStartRef.current(UNPROMPTED_MIC);
+              handleStartRef.current();
             }
           }
         }
@@ -595,8 +631,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     };
     pollId = setInterval(poll, 3000);
     // Initial check after 4s (give bootstrap time to start)
-    setTimeout(poll, 4000);
-    return () => clearInterval(pollId);
+    const firstCheck = setTimeout(poll, 4000);
+    return () => {
+      gone = true;
+      clearInterval(pollId);
+      clearTimeout(firstCheck);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Retry agent fetch when backend transitions to healthy/degraded after a failed cold-boot attempt
@@ -3578,10 +3618,32 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   };
 
+  // Where the reader was before the newest change: at the end of the chat or
+  // scrolled up.  Read on every scroll of the chat's box, so a row that has
+  // just grown the chat does not count as the reader scrolling up.
+  // The listener is attached on every render and removed by that render's own
+  // cleanup, so attach and detach always pair up.  A guard that skipped the
+  // attach for the same box lost the listener after one re-render, because
+  // React had already run the cleanup (rv_onemic M1, 2026-11-29).
+  const chatAtEndRef = useRef(true);
   useEffect(() => {
-    // Auto-scroll to bottom whenever messages change (new message added)
+    const box = chatScrollBox(messagesEndRef.current);
+    if (!box) return undefined;
+    const onScroll = () => { chatAtEndRef.current = boxAtEnd(box); };
+    box.addEventListener('scroll', onScroll, {passive: true});
+    return () => box.removeEventListener('scroll', onScroll);
+  });
+
+  useEffect(() => {
+    // The chat follows its messages down to the end for the person's own
+    // send, and for anything else only when they were at the end
+    // (followsNewMessages).  Until 2026-11-29 every change scrolled.
+    const last = messages[messages.length - 1];
+    const follow = followsNewMessages({
+      lastType: last && last.type, shouldScroll, wasAtEnd: chatAtEndRef.current,
+    });
     setTimeout(() => {
-      scrollToBottom();
+      if (follow) scrollToBottom();
       if (shouldScroll) setShouldScroll(false);
     }, 50);
   }, [messages, shouldScroll]);
@@ -3684,15 +3746,17 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // repeatedly.  This ref closes that window synchronously.
   const micBusyRef = useRef(false);
 
-  const handleStart = (how) => {
+  const handleStart = () => {
     if (isRecording || micBusyRef.current) return;
     micBusyRef.current = true;
-    // True when the page opened this mic by itself; a click passes its event.
-    // Such a mic sends what it hears through the same send as a clicked one,
-    // marked open_mic ({ openMic: true }), and HARTOS decides whether the
-    // agent answers.  It used to drop every final that did not start with
-    // "Nunba" (owner 2026-11-24: the mic is on by default, no keyword).
-    const unprompted = how === UNPROMPTED_MIC;
+    // One mic.  Started by the page or by the button, it is the always-on mic
+    // (owner 2026-11-29: "the click of mic butto is to start the always on
+    // mic, these are not two different or sepewrate things they are one and
+    // the same").  It stays open; what it hears shows live as ghost text in
+    // the text box (liveHeard), never written into it; each utterance is sent after its
+    // pause marked open_mic ({ openMic: true }), and HARTOS decides whether
+    // the agent answers (useSpeechRecognition.micTurnText).  Until then a
+    // click opened a push-to-talk mic that dictated into the text box.
 
     // Barge-in: if TTS is playing, stop it before starting mic
     if (tts.isSpeaking) {
@@ -3794,29 +3858,48 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               }
               return;
             }
+            // The live row: what the mic hears now, in the person's bubble at
+            // the end of the chat.  Never drawn while the agent's own voice
+            // plays or within the tail after it, by the same hearsAgentVoice
+            // test the audio gate below uses: words decoded from audio held
+            // from before the voice are not drawn over it (rv_livemic d).
+            const showLive = (words) => {
+              if (hearsAgentVoice(ttsActiveRef.current, agentVoiceEndedAtRef.current,
+                                  Date.now(), tailMs)) return;
+              setLiveHeard(words);
+            };
+            if (data.is_final && !data.text?.trim()) {
+              // The server ended an utterance that kept no words after it had
+              // shown some (whisper_tool: room only, too short, nothing left
+              // after its gate): the row goes back to the words still waiting
+              // to be sent.  Without this the last interim stayed on screen
+              // (rv_livemic MF-1).
+              setLiveHeard(fullText);
+              return;
+            }
             if (data.text?.trim()) {
               lastNotice = '';
               if (data.is_final) {
                 const words = micTurnText(data.text);
-                if (!words) return;
+                if (!words) {
+                  setLiveHeard(fullText);
+                  return;
+                }
                 fullText += (fullText ? ' ' : '') + words;
-                // A clicked mic fills the input box as before.  The open mic
-                // never writes there (the person may be typing): its words
-                // go as the turn's own text.
-                if (!unprompted) setInputMessage(fullText);
-                // Auto-send after 1s of silence (fast conversational flow),
-                // marked open_mic when the page opened this mic.
+                showLive(fullText);
+                // Sent after 1 s of silence, marked open_mic.  The text box is
+                // never written: the person may be typing in it.
                 clearTimeout(autoSendTimer);
                 autoSendTimer = setTimeout(() => {
                   if (fullText.trim() && handleSendRef.current) {
-                    handleSendRef.current({ openMic: unprompted, text: fullText });
+                    handleSendRef.current({ openMic: true, text: fullText });
                     fullText = '';
+                    // The turn's own bubble takes the live row's place.
+                    setLiveHeard('');
                   }
                 }, 1000);
-              } else if (!unprompted) {
-                // Interim — show current full + interim.  Not for a mic the
-                // page opened: room speech would fill the composer.
-                setInputMessage(fullText + (fullText ? ' ' : '') + data.text.trim());
+              } else {
+                showLive(fullText + (fullText ? ' ' : '') + data.text.trim());
               }
             }
           } catch { /* ignore malformed messages */ }
@@ -3824,8 +3907,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         const onGiveUp = () => {
           stopAudio();
           clearTimeout(autoSendTimer);
+          setLiveHeard('');
           if (fullText.trim() && handleSendRef.current) {
-            handleSendRef.current({ openMic: unprompted, text: fullText });
+            handleSendRef.current({ openMic: true, text: fullText });
             fullText = '';
           }
           recognitionRef.current = null;
@@ -3837,10 +3921,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // No pinned language: Whisper detects what was spoken, so the
           // person can talk in any language.  (This used to pin
           // hart_language "so Whisper doesn't auto-detect"; on an 'en' box
-          // that decoded every other language as English.)  A mic the page
-          // opened by itself stays open, so the server ends each utterance
-          // at a pause (it has no release to wait for).
-          config: sttConfigMessage(undefined, { continuous: unprompted }),
+          // that decoded every other language as English.)  The mic stays
+          // open, so the server ends each utterance at a pause (it has no
+          // release to wait for).
+          config: sttConfigMessage(undefined, { continuous: true }),
           onMessage,
           onGiveUp,
         });
@@ -3854,7 +3938,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         const actualRate = audioCtx.sampleRate;
         const needsResample = actualRate !== TARGET_RATE;
         source = audioCtx.createMediaStreamSource(stream);
-        const FRAME_SAMPLES = 4096;
+        const FRAME_SAMPLES = MIC_FRAME_SAMPLES;
         processor = audioCtx.createScriptProcessor(FRAME_SAMPLES, 1, 1);
         // How long the mic stays deaf after the agent's voice stops here:
         // the frame being captured as it stopped plus the latencies this
@@ -3890,10 +3974,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // of the room from before the voice; Whisper made 'Mm-hmm' of the
           // 8.4 s, and the open mic sent it as the parent's answer.  So when
           // the voice starts, the utterance the server holds is ended there
-          // (link.endUtterance, the marker a stop sends) on the mic the page
-          // opened, and nothing is sent again until the tail has passed.  A
-          // clicked mic is push-to-talk: its dictation runs to Stop, and the
-          // voice only mutes it (rv_2e86 F1).
+          // (link.endUtterance, the marker a stop sends), and nothing is sent
+          // again until the tail has passed.  Every mic: the button starts the
+          // same always-on mic (owner 2026-11-29); until then a clicked mic was
+          // push-to-talk and the voice only muted it (rv_2e86 F1).
           const voiceEndedAt = agentVoiceEndedAtRef.current;
           if (!ttsActiveRef.current && voiceEndedAt !== null && voiceEndedAt !== tailReadFor) {
             tailReadFor = voiceEndedAt;
@@ -3904,7 +3988,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               + `input latency ${latencies.inputLatencyS})`);
           }
           if (hearsAgentVoice(ttsActiveRef.current, voiceEndedAt, Date.now(), tailMs)) {
-            if (unprompted && !deafForVoice && sentSinceEnd) link.endUtterance();
+            if (!deafForVoice) {
+              if (sentSinceEnd) link.endUtterance();
+              // The live row keeps only the words waiting to be sent; what
+              // is heard over the voice is not drawn (showLive).
+              setLiveHeard(fullText);
+            }
             deafForVoice = true;
             sentSinceEnd = false;
             return;
@@ -3943,12 +4032,22 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // finish() also ends any reconnect in progress.
             link.finish(500, () => {
               clearTimeout(autoSendTimer);
+              setLiveHeard('');
               if (fullText.trim() && handleSendRef.current) {
-                handleSendRef.current();
+                // The last words, as the turn's own text: a bare send would
+                // take the text box, where this mic never writes.
+                handleSendRef.current({ openMic: true, text: fullText });
                 fullText = '';
               }
               setIsRecording(false);
             });
+            stopAudio();
+          },
+          // The page went away: drop the stream without asking for its last
+          // words and stop the audio, so nothing is sent from a gone page.
+          close: () => {
+            clearTimeout(autoSendTimer);
+            link.close();
             stopAudio();
           },
           _type: 'whisper-stream',
@@ -4010,30 +4109,37 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           if (result.isFinal) newFinal += result[0].transcript;
           else interim += result[0].transcript;
         }
-        if (unprompted) {
-          // A mic the page opened: no partial speech in the composer (same
-          // rule as the Whisper tier); its finals are sent marked open_mic.
-          if (!newFinal) return;
+        // Heard while the agent's own voice plays, or within the tail after
+        // it: neither drawn nor sent.  The Whisper tier's audio gate drops
+        // the same audio; this tier has no audio graph to read latencies
+        // from, so its tail is the frame part of the same formula.  Until
+        // 2026-11-29 a final heard over the voice was sent as the person's
+        // turn here (rv_livemic d).
+        if (hearsAgentVoice(ttsActiveRef.current, agentVoiceEndedAtRef.current, Date.now(),
+                            agentVoiceTailMs({frameSamples: MIC_FRAME_SAMPLES, sampleRate: 16000}))) {
+          return;
+        }
+        if (newFinal) {
           const words = micTurnText(newFinal);
-          if (!words) return;
           // Chrome's finals carry their own leading space; the words are
           // trimmed, so two finals need one between.
-          newFinal = (committedText ? ' ' : '') + words;
+          newFinal = words ? (committedText ? ' ' : '') + words : '';
           interim = '';
         }
         if (newFinal) committedText += newFinal;
-        // The open mic never writes into or clears the input box (the person
-        // may be typing): its words go as the turn's own text.
-        if (!unprompted) setInputMessage(committedText + interim);
+        // The live row shows the words waiting to be sent and what is being
+        // heard.  The text box is never written: the person may be typing.
+        const live = interim.trim();
+        setLiveHeard(committedText + (committedText && live ? ' ' : '') + live);
 
         // Re-arm autosend only when THIS event delivered new final text.
         if (newFinal) {
           clearTimeout(autoSendTimer);
           autoSendTimer = setTimeout(() => {
             if (committedText.trim() && handleSendRef.current) {
-              handleSendRef.current({ openMic: unprompted, text: committedText });
+              handleSendRef.current({ openMic: true, text: committedText });
               committedText = '';
-              if (!unprompted) setInputMessage('');
+              setLiveHeard('');
             }
           }, 1000);
         }
@@ -4060,13 +4166,26 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
       recognition.onend = () => {
         clearTimeout(autoSendTimer);
+        setLiveHeard('');
         if (committedText.trim() && handleSendRef.current) {
-          handleSendRef.current({ openMic: unprompted, text: committedText });
+          handleSendRef.current({ openMic: true, text: committedText });
           committedText = '';
-          if (!unprompted) setInputMessage('');
         }
         setIsRecording(false);
         if (!_handedOffToNativeMic) micBusyRef.current = false;
+      };
+
+      // The page going away closes this mic and sends nothing more: the send
+      // waiting on its 1 s pause is dropped, and abort() fires onend, which
+      // would send the same words (rv_6e20 on aa66cae8 and 1e96c148).  The
+      // unmount effect calls close() on whichever mic is open.
+      recognition.close = () => {
+        clearTimeout(autoSendTimer);
+        committedText = '';
+        recognition.onresult = null;
+        recognition.onend = null;
+        recognition.onerror = null;
+        recognition.abort();
       };
 
       recognition.start();
@@ -4122,6 +4241,27 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setIsRecording(false);
     micBusyRef.current = false;
   };
+
+  // Leaving the page closes its mic. /local and /agents/:name mount separate
+  // pages and the new one opens its own mic, so a page that goes away must not
+  // keep listening (owner 2026-11-30: "multiple audio played simultaneoiusly").
+  // As the shared hook's unmount does: no last words, no reconnect, nothing
+  // sent. A browser recogniser is aborted, which drops its pending results.
+  useEffect(() => () => {
+    const mic = recognitionRef.current;
+    recognitionRef.current = null;
+    if (mic) {
+      try {
+        (mic.close || mic.abort || mic.stop).call(mic);
+      } catch (e) {
+        // the page is going away; nothing left to tell
+      }
+    }
+    if (nativeMicActiveRef.current && window.pywebview?.api?.native_mic_stop) {
+      nativeMicActiveRef.current = false;
+      window.pywebview.api.native_mic_stop().catch(() => {});
+    }
+  }, []);
 
   // ── Wake word ("Hey Nunba") — reuses same SpeechRecognition API ──
   const wakeListenerRef = useRef(null);
@@ -4553,8 +4693,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   };
 
   const handleSend = async (how) => {
-    // True for a turn the page-opened mic heard (handleStart, UNPROMPTED_MIC):
-    // it goes marked open_mic and HARTOS decides whether the agent answers.
+    // True for a turn the mic heard (handleStart: every mic is the always-on
+    // mic): it goes marked open_mic and HARTOS decides whether the agent answers.
     // A click or key passes an event, which is never an open-mic turn.
     const openMic = how?.openMic === true;
     // An open-mic turn carries its own words (how.text) and never writes
@@ -6348,6 +6488,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           />
 
           <ChatInputBar
+            liveHeard={liveHeard}
             messageQueue={messageQueue}
             setMessageQueue={setMessageQueue}
             editingQueueId={editingQueueId}
