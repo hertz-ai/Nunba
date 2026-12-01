@@ -47,17 +47,6 @@ def app():
     return app
 
 
-@pytest.fixture(autouse=True)
-def _nothing_kept():
-    with cr._RUNNING_TURNS_LOCK:
-        cr._RUNNING_TURNS.clear()
-        getattr(cr, '_FINISHED_TURNS', {}).clear()
-    yield
-    with cr._RUNNING_TURNS_LOCK:
-        cr._RUNNING_TURNS.clear()
-        getattr(cr, '_FINISHED_TURNS', {}).clear()
-
-
 class _Run:
     """Stands in for the turn itself (_run_chat_turn): counts the runs, holds
     each until released, and answers."""
