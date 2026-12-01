@@ -1432,6 +1432,9 @@ class LlamaConfig:
                 if not self._wait_until_serving(_main_port, timeout=MODEL_LOAD_WAIT_S):
                     logger.warning(f"Auto-setup: the LLM on :{_main_port} did not finish "
                                    f"loading in {MODEL_LOAD_WAIT_S}s; treating it as failed")
+                    # Failed means not serving: its ledger row is a dead
+                    # server's and no room (review of c1e181b5, F1).
+                    _main_serving = False
 
         existing = scan_existing_llm_endpoints()
         if not existing:

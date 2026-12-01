@@ -314,6 +314,23 @@ def test_a_stale_row_of_a_dead_server_is_no_room(cfg):
     assert start.call_args.kwargs.get('model_preset') is not MODEL_PRESETS[SAVED]
 
 
+def test_a_server_that_dies_while_loading_leaves_no_room(cfg):
+    """Review of c1e181b5, F1: the main port answers 503 'loading', so step 0
+    takes it as the main LLM, then it dies during the wait ("treating it as
+    failed").  Its 3.4 GB row is a dead server's row: with 0.6 GB really free
+    the 4B does not fit and a smaller model is started."""
+    cfg.ledger = _ledger({'llm': 3.4}, 0.6)
+    loading = (ServerType.EXTERNAL_LLAMA, {'status': 'loading'})
+    serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
+    _, _, _, _, start = _run(
+        cfg, main_answers=[loading, (ServerType.NOT_RUNNING, None), serving],
+        start_returns=True, served_index=DOWNGRADE, model_index=SAVED)
+    asked = start.call_args.kwargs.get('model_preset')
+    assert asked is not MODEL_PRESETS[SAVED], (
+        'a server that died while loading had its row counted as room: the 4B '
+        'was started into 0.6 GB')
+
+
 def test_another_models_memory_still_counts_against_the_4b(cfg):
     """Only the main LLM's own row is its room: with the voice holding 3.4 GB
     and 0.6 GB free, the 4B does not fit and a smaller model is picked."""
