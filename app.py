@@ -8499,6 +8499,22 @@ def main():
                         logger.exception("[COMPANION] on_companion_prompt failed: %s", _prompt_err)
                         return "Something went wrong. Try the main window."
 
+                def on_companion_keys(self, take=False):
+                    """A text field in the floating window got focus (take)
+                    or the person is done typing in it (release).  The
+                    window is set never to take keys when it appears, so a
+                    click gave its fields a caret while every key went to
+                    the app the person came from (owner 2026-11-29: "not
+                    able to inline type answers within the floating window
+                    ... despite cursor blinks").  Win32 only, safe off the
+                    UI thread (desktop/platform_utils.set_window_takes_keys);
+                    no pywebview property is written (#593)."""
+                    _comp_hwnd = _resolve_hwnd(_companion_window)
+                    if not _comp_hwnd:
+                        return False
+                    from desktop.platform_utils import set_window_takes_keys
+                    return set_window_takes_keys(_comp_hwnd, bool(take))
+
                 def on_companion_presence(self, state, shape=None):
                     """The page owns the presence; the window follows it.
 
@@ -8699,9 +8715,18 @@ def main():
                 # The owner alt-tabbing to Nunba changes nothing on the
                 # COMPANION page; the gate re-applies its last request on every
                 # change of the main page's report.
+                def _companion_release_keys():
+                    # Every hide gives back keys a text field in the window
+                    # took, so a release the page missed cannot let the next
+                    # appearance take the person's keys.
+                    _comp_hwnd = _resolve_hwnd(_companion_window)
+                    if _comp_hwnd:
+                        from desktop.platform_utils import set_window_takes_keys
+                        set_window_takes_keys(_comp_hwnd, False)
+
                 _companion_gate = CompanionPresenceApplier(
                     _main_page, _companion_window, _companion_shape,
-                    _companion_raise)
+                    _companion_raise, release_keys=_companion_release_keys)
 
         except Exception as _comp_err:
             logger.warning("[COMPANION] Companion window not created: %s", _comp_err)

@@ -2030,10 +2030,7 @@ def voice_transcribe():
         audio_file.save(tmp.name)
         tmp.close()
 
-        from integrations.service_tools.whisper_tool import (
-            _faster_whisper_transcribe,
-            whisper_transcribe,
-        )
+        from integrations.service_tools.whisper_tool import whisper_transcribe
         # STT language resolution (fix for 2026-04-15 Romanised-Tamil
         # regression, caused by prior fix 07da0fb):
         #
@@ -2054,31 +2051,37 @@ def voice_transcribe():
         # while not forcing English on opportunistic multilingual use.
         _pref_lang = request.form.get('preferred_lang') or request.args.get('preferred_lang')
         _should_hint = bool(_pref_lang) and _pref_lang.split('-')[0].lower() not in ('', 'en', 'auto')
-        # Preferred path: in-process faster-whisper call.  Avoids the
-        # ToolWorker subprocess, which can't start under cx_Freeze on macOS
-        # (frozen binary has no `-m module` entry — single-instance guard
-        # re-fires and the worker exits 0 before the model loads).
-        _in_proc = None
-        try:
-            _in_proc = _faster_whisper_transcribe(
-                tmp.name, language=_pref_lang if _should_hint else None
-            )
-        except Exception as _fw_err:
-            logger.warning(f"In-process faster-whisper failed, falling back: {_fw_err}")
-        if _in_proc:
-            result = json.loads(_in_proc)
-        else:
-            result = json.loads(
-                whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
-                else whisper_transcribe(tmp.name)
-            )
-
-        # Sync STT model state with catalog on first successful transcribe
-        try:
-            from models.orchestrator import get_orchestrator
-            get_orchestrator().notify_loaded(ModelType.STT, 'Whisper Base (faster-whisper)', device='cpu')
-        except Exception:
-            pass
+        # ONE Whisper: the STT worker, the copy every other caller uses.
+        # This route used to decode in this process first and always, so
+        # on Windows the GPU held two 'small' models, one in Nunba.exe and
+        # one in the worker (measured 2026-11-29: 795 MiB each), and a mic
+        # turn from the page skipped the worker's post-filter and its
+        # audit-trail line.
+        #
+        # Where a build's worker cannot start at all (cx_Freeze on macOS),
+        # whisper_transcribe itself decodes in this process: that rule is
+        # HARTOS's, at the one STT entry, so every caller has it and this
+        # route keeps no second decoder.
+        result = json.loads(
+            whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
+            else whisper_transcribe(tmp.name)
+        )
+        # A decode that failed is said as a failure.  This answered 200
+        # {"success": true} with no text for a crashed worker, a timeout, a
+        # held-back start and "No STT engine available" alike (review of
+        # 713d4658, rv_stt1, R5b); a caller read that as "nothing was said".
+        if result.get('error') and not result.get('text'):
+            _failed = {'success': False, 'error': result['error']}
+            for _k in ('cause', 'transient', 'held_back', 'retry_at',
+                       'needs_key', 'key_refused'):
+                if _k in result:
+                    _failed[_k] = result[_k]
+            return jsonify(_failed), 503
+        # The catalog is told which model is loaded, and where, by the load
+        # itself (whisper_tool._get_faster_whisper_model).  This route used
+        # to add "Whisper Base, cpu" after every call, whatever had loaded
+        # (live 2026-11-29 10:58:45: stt-faster-whisper-base registered on
+        # CPU while 'small' ran on the GPU).
 
         # Emit present-tense audio perception event + evaluate audio watchers
         # A phone the owner allowed is heard as its token's user, named or
@@ -3979,17 +3982,16 @@ def _run_chat_turn(data):
                 logger.warning(f'LangChain pipeline unavailable, falling back to raw llama: {e}')
 
         # --- Tier 2: Fallback to raw llama-server (HARTOS Tier-1 unavailable) ---
-        # Try the 0.8B draft first, then the 4B.  The 0.8B is frequently NOT
-        # running: should_boot_draft() returning enabled is only a DECISION —
-        # the separate draft server (start_caption_server on :8081) actually
-        # comes up only when its 0.8B preset + the llama-server binary + spare
-        # VRAM are all present.  On a single-model box (e.g. 8 GB already
-        # holding the 4B + mmproj + KV + TTS) it does NOT, so :8081 isn't
-        # listening and this probe instant-fails (connection-refused, ~ms, not
-        # the 5 s timeout) straight through to the 4B.  In that state the 4B is
-        # the ONLY model — it serves chat draft+main passes AND vision caption —
-        # so a daemon mid-turn here means both tiers fail and we surface the
-        # "busy" stub below.
+        # The main model answers.  It used to try the 0.8B on :8081 first, but
+        # :8081 is the CAPTION server (start_caption_server): under 10 GB of
+        # VRAM the draft IS the main model and the 0.8B only captions (owner
+        # design, restated 2026-11-29), and on an 8 GB box the caption server
+        # IS listening there (build #15: "Caption server ready on port 8081"),
+        # so a chat would have gone to the captioning model.  HARTOS resolves
+        # the draft the same way (core.port_registry.get_local_draft_url: the
+        # main URL unless HEVOLVE_DRAFT_LLM_URL names a separate draft).  A
+        # daemon mid-turn on the main model means this tier fails too and we
+        # surface the "busy" stub below.
         # #591: keep WHY the tier failed.  It used to be logged and dropped,
         # so every failure on a live server became "busy" regardless of cause.
         _tier_error = None
@@ -4000,24 +4002,9 @@ def _run_chat_turn(data):
                 messages.insert(0, {"role": "system", "content": system_prompt})
             _payload = {"model": "local", "messages": messages, "stream": False}
 
-            # Try 0.8B draft first (port 8081) — 5s timeout, fast fallback
             response_text = ''
-            try:
-                _draft_resp = requests.post(
-                    "http://127.0.0.1:8081/v1/chat/completions",
-                    json={**_payload, "max_tokens": 200},
-                    timeout=5,
-                )
-                if _draft_resp.status_code == 200:
-                    _dr = _draft_resp.json()
-                    if 'choices' in _dr:
-                        response_text = _dr["choices"][0]["message"]["content"]
-                        logger.info(f"Tier-2 draft 0.8B responded: {response_text[:60]}...")
-            except Exception:
-                pass
-
-            # If draft didn't respond, try 4B (may be slow/stuck)
-            if not response_text and check_llama_health():
+            # The main model (may be slow/stuck)
+            if check_llama_health():
                 endpoint = get_llama_endpoint()
                 # This is a COMPLETION, so it carries the canonical LLM budget
                 # from core.http_pool rather than a local literal.  The 30s
@@ -4030,8 +4017,6 @@ def _run_chat_turn(data):
                 # shape as the HARTOS-side 15s bug fixed in 600c7301.
                 # Same constant as agentic_router / self_chat / worker_loop /
                 # mcp_server (all 120s) — no new number, no second budget.
-                # The 8081 draft probe above keeps its 5s: that one is a
-                # deliberate fast-fallback, not a completion we wait on.
                 from core.http_pool import LLM_COMPLETION_TIMEOUT
                 response = requests.post(
                     f"{endpoint}/v1/chat/completions",
