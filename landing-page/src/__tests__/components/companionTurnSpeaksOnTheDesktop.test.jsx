@@ -77,6 +77,10 @@ function desktopWindow() {
   const requestIdRef = {current: null};
   const scope = {
     stopLiveAvatar: () => false, // utils/liveAvatar: the page's cut code stops a live avatar reply (none here)
+    // The open-mic refs the cut code reads (Demopage 07ebe6b9; same stubs as
+    // e84f3380 gave the five Demopage slice suites).
+    cutEarlierSpeechRef: {current: () => {}},
+    takeHeardTurnRef: {current: () => {}},
     ...mods.guards,
     ...mods.player,
     getTtsAudioElement: () => el,
@@ -316,11 +320,15 @@ describe('every page-side chat send names its turn', () => {
   });
 
   test('each of Demopage\'s sends starts its turn as handleSend does (chatRetry.startTurn)', () => {
+    // handleSend's own id: a typed send starts its turn, an open-mic final is
+    // minted as a heard turn the page takes up when it runs (873f5a06; still
+    // the person's turn, Nunba 524b01f7).  Every other send starts its turn.
     const src = read('pages', 'Demopage.js');
     callsOf(src).forEach((call) => {
       const id = (call.match(/\brequest_id: (\w+)/) || [])[1];
       expect(id).toBeTruthy();
-      expect(src).toContain(`const ${id} = startTurn(requestIdRef);`);
+      expect(src).toMatch(new RegExp(
+        `const ${id} = (?:openMic \\? mintHeardTurn\\(\\) : )?startTurn\\(requestIdRef\\);`));
     });
   });
 });
