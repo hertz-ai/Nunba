@@ -112,6 +112,7 @@ def test_the_serving_4b_does_not_read_the_gpu_as_occupied(cfg, vm, tmp_path):
 def test_the_room_reader_adds_the_main_llms_row_only():
     ledger = types.SimpleNamespace(_allocations={'llm': 3.4, 'tts': 2.0, 'avatar': 1.0},
                                    get_free_vram=lambda: 0.6)
+    ledger.get_allocations = lambda: dict(ledger._allocations)
     assert lc.main_llm_room_gb(ledger, serving=True) == pytest.approx(4.0)
     assert lc.main_llm_room_gb(ledger, serving=False) == pytest.approx(0.6)
     ledger._allocations = {'tts': 2.0}

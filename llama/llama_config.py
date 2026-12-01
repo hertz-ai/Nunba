@@ -97,7 +97,7 @@ def main_llm_room_gb(vm, serving: bool) -> float:
     reader for every fit of the main LLM (diagnose's budget and its
     occupied-GPU test, auto-setup's coexistence check); no other model's row
     is added back."""
-    held = ((getattr(vm, '_allocations', None) or {}).get('llm') or 0.0) if serving else 0.0
+    held = ((vm.get_allocations() or {}).get('llm') or 0.0) if serving else 0.0
     return float(vm.get_free_vram()) + float(held)
 
 

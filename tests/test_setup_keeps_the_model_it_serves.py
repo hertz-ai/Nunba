@@ -55,6 +55,14 @@ def _served_path(index):
     return r'C:\Users\someone\.trueflow\models' + '\\' + MODEL_PRESETS[index].file_name
 
 
+def _ledger(rows, free):
+    """The VRAM ledger as the code uses it: the row dict the spawn books into
+    (_allocations) and its public reader (get_allocations)."""
+    led = types.SimpleNamespace(_allocations=dict(rows), get_free_vram=lambda: free)
+    led.get_allocations = lambda: dict(led._allocations)
+    return led
+
+
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, '_llm_measured', {'file': None, 'gb': None})
@@ -66,7 +74,7 @@ def cfg(tmp_path, monkeypatch):
     c.installer.get_model_path.return_value = GGUF
     c.installer.find_llama_server.return_value = 'llama-server.exe'
     c.installer.get_mmproj_path.return_value = 'mm.gguf'
-    c.ledger = types.SimpleNamespace(_allocations={}, get_free_vram=lambda: 8.0)
+    c.ledger = _ledger({}, 8.0)
     c.diag = {'action': 'start', 'actions': [], 'run_mode': 'gpu', 'gpu_type': 'nvidia',
               'compute_budget_mb': 8000, 'best_model_index': DOWNGRADE,
               'binary_mismatch': None, 'gpu_occupied': False,
@@ -281,8 +289,7 @@ def test_a_serving_4b_the_scan_missed_keeps_its_own_memory(cfg):
     models leave 0.6 GB free.  The coexistence check measured the 4B against
     the 0.6 GB alone and picked the 0.8B.  While it serves, its row is its
     room (main_llm_room_gb)."""
-    cfg.ledger = types.SimpleNamespace(_allocations={'llm': 3.4},
-                                       get_free_vram=lambda: 0.6)
+    cfg.ledger = _ledger({'llm': 3.4}, 0.6)
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     _, _, _, _, start = _run(
         cfg, main_answers=[serving], start_returns=True, served_index=SAVED,
@@ -299,8 +306,7 @@ def test_a_stale_row_of_a_dead_server_is_no_room(cfg):
     it).  nvidia-smi already counts that memory as free, so the row is no
     room: with 0.6 GB free the 4B does not fit and a smaller model is
     started."""
-    cfg.ledger = types.SimpleNamespace(_allocations={'llm': 3.4},
-                                       get_free_vram=lambda: 0.6)
+    cfg.ledger = _ledger({'llm': 3.4}, 0.6)
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     _, _, _, _, start = _run(
         cfg, main_answers=[(ServerType.NOT_RUNNING, None), serving],
@@ -311,8 +317,7 @@ def test_a_stale_row_of_a_dead_server_is_no_room(cfg):
 def test_another_models_memory_still_counts_against_the_4b(cfg):
     """Only the main LLM's own row is its room: with the voice holding 3.4 GB
     and 0.6 GB free, the 4B does not fit and a smaller model is picked."""
-    cfg.ledger = types.SimpleNamespace(_allocations={'tts': 3.4},
-                                       get_free_vram=lambda: 0.6)
+    cfg.ledger = _ledger({'tts': 3.4}, 0.6)
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     _, _, _, _, start = _run(
         cfg, main_answers=[(ServerType.NOT_RUNNING, None), serving],
