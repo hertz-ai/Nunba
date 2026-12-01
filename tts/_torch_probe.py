@@ -11,8 +11,8 @@ Passes paths via sys.argv (not f-string interpolation) to avoid code injection.
 import logging
 import os
 import subprocess
-import threading
 import sys
+import threading
 import time
 
 logger = logging.getLogger(__name__)
