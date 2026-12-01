@@ -526,6 +526,43 @@ export const CHAT_CARD_TYPES = new Set([
   'product_card', 'cart', 'comparison', 'layout', 'post_preview', 'meet_copilot']);
 
 /**
+ * What a card hands its onDismiss when its answer went through (a consent
+ * granted or declined, a decision, a form or files sent, a post confirmed).
+ * Any other close ("Not now", Cancel, the close) hands nothing of the kind:
+ * it puts the card off, and the agent asking again shows it again.  Over
+ * the chat both close the card as before; in the chat the first says
+ * "Answered here." and the second does not (rv_36c0 on 17a3d4e2, F1).
+ */
+export const ANSWERED = Object.freeze({answered: true});
+
+/** Whether a card's close says its answer went through (ANSWERED). */
+export function closedWithAnswer(arg) {
+  return Boolean(arg && arg.answered === true);
+}
+
+/**
+ * The chat after a card comes into it (Demopage onInlineChatCard): the row
+ * of the same card (its msg_id) takes it again, open, wherever it stands;
+ * any other card is a new row.  HARTOS sends a waiting ask again with the
+ * same msg_id on every look, so a card put off comes back where it was, and
+ * a card restored from the saved chat is not shown twice (rv_36c0 on
+ * 17a3d4e2, F1 and F2).
+ */
+export function chatMessagesAfterCard(prev, card) {
+  const id = card && card.msg_id;
+  const i = id ? prev.findIndex((m) => m && m.type === 'agent_ui'
+    && m.component && m.component.msg_id === id) : -1;
+  if (i < 0) {
+    return [...prev, {type: 'agent_ui', component: card, timestamp: new Date(), sender: 'agent'}];
+  }
+  const next = [...prev];
+  const row = {...prev[i], component: card};
+  delete row.cardState; // open again
+  next[i] = row;
+  return next;
+}
+
+/**
  * The chat a card belongs in, as a prompt id: its prompt_id, else an
  * agent_id that is one (digits); '' when it names no agent's chat (a setup
  * or system card, which belongs in the chat in front).
@@ -538,8 +575,14 @@ export function cardChatOf(card) {
 }
 const SECRET_FIELD = /pass(word|code|phrase)?|secret|token|api[\s_-]?key|otp|\bpin\b|cvv|cvc|card[\s_-]?number|credential/i;
 
-/** Whether an ask's card asks for something that looks like a secret. */
+/**
+ * Whether an ask's card asks for something that looks like a secret.  A
+ * credential consent asks for one by its kind (the vault's own test,
+ * consentAsks.asksForSecret: its value is typed into the card and stored in
+ * the vault), whether or not it lists fields (rv_36c0 on 17a3d4e2, F4).
+ */
 export function askHasSecret(card) {
+  if (card && asksForSecret(card.consent_type)) return true;
   const fields = Array.isArray(card && card.fields) ? card.fields : [];
   return fields.some((f) => f && typeof f === 'object' && (
     /^(password|secret)$/i.test(String(f.type || f.input_type || f.inputType || ''))
@@ -741,7 +784,7 @@ function FileRequestOverlay({ data, onDismiss, onAction }) {
       return;
     }
     setPhase(null);
-    onDismiss();
+    onDismiss(ANSWERED);
   };
 
   const label = !busy ? (data.button_label || 'Choose files')
@@ -800,7 +843,7 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
       // Embed: the session decides (AP2 goes through the host first).  The
       // card stays up with its error if the decision did not land.
       const res = await run('approval.decide', { ...data, decision });
-      if (!res || res.ok !== false) onDismiss();
+      if (!res || res.ok !== false) onDismiss(ANSWERED);
       return;
     }
     if (busy) return;
@@ -825,7 +868,7 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
     // camera on (its action words are the agent's own).
     if (!data.ask_id) applyCamera(decision);
     setBusy(null);
-    onDismiss();
+    onDismiss(ANSWERED);
   };
 
   // An agent's ask also takes a typed answer, beside its buttons (owner
@@ -849,7 +892,7 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
     }
     setBusy(null);
     setTyped('');
-    onDismiss();
+    onDismiss(ANSWERED);
   };
 
   // `options` labels the three choices POSITIONALLY: [approve, deny, defer].
@@ -1013,7 +1056,7 @@ function FormOverlay({ data, onDismiss, onAction }) {
       // an agent-supplied URL.
       const res = await run('form.submit', { action: data.action, values, form: data });
       setErrors((res && res.fieldErrors) || {});
-      if (res && res.ok !== false) onDismiss();
+      if (res && res.ok !== false) onDismiss(ANSWERED);
       return;
     }
     if (busy) return;
@@ -1031,7 +1074,7 @@ function FormOverlay({ data, onDismiss, onAction }) {
         return;
       }
       setBusy(false);
-      onDismiss();
+      onDismiss(ANSWERED);
       return;
     }
     if (!data.action && !local) {
@@ -1056,7 +1099,7 @@ function FormOverlay({ data, onDismiss, onAction }) {
       return;
     }
     setBusy(false);
-    onDismiss();
+    onDismiss(ANSWERED);
   };
   return (
     <Box>
@@ -1776,7 +1819,7 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
     }
     applyCamera(approved);
     setBusy(null);
-    if (onDismiss) onDismiss();
+    if (onDismiss) onDismiss(ANSWERED);
   };
   return (
     <Box data-testid="liquid-consent-prompt" sx={{p: 1.5}}>
@@ -1882,6 +1925,7 @@ function PostPreviewOverlay({ data, onDismiss }) {
   const confirm = async () => {
     if (posting) return;
     setPosting(true);
+    let sent = false;
     try {
       // Re-invoke the originating tool with dry_run=False.  We hit /chat with
       // a synthetic tool-call message; HARTOS dispatches to Post_As_User.
@@ -1894,11 +1938,12 @@ function PostPreviewOverlay({ data, onDismiss }) {
           tool_call: {name: data?.confirm_tool || 'Post_As_User', args},
         }),
       });
+      sent = true;
     } catch (e) {
       console.error('[post_preview] confirm failed', e);
     } finally {
       setPosting(false);
-      if (onDismiss) onDismiss();
+      if (onDismiss) onDismiss(sent ? ANSWERED : undefined);
     }
   };
   return (
@@ -1993,21 +2038,20 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   // forgotten, so a later ask with the same id (after a revoke) shows.
   const showingRef = useRef(new Map());
 
-  // cardsInChat: the cards handed to the chat in front, by msg_id (a card sent
-  // again is one message), and another agent's cards waiting for its chat to
-  // come to the front (then they are its messages).
-  const embeddedRef = useRef(new Set());
+  // cardsInChat: another agent's cards waiting for its chat to come to the
+  // front (then they are its messages).
   const pendingRef = useRef([]);
   const onInlineChatCardRef = useRef(onInlineChatCard);
   onInlineChatCardRef.current = onInlineChatCard;
   const handleEventRef = useRef(null);
 
-  // A card into the chat in front, as its message (Demopage's onInlineChatCard).
+  // A card into the chat in front, as its message (Demopage's
+  // onInlineChatCard).  Every time it is sent: the chat keeps one row per
+  // card (chatMessagesAfterCard, by msg_id), so the same ask sent again
+  // reopens a card put off with "Not now", also after a reload, where a
+  // memory of what was handed over here would have swallowed it (rv_36c0
+  // on 17a3d4e2, F1/F2).
   const toThisChat = useCallback((card) => {
-    if (card.msg_id) {
-      if (embeddedRef.current.has(card.msg_id)) return;
-      embeddedRef.current.add(card.msg_id);
-    }
     if (onInlineChatCardRef.current) onInlineChatCardRef.current(card);
   }, []);
 
@@ -2061,8 +2105,11 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   }, [forgetShowing]);
 
   // A card that is not waiting on anyone goes by itself after AUTO_DISMISS_MS.
+  // A notice pointing at a card that waits in another agent's chat
+  // (pointer_for) stays until the card is answered or its chat is opened: an
+  // ask must not vanish after 15 s (rv_36c0 on 17a3d4e2, F3).
   const arm = useCallback((o) => {
-    if (!PERSIST_TYPES.has(o._type)) {
+    if (!PERSIST_TYPES.has(o._type) && !o.pointer_for) {
       timersRef.current[o._id] = setTimeout(() => dismiss(o._id), AUTO_DISMISS_MS);
     }
   }, [dismiss]);

@@ -69,8 +69,8 @@ const navigate = jest.fn();
 // Demopage's part, as written there: onChatAsk (handleChatAsk) and
 // onInlineChatCard (appends {type: 'agent_ui', component}), the chat drawn by
 // ChatMessageList, and the overlay with the chat in front.
-function Page({chat, cardsInChat}) {
-  const [messages, setMessages] = React.useState([]);
+function Page({chat, cardsInChat, initial}) {
+  const [messages, setMessages] = React.useState(initial || []);
   const [askStates, setAskStates] = React.useState({});
   const onChatAsk = React.useCallback((event) => {
     const {askId, state, card} = event;
@@ -78,7 +78,7 @@ function Page({chat, cardsInChat}) {
     setMessages((prev) => overlayModule.chatMessagesAfterAsk(prev, event));
   }, []);
   const onInlineChatCard = React.useCallback((card) => {
-    setMessages((prev) => [...prev, {type: 'agent_ui', component: card, timestamp: new Date(), sender: 'agent'}]);
+    setMessages((prev) => overlayModule.chatMessagesAfterCard(prev, card));
   }, []);
   return (
     <>
@@ -99,7 +99,7 @@ function Page({chat, cardsInChat}) {
   );
 }
 
-function mount(chat = CHAT, cardsInChat = true) {
+function mount(chat = CHAT, cardsInChat = true, initial = undefined) {
   handlers = {};
   const rt = require('../../../services/realtimeService').default;
   // Every listener of a topic (the overlay and each card in the chat listen to the same
@@ -108,7 +108,7 @@ function mount(chat = CHAT, cardsInChat = true) {
     handlers[topic] = (handlers[topic] || []).concat(cb);
     return () => { handlers[topic] = (handlers[topic] || []).filter((f) => f !== cb); };
   });
-  const view = render(<Page chat={chat} cardsInChat={cardsInChat} />);
+  const view = render(<Page chat={chat} cardsInChat={cardsInChat} initial={initial} />);
   const fire = (topic, payload) => act(() => { (handlers[topic] || []).forEach((cb) => cb(payload)); });
   const send = (payload) => fire('agent.ui.update', payload);
   return {send, fire, switchTo: (c) => view.rerender(<Page chat={c} cardsInChat={cardsInChat} />)};
@@ -227,6 +227,111 @@ describe('a card in the chat closes when it is answered anywhere', () => {
     expect(inOverlay('Einstein')).toBe(false);
     switchTo(EINSTEIN);
     expect(inChat(c.reason)).toBe(false);
+  });
+});
+
+// rv_36c0's review of 17a3d4e2 (verdict_17a3d4e2.md, F1-F4).
+describe('a card closed without an answer is put off, not answered (F1)', () => {
+  const chatButton = (text) => Array.from(screen.getByTestId('chat').querySelectorAll('button'))
+    .find((b) => b.textContent.includes(text));
+
+  test('"Not now" puts the consent card off: no "Answered here.", nothing granted or declined', () => {
+    const api = require('../../../services/socialApi').consentApi;
+    const before = [api.grant.mock.calls.length, api.decline.mock.calls.length];
+    const {send} = mount();
+    send(consent());
+    fireEvent.click(chatButton('Not now'));
+    expect(screen.queryByTestId('chat-card-done')).toBeNull();
+    expect(screen.getByTestId('chat-card-put-off')).toBeInTheDocument();
+    expect([api.grant.mock.calls.length, api.decline.mock.calls.length]).toEqual(before);
+  });
+
+  test('the agent asking again (same msg_id) reopens the card in its row, answerable', () => {
+    const {send} = mount();
+    const c = consent();
+    send(c);
+    fireEvent.click(chatButton('Not now'));
+    send({...c});
+    expect(screen.queryByTestId('chat-card-put-off')).toBeNull();
+    expect(screen.getByTestId('chat').querySelectorAll('[data-testid="liquid-consent-grant"]')).toHaveLength(1);
+    expect(screen.getByTestId('chat').textContent.split(c.reason).length - 1).toBe(1);
+  });
+
+  test('granting is answering: the card says "Answered here."', async () => {
+    const {send} = mount();
+    send(consent());
+    await act(async () => { fireEvent.click(screen.getByTestId('liquid-consent-grant')); });
+    expect(screen.getByTestId('chat-card-done')).toBeInTheDocument();
+  });
+
+  test('a post preview\'s Cancel puts it off; it never says it was answered', () => {
+    const {send} = mount();
+    send({type: 'post_preview', msg_id: 'pp1', platform: 'x', content: 'Hello world'});
+    fireEvent.click(chatButton('Cancel'));
+    expect(screen.queryByTestId('chat-card-done')).toBeNull();
+    expect(screen.getByTestId('chat-card-put-off')).toBeInTheDocument();
+  });
+});
+
+describe('a card keeps its state with the saved chat (F2)', () => {
+  const row = (component, extra = {}) => ({type: 'agent_ui', component, timestamp: new Date(), sender: 'agent', ...extra});
+
+  test('a card answered before the reload still says so, with no buttons', () => {
+    const c = consent();
+    mount(CHAT, true, [row(c, {cardState: 'done'})]);
+    expect(screen.getByTestId('chat-card-done')).toBeInTheDocument();
+    expect(screen.queryByTestId('liquid-consent-grant')).toBeNull();
+  });
+
+  test('a restored open card and the same ask sent again are one card', () => {
+    const c = consent();
+    const {send} = mount(CHAT, true, [row(c)]);
+    send({...c});
+    expect(screen.getByTestId('chat').querySelectorAll('[data-testid="liquid-consent-grant"]')).toHaveLength(1);
+  });
+
+  test('chatMessagesAfterCard: a new card is a new row, the same card takes its row again, open', () => {
+    const {chatMessagesAfterCard} = overlayModule;
+    const a = {type: 'consent.request', msg_id: 'm1'};
+    const b = {type: 'consent.request', msg_id: 'm2'};
+    let rows = chatMessagesAfterCard([], a);
+    rows = chatMessagesAfterCard(rows, b);
+    rows = [{...rows[0], cardState: 'put_off'}, rows[1]];
+    rows = chatMessagesAfterCard(rows, {...a, reason: 'again'});
+    expect(rows).toHaveLength(2);
+    expect(rows[0].component.reason).toBe('again');
+    expect(rows[0].cardState).toBeUndefined();
+    const noId = chatMessagesAfterCard(rows, {type: 'cart'});
+    expect(noId).toHaveLength(3);
+  });
+});
+
+describe("another agent's ask does not vanish (F3)", () => {
+  afterEach(() => { jest.useRealTimers(); });
+
+  test('its notice stays past the notices\' 15 s until it is answered or opened', () => {
+    jest.useFakeTimers();
+    const {send, switchTo} = mount();
+    send(ask({prompt_id: '999', agent_id: '999', agent_name: 'Einstein'}));
+    act(() => { jest.advanceTimersByTime(6 * 60 * 1000); });
+    expect(inOverlay('Einstein asks you something')).toBe(true);
+    switchTo(EINSTEIN);
+    expect(inOverlay('Einstein asks you something')).toBe(false);
+  });
+});
+
+describe('a credential ask keeps its own card (F4)', () => {
+  test("a vault credential consent is not put into the chat", () => {
+    const {send} = mount();
+    const c = consent({consent_type: 'credential', scope: 'secret:OPENAI_API_KEY'});
+    send(c);
+    expect(inChat(c.reason)).toBe(false);
+    expect(inOverlay(c.reason)).toBe(true);
+  });
+
+  test('askHasSecret reads the vault\'s own test for a credential ask with no fields', () => {
+    expect(overlayModule.askHasSecret({type: 'consent.request', consent_type: 'credential', scope: 'secret:X'})).toBe(true);
+    expect(overlayModule.askHasSecret({type: 'consent.request', consent_type: 'data_access', scope: '*'})).toBe(false);
   });
 });
 
