@@ -190,7 +190,6 @@ function webSpeechMic(unprompted) {
 }
 
 const OPEN_MIC = true;
-const CLICKED = false;
 // What the person is typing in the chat box while the open mic hears the room.
 const TYPED = 'what I am typing';
 

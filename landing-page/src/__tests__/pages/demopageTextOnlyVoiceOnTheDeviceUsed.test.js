@@ -18,6 +18,11 @@
  * with the real guard and the real turn record; what is counted is the
  * page's tts.speak calls.
  */
+const {repeatsShownMessage} = require('../../constants/chatBubble');
+const clipPlayer = require('../../services/ttsClipPlayer');
+const {rememberOwnTurn} = require('../../utils/chatRetry');
+const guards = require('../../utils/ttsGuards');
+
 const fs = require('fs');
 const path = require('path');
 
@@ -30,11 +35,6 @@ const BRANCH = (() => {
   if (b < 0) throw new Error('the end of the text-only branch was not found');
   return SRC.slice(a, b);
 })();
-
-const guards = require('../../utils/ttsGuards');
-const {rememberOwnTurn} = require('../../utils/chatRetry');
-const {repeatsShownMessage} = require('../../constants/chatBubble');
-const clipPlayer = require('../../services/ttsClipPlayer');
 
 const TABLET_TURN = '0507de59-6788-4b36-8a07-7a1ffed3c5f3';
 
