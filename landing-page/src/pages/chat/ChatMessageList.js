@@ -4,6 +4,8 @@ import TypeWriterForSubtitle from './TypeWriterSubtitle';
 import hourglassAnimation from '../../assets/hourglass-lottie.json';
 import {OverlayContent, askClosedText, dismissAskEverywhere} from '../../components/AgentOverlay/AgentOverlay';
 import RelativeTime from '../../components/Common/RelativeTime';
+import {CONSENT_ANSWER_TYPES, answerCoversAsk} from '../../constants/consentAsks';
+import realtimeService from '../../services/realtimeService';
 import {isReplyMessage} from '../../utils/chatRetry';
 import {timeOf} from '../../utils/mergeRestoredMessages';
 import {formatTier} from '../../utils/tier';
@@ -212,6 +214,16 @@ function ElapsedTimer({active}) {
 // a form sent) it says so instead of offering its buttons again.
 function InlineAgentCard({component}) {
   const [done, setDone] = useState(false);
+  // A consent card answered anywhere (another device, or words in the chat:
+  // hevolve-66e6's #20-E) closes here too, on the overlay's own rule
+  // (constants/consentAsks.answerCoversAsk over the consent answer events).
+  useEffect(() => {
+    if (done || !component || component.type !== 'consent.request') return undefined;
+    const offs = CONSENT_ANSWER_TYPES.map((t) => realtimeService.on(t, (answer) => {
+      if (answerCoversAsk(answer, component)) setDone(true);
+    }));
+    return () => offs.forEach((off) => { if (typeof off === 'function') off(); });
+  }, [component, done]);
   if (done) {
     return (
       <div data-testid="chat-card-done" style={{opacity: 0.75}}>

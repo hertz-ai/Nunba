@@ -2089,6 +2089,21 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   // device, a network guest) closes its card here: HARTOS broadcasts the
   // answer to every device of the user (constants/consentAsks).
   const settleAsks = useCallback((answer) => {
+    // A consent card waiting for another agent's chat (cardsInChat) is done
+    // too, with its notification: it never comes into that chat answered.
+    const settled = pendingRef.current.filter((c) => c.type === 'consent.request'
+      && answerCoversAsk(answer, c));
+    if (settled.length) {
+      pendingRef.current = pendingRef.current.filter((c) => !settled.includes(c));
+      const notices = new Set(settled.map((c) => `waiting:${c.ask_id || c.msg_id}`));
+      const pointers = overlaysRef.current.filter((o) => notices.has(o.msg_id));
+      pointers.forEach((o) => {
+        clearTimeout(timersRef.current[o._id]);
+        delete timersRef.current[o._id];
+        forgetShowing(o._id);
+      });
+      if (pointers.length) setOverlays((prev) => prev.filter((o) => !pointers.includes(o)));
+    }
     setOverlays((prev) => {
       const gone = prev.filter((o) => o._type === 'consent.request'
         && answerCoversAsk(answer, o));

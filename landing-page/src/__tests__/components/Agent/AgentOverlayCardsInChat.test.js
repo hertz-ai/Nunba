@@ -102,10 +102,16 @@ function Page({chat, cardsInChat}) {
 function mount(chat = CHAT, cardsInChat = true) {
   handlers = {};
   const rt = require('../../../services/realtimeService').default;
-  rt.on = jest.fn((topic, cb) => { handlers[topic] = cb; return () => {}; });
+  // Every listener of a topic (the overlay and each card in the chat listen to the same
+  // consent answers).
+  rt.on = jest.fn((topic, cb) => {
+    handlers[topic] = (handlers[topic] || []).concat(cb);
+    return () => { handlers[topic] = (handlers[topic] || []).filter((f) => f !== cb); };
+  });
   const view = render(<Page chat={chat} cardsInChat={cardsInChat} />);
-  const send = (payload) => act(() => { handlers['agent.ui.update'](payload); });
-  return {send, switchTo: (c) => view.rerender(<Page chat={c} cardsInChat={cardsInChat} />)};
+  const fire = (topic, payload) => act(() => { (handlers[topic] || []).forEach((cb) => cb(payload)); });
+  const send = (payload) => fire('agent.ui.update', payload);
+  return {send, fire, switchTo: (c) => view.rerender(<Page chat={c} cardsInChat={cardsInChat} />)};
 }
 
 const inChat = (text) => screen.getByTestId('chat').textContent.includes(text);
@@ -188,6 +194,39 @@ describe('another agent\'s card is a notification that opens its chat', () => {
     switchTo(EINSTEIN);
     expect(inChat(c.reason)).toBe(true);
     expect(inOverlay(c.reason)).toBe(false);
+  });
+});
+
+describe('a card in the chat closes when it is answered anywhere', () => {
+  // hevolve-66e6's #20-E design (cards_answered_by_words.md): words in the chat, or another
+  // device, can answer a card; the page learns it from the existing answer events only.
+  test('a consent card in the chat says it was answered once the consent is granted', () => {
+    const {send, fire} = mount();
+    const c = consent();
+    send(c);
+    expect(inChat(c.reason)).toBe(true);
+    fire('consent.granted', {consent_type: 'data_access', scope: '*'});
+    expect(screen.getByTestId('chat-card-done')).toBeInTheDocument();
+    expect(inChat(c.reason)).toBe(false);
+  });
+
+  test('an answer for another consent leaves the card open', () => {
+    const {send, fire} = mount();
+    const c = consent();
+    send(c);
+    fire('consent.granted', {consent_type: 'camera', scope: '*'});
+    expect(inChat(c.reason)).toBe(true);
+    expect(screen.queryByTestId('chat-card-done')).toBeNull();
+  });
+
+  test('another agent\'s consent card answered meanwhile does not come into its chat', () => {
+    const {send, fire, switchTo} = mount();
+    const c = consent({agent_id: '999', prompt_id: '999', agent_name: 'Einstein'});
+    send(c);
+    fire('consent.granted', {consent_type: 'data_access', scope: '*', agent_id: '999'});
+    expect(inOverlay('Einstein')).toBe(false);
+    switchTo(EINSTEIN);
+    expect(inChat(c.reason)).toBe(false);
   });
 });
 
