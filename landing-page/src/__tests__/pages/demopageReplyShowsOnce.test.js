@@ -50,7 +50,7 @@ const TEXT_MODE = cut('      if (isTextMode) {', '      const hasText = !!extrac
 const TEXT_ONLY = cut('      if (hasText && !hasAudio) {', '      if (hasAudio) {');
 const WITH_AUDIO = cut('      if (hasAudio) {', '      if (parsed.page_image_url) {');
 const REPLY = `${cut('if (!cardConsumedText && !replyPushed && responseText) {',
-  '} else if (!cardConsumedText && !replyPushed && !notAddressed) {')}}`;
+  '} else if (!cardConsumedText && !replyPushed) {')}}`;
 const MIRROR = cut('    return subscribeChatNew((row) => {', '\n  }, []);');
 // The page's other turns that end with a /chat reply: an autonomous creation
 // step (CREATE), the new agent's auto-executed task and a plan run of the

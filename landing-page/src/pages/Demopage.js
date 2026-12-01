@@ -4960,8 +4960,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               // Local | Hybrid | Hive from the toggle: a Hive turn runs here
               // first and escalates (HARTOS speculative_dispatcher).
               intelligence_preference: intelligencePreference,
-              // Heard by the mic the page opened, nobody clicked: HARTOS
-              // (addressee) answers or stays silent from context.
+              // Heard by the mic the page opened, nobody clicked: a turn like a
+              // typed one.  HARTOS reads the mark only so it never answers an
+              // open-mic final "send the same message again".
               ...(openMic ? { open_mic: true } : {}),
             });
             // isRequestInFlight is cleared below, once the reply (or the
@@ -5147,18 +5148,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // no_content: the reply is pushed to this window later, as on the
             // cloud path, so the turn stays open for it (awaitPushedReply).
             const replyPushed = resultData.status === 'no_content';
-            // An open-mic turn the agent (HARTOS addressee) judged not meant
-            // for it: no reply, no voice, no failure.  The person's bubble
-            // stays, marked heard (shown muted, HEARD_NOT_FOR_ME), so the
-            // whole session is kept and the page shows what the agent decided.
-            const notAddressed = openMic && resultData.not_addressed === true;
-            if (openMic && !notAddressed) takeHeardTurnRef.current(msgId);
-            if (notAddressed) {
-              console.log('[STT] open mic: turn judged not addressed, no reply');
-              updateMessageStatus(msgId, {
-                status: 'sent', error: null, heard: true, heardReason: resultData.reason || '',
-              });
-            }
+            // An open-mic final is a turn of the person's session, like a typed
+            // message (owner 2026-11-30 / 12-01: no "is this for me?" judge).
+            // Its reply is HARTOS taking it up, so it takes the current turn.
+            if (openMic) takeHeardTurnRef.current(msgId);
             if (!cardConsumedText && !replyPushed && responseText) {
               const assistantMessage = {
                 type: 'assistant',
@@ -5266,7 +5259,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   logger.warn('[TTS] local-reply speak failed:', err?.message || err);
                 });
               }
-            } else if (!cardConsumedText && !replyPushed && !notAddressed) {
+            } else if (!cardConsumedText && !replyPushed) {
               // A 200 with no text and no card: say so on the message
               // rather than end the turn with nothing on screen.
               updateMessageStatus(msgId, { status: 'failed', error: EMPTY_REPLY_REASON });

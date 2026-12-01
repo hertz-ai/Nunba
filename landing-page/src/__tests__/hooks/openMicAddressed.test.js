@@ -10,8 +10,11 @@
  * not sent").  Owner 2026-11-24/25: "Saying Nunba for a speech therapy agent
  * is not gonna work", "mic is on by default is the design".  So the page
  * gates nothing: every final goes through the same send as a clicked mic,
- * marked open_mic, and HARTOS (integrations/audio/addressee) decides from
- * context whether the agent answers or stays silent (not_addressed).
+ * marked open_mic.  From 11-25 to 12-01 HARTOS then judged whether it was
+ * meant for the agent (not_addressed) and the page showed the bubble muted,
+ * "Heard - not for me".  Owner 2026-11-30 19:34 IST agreed that judge goes,
+ * and 2026-12-01 asked why it was still there: every open-mic final is now a
+ * turn of the person's session, handled exactly like a typed message.
  * A mic the person clicked open is unchanged: everything they say is sent,
  * unmarked.
  *
@@ -19,7 +22,7 @@
  *   - the helpers in hooks/useSpeechRecognition.js, called directly;
  *   - Demopage's own handlers, RUN, not read: the Whisper tier's onmessage,
  *     the Web Speech tier's onresult, handleSend's open-mic mark and its
- *     silent reply, the STT-ready poll and the "Hey Nunba" listener.
+ *     reply, the STT-ready poll and the "Hey Nunba" listener.
  *     Demopage is too large to render in a unit test, so each handler's real
  *     text is cut out of the page (between the markers below) and executed
  *     with the page's state stubbed.  A changed handler changes what these
@@ -30,9 +33,13 @@
  *
  *   npx react-scripts test --watchAll=false src/__tests__/hooks/openMicAddressed.test.js
  */
+const speechHook = require('../../hooks/useSpeechRecognition');
+
 const {
-  addressedToNunba, micTurnText, OPEN_MIC_CUE, HEARD_NOT_FOR_ME, hearsAgentVoice, agentVoiceTailMs,
-} = require('../../hooks/useSpeechRecognition');
+  addressedToNunba, micTurnText, OPEN_MIC_CUE, hearsAgentVoice, agentVoiceTailMs,
+} = speechHook;
+const {EMPTY_REPLY_REASON} = require('../../utils/chatRetry');
+const {repeatsShownMessage} = require('../../constants/chatBubble');
 
 const fs = require('fs');
 const path = require('path');
@@ -323,69 +330,94 @@ describe('handleSend carries the open-mic mark and its own words', () => {
   });
 });
 
-describe('a turn the agent did not take shows as heard, and is silent', () => {
+// Owner 2026-11-30 19:34 IST: the "is this for me?" judge and the "Heard - not
+// for me" row go; 2026-12-01: "i still see Heard - not for me, i thought we
+// already removed as per yesterday's discussion".  Until then an open-mic
+// final HARTOS judged not addressed got no reply, kept the turn it was in, and
+// its bubble was marked heard (shown muted).  Now the page reads no such
+// verdict: an open-mic final's reply is handled exactly as a typed turn's.
+// handleSend's reply code, from the no_content check to the auto-save, is cut
+// out of the page and run for both kinds of turn with the same reply.
+describe('an open-mic final is a turn like a typed one (owner 2026-11-30 / 12-01)', () => {
   function reply(openMic, resultData) {
-    const block = cut(SRC, 'const notAddressed = openMic && resultData.not_addressed === true;',
-      'if (!cardConsumedText && !replyPushed && responseText) {');
+    const block = cut(SRC, "const replyPushed = resultData.status === 'no_content';",
+      '// Auto-save after each response');
     const page = pageStubs();
-    let messages = [{ messageId: 'm1', type: 'user', content: 'say ball', status: 'sent' },
-      { messageId: 'm0', type: 'assistant', content: 'Say ball.' }];
-    // Demopage's own updateMessageStatus: merge the updates into that bubble.
-    const updateMessageStatus = (id, updates) => {
-      messages = messages.map((m) => (m.messageId === id ? { ...m, ...updates } : m));
+    const taken = [];
+    // The person's bubble, already marked sent when the reply arrived.
+    let messages = [{ messageId: 'm1', type: 'user', content: 'say ball', status: 'sent', error: null }];
+    const scope = {
+      openMic, resultData, msgId: 'm1',
+      responseText: resultData.text || resultData.response,
+      cardConsumedText: false,
+      turnAgent: { prompt_id: '355' },
+      takeHeardTurnRef: { current: (id) => { taken.push(id); } },
+      // Demopage's own updateMessageStatus: merge the updates into that bubble.
+      updateMessageStatus: (id, updates) => {
+        messages = messages.map((m) => (m.messageId === id ? { ...m, ...updates } : m));
+      },
+      setMessages: (v) => { messages = typeof v === 'function' ? v(messages) : v; },
+      repeatsShownMessage,
+      setShouldScroll: () => {},
+      shouldSpeakLocalReply: () => false,
+      ttsEnabled: false,
+      tts: { isAvailable: false, speak: () => Promise.resolve() },
+      isDraftReply: () => false,
+      hasServerAudioPayload: () => false,
+      realtimeService: { connected: true },
+      logger: { log: () => {}, warn: () => {} },
+      console: page.console,
+      EMPTY_REPLY_REASON,
     };
+    const names = Object.keys(scope);
     // eslint-disable-next-line no-new-func
-    const notAddressed = new Function('openMic', 'resultData', 'msgId', 'updateMessageStatus', 'console',
-      `${block}\nreturn notAddressed;`,
-    )(openMic, resultData, 'm1', updateMessageStatus, page.console);
-    return { notAddressed, messages, logs: page.logs };
+    new Function(...names, block)(...names.map((n) => scope[n]));
+    // The reply bubble's clock is the only thing that differs run to run.
+    const rows = messages.map(({ timestamp, ...row }) => row);
+    return { rows, taken, logs: page.logs };
   }
 
-  test('an open-mic turn judged not addressed keeps its bubble, marked heard with the reason, and logs it', () => {
-    const { notAddressed, messages, logs } = reply(true,
-      { text: '', addressed: false, not_addressed: true, reason: 'talking to the audience' });
-    expect(notAddressed).toBe(true);
-    expect(messages.map((m) => m.messageId)).toEqual(['m1', 'm0']);
-    expect(messages[0]).toMatchObject({
-      status: 'sent', error: null, heard: true, heardReason: 'talking to the audience',
-    });
-    expect(messages[1].heard).toBeUndefined();
-    expect(logs).toEqual(['[STT] open mic: turn judged not addressed, no reply']);
+  test('a reply with words: the open-mic final takes the turn, and the rows match a typed turn\'s', () => {
+    const said = { text: 'Say ball with me.' };
+    const open = reply(true, said);
+    const typed = reply(false, said);
+    expect(open.taken).toEqual(['m1']);
+    expect(typed.taken).toEqual([]);
+    expect(open.rows).toEqual(typed.rows);
+    expect(open.rows.map((m) => [m.type, m.content])).toEqual([
+      ['user', 'say ball'], ['assistant', 'Say ball with me.']]);
   });
 
-  test('a clicked turn is never marked heard by the flag', () => {
-    const { notAddressed, messages } = reply(false, { text: '', not_addressed: true });
-    expect(notAddressed).toBe(false);
-    expect(messages.every((m) => m.heard === undefined)).toBe(true);
+  test.each([
+    ['no words', ''],
+    ['words', 'Say ball with me.'],
+  ])('a reply that still says not_addressed (%s) is read as any reply: the turn is taken, nothing is marked heard', (_n, text) => {
+    const said = { text, addressed: false, not_addressed: true, reason: 'talking to the audience' };
+    const open = reply(true, said);
+    const typed = reply(false, said);
+    expect(open.taken).toEqual(['m1']);
+    expect(open.rows).toEqual(typed.rows);
+    expect(open.rows.some((m) => 'heard' in m || 'heardReason' in m)).toBe(false);
+    expect(open.logs).toEqual([]);
   });
 
-  test('no reply bubble, no voice, no failure for a turn the agent did not take', () => {
-    // The reply bubble and its speech live only in the branch that has words;
-    // a not-addressed answer has none ('' text), and the heard block speaks
-    // nothing.
-    const heard = cut(SRC, 'const notAddressed = openMic && resultData.not_addressed === true;',
-      'if (!cardConsumedText && !replyPushed && responseText) {');
-    expect(heard).not.toMatch(/speak|assistantMessage/);
-    const withWords = cut(SRC, 'if (!cardConsumedText && !replyPushed && responseText) {',
-      '} else if (!cardConsumedText && !replyPushed && !notAddressed) {');
-    expect(withWords).toContain('shouldSpeakLocalReply(');
-    expect(SRC).toContain('} else if (!cardConsumedText && !replyPushed && !notAddressed) {');
-  });
-});
-
-describe('the chat list shows a heard bubble muted, tagged', () => {
-  const LIST = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'chat', 'ChatMessageList.js'), 'utf8');
-
-  test('the tag is one constant, plain words', () => {
-    expect(HEARD_NOT_FOR_ME).toBe('Heard - not for me');
+  test('an empty reply says so on the bubble, for an open-mic final as for a typed turn', () => {
+    const open = reply(true, { text: '', not_addressed: true });
+    expect(open.rows).toEqual([{ messageId: 'm1', type: 'user', content: 'say ball',
+      status: 'failed', error: EMPTY_REPLY_REASON }]);
   });
 
-  test('a heard bubble renders the tag and is muted', () => {
-    expect(LIST).toContain("import {HEARD_NOT_FOR_ME} from '../../hooks/useSpeechRecognition';");
-    expect(cut(LIST, '{message.heard && (', ')}')).toContain('{HEARD_NOT_FOR_ME}');
-    expect(LIST).toContain('opacity: message.heard ? 0.6 : undefined,');
+  test('the page reads no not-addressed verdict and writes no heard mark', () => {
+    expect(SRC).not.toMatch(/not_addressed|notAddressed|heardReason|heard: true/);
+  });
+
+  test('no "Heard - not for me" tag is left to show', () => {
+    expect(speechHook.HEARD_NOT_FOR_ME).toBeUndefined();
   });
 });
+
+// How the chat list draws a row the open mic heard is pinned by rendering it:
+// __tests__/chat/ChatMessageList.test.js ("a row the open mic heard ...").
 
 describe('the cue says the mic is on, and asks for no keyword', () => {
   test('no "Nunba" in the cue', () => {

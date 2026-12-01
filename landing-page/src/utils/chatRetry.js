@@ -98,10 +98,11 @@ export function startTurn(currentTurnRef) {
 }
 
 // An open-mic final is minted as a turn of this page but takes the current
-// turn only once HARTOS treats it as one (its first trace or clip, or a reply
-// that is not not_addressed): promoteHeardTurn.  Until then the turn the
-// person is in stays current, so its reply keeps playing and is not skipped
-// as "another turn's clip".  Live 2026-11-27/28: 515 clips reached the page,
+// turn only once HARTOS takes it up (its first trace or clip, or its reply):
+// promoteHeardTurn.  Every final is a turn (owner 2026-11-30 / 12-01: no "is
+// this for me?" judge), but one heard while a turn runs is kept and runs when
+// that turn is done.  Until then the turn the person is in stays current, so
+// its reply keeps playing and is not skipped as "another turn's clip".  Live 2026-11-27/28: 515 clips reached the page,
 // 27 played, 276 were skipped that way (audit K6; review rv_gaps B).  Every
 // minted id carries a sequence number, and a final is promoted only when it
 // was minted after the turn that is current then, so a late answer to an

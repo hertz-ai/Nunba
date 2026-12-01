@@ -222,8 +222,11 @@ function cutPage(start, end) {
   return SRC.slice(a, b);
 }
 
-const SWITCHER = cutPage('  const handleButtonClick = (chat) => {',
-  '  useEffect(() => {\n    // Auto-scroll to bottom whenever messages change');
+// handleButtonClick, up to its own closing line: the first `};` at the
+// component's indent after it opens.  It used to end at the next effect
+// (the auto-scroll), which da7d5326 / 1e96c148 / aa66cae8 rewrote, so the
+// cut no longer depends on what comes after the handler.
+const SWITCHER = `${cutPage('  const handleButtonClick = (chat) => {', '\n  };\n')}\n  };`;
 // The cloud create form's handler (handleCreateAgentSubmit) is gone: the form makes
 // the agent on this desktop (owner 2026-11-28), and the new agent's page is reached
 // at the end of its build (BUILD_DONE below; createFormMakesTheAgentHere.test.js).

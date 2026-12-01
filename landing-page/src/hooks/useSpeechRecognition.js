@@ -279,8 +279,9 @@ export function addressedToNunba(text) {
 // speech only after the word "Nunba" (11-03, after room speech became agent
 // turns).  Owner 2026-11-24/25: the mic is on by default, and whether speech
 // was meant for the agent is worked out from context, not a keyword.  So the
-// page sends it marked as heard by the open mic, and HARTOS (addressee)
-// decides whether the agent answers or stays silent.
+// page sends it marked as heard by the open mic, and since 2026-12-01 (owner:
+// no "is this for me?" judge) every such final is a turn of the person's
+// session, like a typed message.
 export function micTurnText(said) {
   return String(said || '').trim() || null;
 }
@@ -288,11 +289,6 @@ export function micTurnText(said) {
 // What the person is told when the page opens the mic by itself: that it is
 // on.  It used to say 'Start with "Nunba" to talk to me.'
 export const OPEN_MIC_CUE = 'The microphone is on. I\'m listening.';
-
-// The tag on a person's bubble the open mic heard and the agent judged not
-// meant for it (HARTOS addressee): the words stay in the chat, muted, so the
-// whole session is kept, and the agent did not answer them.
-export const HEARD_NOT_FOR_ME = 'Heard - not for me';
 
 // What the person is told when a mic's speech socket did not come back, so the
 // button never shows a mic that hears nothing (owner 2026-11-24, "I see stop

@@ -104,7 +104,7 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
     expect(SRC).toMatch(/const msgId = openMic \? mintHeardTurn\(\) : startTurn\(requestIdRef\);\s*\n\s*if \(!openMic\) setRequestId\(msgId\);/);
   });
 
-  test('its clip, its first trace and its addressed reply each promote it', () => {
+  test('its clip, its first trace and its reply each promote it', () => {
     const player = SRC.indexOf('const playPushedTts = useCallback(');
     const guard = SRC.indexOf('shouldPlayPushedClip(data, requestIdRef.current', player);
     const clip = SRC.indexOf('takeHeardTurnRef.current(data.request_id)', player);
@@ -116,7 +116,10 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
     expect(trace).toBeGreaterThan(-1);
     expect(trace).toBeLessThan(traceGate);     // before the trace is judged
 
-    expect(SRC).toMatch(/if \(openMic && !notAddressed\) takeHeardTurnRef\.current\(msgId\);/);
+    // Owner 2026-11-30 / 12-01: no open-mic final is judged not addressed,
+    // so its /chat reply always takes the turn, as a typed send's does.
+    expect(SRC).toMatch(/if \(openMic\) takeHeardTurnRef\.current\(msgId\);/);
+    expect(SRC).not.toMatch(/notAddressed|not_addressed/);
 
     // rv_voice on 873f5a06: a send's clip and text name the turn with a
     // send mark after it ('<turn>-intermediate-<n>'), so the exact id never
@@ -146,8 +149,8 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
   });
 
   test('a pipeline status line does not promote it', () => {
-    // Status stages are published before the agent has judged who was
-    // spoken to; only its own reasoning, a clip or an addressed reply count.
+    // Status stages are published before the agent has taken the turn up;
+    // only its own reasoning, a clip or its reply count.
     const status = SRC.indexOf('parsed.action === CHAT_ACTION_STATUS');
     const thinking = SRC.indexOf('parsed.action === CHAT_ACTION_THINKING');
     expect(SRC.slice(status, thinking)).not.toMatch(/promoteHeardTurn|takeHeardTurnRef/);
