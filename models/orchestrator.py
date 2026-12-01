@@ -524,7 +524,8 @@ class STTLoader(ModelLoader):
     """Loader for STT models (faster-whisper, lazy-loaded on first use)."""
 
     def download(self, entry: ModelEntry) -> bool:
-        """Install faster-whisper + CUDA torch if needed."""
+        """Install faster-whisper + CUDA torch if needed, then fetch the
+        model's weights.  True only when the weights are on disk."""
         try:
             from integrations.service_tools.model_catalog import backend_requires_torch
 
@@ -560,6 +561,26 @@ class STTLoader(ModelLoader):
                     logger.warning(f"faster-whisper install failed: {result.stderr[:200]}")
                     return False
             logger.info("STT dependencies ready (faster-whisper + CUDA torch)")
+            # The weights themselves.  This step used to end at the line
+            # above: "Download complete, 100%" with no model fetched
+            # (measured 2026-11-29, stt-faster-whisper-large, five seconds,
+            # only 'base' and 'small' on disk).  HARTOS's one fetch of a
+            # faster-whisper repo answers from the cache, so "complete"
+            # means the weights are on disk.  An entry that is not a
+            # faster-whisper size (sherpa) is fetched by HARTOS on first
+            # use, as before.
+            from integrations.service_tools.whisper_tool import (
+                _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
+                fetch_faster_whisper,
+            )
+            size = _CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            if size is None:
+                return True
+            if not fetch_faster_whisper(size):
+                logger.error("STT download: faster-whisper '%s' is not on "
+                             "disk after its fetch", size)
+                return False
+            logger.info("STT download: faster-whisper '%s' is on disk", size)
             return True
         except Exception as e:
             logger.error(f"STT download failed: {e}")
@@ -624,11 +645,25 @@ class STTLoader(ModelLoader):
             entry.error = str(e)
 
     def is_loaded(self, entry: ModelEntry) -> bool:
+        """True only for the row the live speech worker holds.
+
+        This used to answer "is the worker alive" for every speech row, so
+        a reconcile while speech ran marked all of them loaded.  A loaded
+        row always fits and scores first, so the chooser then picked
+        large-v3 with no room for it, and since HARTOS db25bf748 that pick
+        is fetched in the background: an unasked 3.1 GB download
+        (review rv_sttfetch, 2026-11-29).  The worker holds one
+        faster-whisper size (whisper_tool._stt_worker_size); a row that is
+        not a faster-whisper size is never the one it holds.
+        """
         try:
-            from integrations.service_tools.whisper_tool import _stt_tool
-            return _stt_tool.is_alive()
+            from integrations.service_tools import whisper_tool
         except ImportError:
             return False
+        if not whisper_tool._stt_tool.is_alive():
+            return False
+        size = whisper_tool._CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+        return size is not None and size == whisper_tool._stt_worker_size
 
     def is_downloaded(self, entry: ModelEntry) -> bool:
         """True when THIS row's model is on disk and its engine imports.
@@ -825,7 +860,28 @@ class VLMLoader(ModelLoader):
                 _hie._vision_service = svc
         return svc
 
+    #: The row that IS the 0.8B caption server (HARTOS populate_vlm_catalog): its load and
+    #: unload start and stop that server (LlamaConfig.start/stop_caption_server), and it is
+    #: loaded exactly while the server serves.  The camera pipeline (VisionService) is not
+    #: this row's process: unloading the row used to stop VisionService and leave the
+    #: server up (2026-11-29 15:57 IST), so a swap of this row freed nothing.
+    CAPTION_ROW = 'vlm-qwen08b'
+
+    def unload_stops_only_this_row(self, entry: ModelEntry) -> bool:
+        """The caption row's unload stops its server on its port and nothing else (the camera
+        pipeline keeps running), so HARTOS's lifecycle may unload that row through this loader
+        (model_lifecycle._do_unload, design 1125 M5): a swap of it then frees its VRAM.  Any other
+        vlm row's unload stops VisionService, which is not one row's process."""
+        return entry.id == self.CAPTION_ROW
+
+    @staticmethod
+    def _caption_port() -> int:
+        from llama.llama_config import LlamaConfig
+        return LlamaConfig._caption_server_port()
+
     def load(self, entry: ModelEntry, run_mode: str) -> bool:
+        if entry.id == self.CAPTION_ROW:
+            return self._load_caption_server(entry, run_mode)
         svc = self._get_service()
         if svc is None:
             entry.loaded = False
@@ -846,7 +902,65 @@ class VLMLoader(ModelLoader):
             entry.error = str(e)
             return False
 
+    def _load_caption_server(self, entry: ModelEntry, run_mode: str = 'gpu') -> bool:
+        """Start the 0.8B caption server on its port (idempotent: a serving server is
+        reused).  The camera pipeline is started too when it is not running, as a load
+        of this row always did (its backend then uses the server).
+
+        start_caption_server has no CPU mode: where it puts the layers on the GPU (the
+        same condition its command line uses), a fit that said "not on the GPU" is a
+        refusal, not a start that squeezes the main model off the GPU."""
+        from llama.llama_config import LlamaConfig
+        try:
+            cfg = LlamaConfig()
+            on_gpu = bool(cfg.config.get('use_gpu', True)
+                          and getattr(cfg.installer, 'binary_supports_gpu', False)
+                          and getattr(cfg.installer, 'gpu_available', None) == 'cuda')
+            if on_gpu and run_mode != 'gpu' and not self.is_loaded(entry):
+                entry.loaded = False
+                entry.error = 'No GPU room for the caption server'
+                logger.info(f"Caption server not started: no GPU room ({run_mode})")
+                return False
+            ok = cfg.start_caption_server(port=self._caption_port())
+        except Exception as e:
+            logger.error(f"Caption server start failed: {e}")
+            ok = False
+        if not ok:
+            entry.loaded = False
+            entry.error = entry.error or 'Caption server did not start'
+            return False
+        entry.loaded = True
+        entry.error = None
+        svc = self._get_service()
+        if svc is not None and not getattr(svc, '_running', False):
+            try:
+                svc.start(mode='lite')
+            except Exception as e:
+                logger.warning(f"Caption server up; the camera pipeline did not start: {e}")
+        logger.info(f"Caption server loaded ({entry.id}, port {self._caption_port()})")
+        return True
+
     def unload(self, entry: ModelEntry) -> None:
+        if entry.id == self.CAPTION_ROW:
+            # Only the server: the camera pipeline keeps taking frames, and its next
+            # caption asks for this row again through the orchestrator.
+            from llama.llama_config import LlamaConfig
+            try:
+                LlamaConfig().stop_caption_server(port=self._caption_port())
+            except Exception as e:
+                logger.warning(f"Caption server stop failed: {e}")
+            # Unloaded only once the server no longer answers: a stop that could
+            # not act (macOS without root cannot read the socket table; another
+            # user's process) must not mark the row unloaded while :8081 serves,
+            # the 15:57 symptom again (review rv_capstop nit 3).
+            if self.is_loaded(entry):
+                entry.error = 'Caption server is still serving after the stop'
+                logger.warning(f"Caption server still serving after the stop ({entry.id})")
+                return False    # ModelOrchestrator.unload keeps the row loaded
+            entry.loaded = False
+            entry.error = None
+            logger.info(f"Caption server unloaded ({entry.id})")
+            return True
         svc = self._get_service()
         if svc is None:
             entry.loaded = False
@@ -880,7 +994,17 @@ class VLMLoader(ModelLoader):
         ``integrations.vision.get_vision_service()`` because it
         lazy-instantiates the service.  We only return True when a
         VisionService has *already* been created and is marked running.
+
+        The caption row (CAPTION_ROW) is loaded exactly while its server
+        answers /health 200 (HARTOS lightweight_backend._health_ok, the one
+        health probe of a local vision server).
         """
+        if entry.id == self.CAPTION_ROW:
+            try:
+                from integrations.vision.lightweight_backend import _health_ok
+                return _health_ok(f'http://127.0.0.1:{self._caption_port()}')
+            except Exception:
+                return False
         # Prefer hart_intelligence_entry's module-level _vision_service
         # if the module is already imported (no fresh import).
         hie = sys.modules.get('hart_intelligence_entry')
