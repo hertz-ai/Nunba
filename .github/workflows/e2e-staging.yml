@@ -85,7 +85,10 @@ jobs:
         # routes 404'd because the blueprint pass hadn't finished.  Poll
         # /backend/health (the canonical bundled route, line 3496) until
         # it returns 200 — that's the earliest signal that Flask's
-        # post-bind setup is complete and other routes are registered.
+        # post-bind setup is complete and main.py's own routes are
+        # registered.  It says nothing about HARTOS's routes (/api/social/*,
+        # /api/hive/session/*), which HARTOS's bootstrap thread registers
+        # later; the probe script waits for those itself (its step 0b).
         run: |
           for i in $(seq 1 36); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5000/backend/health 2>/dev/null || echo 000)
