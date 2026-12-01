@@ -15,6 +15,13 @@
  * The holds that are routing, not busy, stay: the local engine's boot grace
  * and the agent list still loading (pagesSourceShape.test.js pins the drain).
  *
+ * Only an agent's conversation has a running turn to join: HARTOS admits a
+ * turn, one at a time, only when it carries an agent id
+ * (hart_intelligence_entry._admit_chat_turn).  The default assistant's sends
+ * carry none (0, as does an orphan ghost's), so a second one would run beside
+ * the first.  There the page keeps its old hold: up to 10 s after the last
+ * send while that answer is coming (review rv_4c0b F2).
+ *
  * handleSend's lines up to the routing are cut out of Demopage.js and run as
  * written, with the page's state stubbed (the pattern of
  * openMicAddressed.test.js): a send that passes them goes on to be routed and
@@ -36,6 +43,13 @@ function cut(start, end) {
 const HEAD = '  const handleSend = async (how) => {';
 const UNTIL_ROUTING = cut(HEAD, '    // The agent this turn goes to.').replace(HEAD, '');
 
+// An agent's conversation, the default local assistant (no agent id), and an
+// orphan ghost (an agent whose prompt is gone: it sends as the default).
+const AGENT = {prompt_id: 95568353503, type: 'local', name: 'Speech Buddy'};
+const DEFAULT_ASSISTANT = {id: 'local_assistant', type: 'local', name: 'Nunba'};
+const ORPHAN = {prompt_id: 77, type: 'orphan', name: 'Gone agent'};
+const BUSY_1S = {loading: true, lastMessageSentAtRef: {current: Date.now() - 1000}};
+
 // The person types `text` and presses send, with the page in `state`.
 function send(text, state) {
   const out = {queued: [], goesOn: false};
@@ -44,6 +58,7 @@ function send(text, state) {
     inputMessage: text,
     fileUrl: null, userImage: null,
     loading: false, engineReady: true, agentsLoading: false,
+    currentAgent: AGENT,
     lastMessageSentAtRef: {current: 0}, chatMountAtRef: {current: 0},
     ENGINE_BOOT_GRACE_MS: 20000,
     window: {location: {origin: 'http://localhost:5000', pathname: '/local'}},
@@ -65,9 +80,35 @@ function send(text, state) {
 
 describe('a message sent while the agent is busy', () => {
   test('goes to the server at once, one second after the last send, while its answer is still coming', () => {
-    const page = send('and a cat', {loading: true, lastMessageSentAtRef: {current: Date.now() - 1000}});
+    const page = send('and a cat', {...BUSY_1S, currentAgent: AGENT});
 
     expect(page.queued).toEqual([]);
+    expect(page.goesOn).toBe(true);
+  });
+
+  test.each([
+    ['the default assistant', DEFAULT_ASSISTANT],
+    ['the default assistant, its id 0', {...DEFAULT_ASSISTANT, prompt_id: 0}],
+    ['an orphan ghost, which sends as the default', ORPHAN],
+  ])('to %s waits, as before: there is no running turn to join', (_name, agent) => {
+    const page = send('and a cat', {...BUSY_1S, currentAgent: agent});
+
+    expect(page.goesOn).toBe(false);
+    expect(page.queued.map((m) => m.text)).toEqual(['and a cat']);
+  });
+
+  test('to the default assistant goes at once more than 10 s after the last send, as before', () => {
+    const page = send('and a cat', {loading: true, currentAgent: DEFAULT_ASSISTANT,
+                                    lastMessageSentAtRef: {current: Date.now() - 11000}});
+
+    expect(page.queued).toEqual([]);
+    expect(page.goesOn).toBe(true);
+  });
+
+  test('to the default assistant goes at once when no answer is coming', () => {
+    const page = send('and a cat', {currentAgent: DEFAULT_ASSISTANT,
+                                    lastMessageSentAtRef: {current: Date.now() - 1000}});
+
     expect(page.goesOn).toBe(true);
   });
 

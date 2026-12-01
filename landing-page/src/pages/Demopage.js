@@ -4765,12 +4765,23 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     //     still within the boot-grace window after mount; OR
     //   - the agent list is still loading (agentsLoading, below).
     //
-    // Never because an earlier message's answer is still coming (`loading`):
-    // a message sent while the agent is busy goes to the server at once, and
-    // HARTOS reads it in the running turn's next model call (hartos.helper
-    // .joins_kept_words; owner 2026-12-01: "add it part of its next request
-    // to LLM while still processing previous message").  The page held it
-    // for up to 10 s after the earlier send, so it reached HARTOS late.
+    // Not because an earlier message's answer is still coming (`loading`) in
+    // an agent's conversation: a message sent while that agent is busy goes
+    // to the server at once, and HARTOS reads it in the running turn's next
+    // model call (hartos.helper.joins_kept_words; owner 2026-12-01: "add it
+    // part of its next request to LLM while still processing previous
+    // message").  The page held it for up to 10 s after the earlier send, so
+    // it reached HARTOS late.
+    //
+    // Only an agent's conversation has a running turn to join: HARTOS admits
+    // turns one at a time only when they carry an agent id
+    // (hart_intelligence_entry._admit_chat_turn).  A send to the default
+    // assistant carries none (promptIdForBackend: 0, an orphan ghost's too),
+    // so it keeps the old hold, up to 10 s after the earlier send while that
+    // answer is coming; without it two turns would run side by side (review
+    // rv_4c0b F2).  Only after a real send (lastMessageSentAtRef > 0): the
+    // page's first `loading` covers onboarding and auth, not a chat in flight,
+    // and must not trap the first click.
     //
     // engineReady is realtime-reconciled (hooks/useLocalEngineReady.js), NOT
     // sticky-true: on a box whose llama.cpp needs a GPU-binary upgrade,
@@ -4787,7 +4798,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // once the agent is chosen.
     const withinEngineBootGrace =
       Date.now() - chatMountAtRef.current < ENGINE_BOOT_GRACE_MS;
+    // The agent id a send to `agent` carries to HARTOS: 0 for the default
+    // assistant and for an orphan ghost, whose prompt is gone (the send
+    // below routes it as the default local agent).
+    const promptIdForBackend = (agent) =>
+      (agent?.type === 'orphan' || agent?._isOrphan) ? 0 : (agent?.prompt_id ?? 0);
+    const noTurnToJoin = !promptIdForBackend(currentAgent);
     if (
+      (noTurnToJoin && loading && lastMessageSentAtRef.current > 0 &&
+        Date.now() - lastMessageSentAtRef.current < 10000) ||
       (!engineReady && withinEngineBootGrace) ||
       agentsLoading
     ) {
@@ -4938,7 +4957,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // backend's "is this a real custom agent?" check
             // (chatbot_routes.py:2427-2439) doesn't try to read a
             // non-existent prompt file at PROMPTS_DIR/{prompt_id}.json.
-            const _promptIdForBackend = _isOrphan ? 0 : (turnAgent?.prompt_id ?? 0);
+            const _promptIdForBackend = promptIdForBackend(turnAgent);
             const localResult = await chatApi.chat({
               text: turnText,
               user_id: effectiveUserId,
