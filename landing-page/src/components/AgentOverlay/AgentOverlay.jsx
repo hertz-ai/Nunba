@@ -10,6 +10,7 @@ import realtimeService from '../../services/realtimeService';
 import { agentFormApi, chatApi, consentApi, notificationsApi } from '../../services/socialApi';
 import { HART_GLASS_SURFACE } from '../../theme/hartGlass';
 import { withPersona } from '../../utils/agentPersona';
+import { agentPath } from '../../utils/agentSlug';
 import { rememberOwnTurn } from '../../utils/chatRetry';
 
 
@@ -509,6 +510,32 @@ async function readAsk(askId) {
 // does any ask with a field that looks like a secret.
 
 const ASK_CHAT_TYPES = new Set(['approval', 'form', 'file_request']);
+
+/**
+ * The cards a person answers or acts on.  In the main window (AgentOverlay
+ * cardsInChat) each is a message in its agent's chat, never drawn over the
+ * chat (owner 2026-12-01 ~13:00 IST: "all the questions shd be part of the
+ * agent chat like auto setuo wizards cards and not floating on top of app ...
+ * basically the consent cards and all gets embedded into the chat as well
+ * and are shown as notifications").  Notifications, toasts and progress stay
+ * notices; channel pairing (qr_pair) keeps its card, which it replaces in
+ * place as the code rotates.
+ */
+export const CHAT_CARD_TYPES = new Set([
+  'approval', 'form', 'file_request', 'consent_prompt', 'consent.request', 'checkout',
+  'product_card', 'cart', 'comparison', 'layout', 'post_preview', 'meet_copilot']);
+
+/**
+ * The chat a card belongs in, as a prompt id: its prompt_id, else an
+ * agent_id that is one (digits); '' when it names no agent's chat (a setup
+ * or system card, which belongs in the chat in front).
+ */
+export function cardChatOf(card) {
+  if (!card) return '';
+  if (card.prompt_id != null && String(card.prompt_id) !== '') return String(card.prompt_id);
+  const agent = card.agent_id;
+  return agent != null && /^\d+$/.test(String(agent)) ? String(agent) : '';
+}
 const SECRET_FIELD = /pass(word|code|phrase)?|secret|token|api[\s_-]?key|otp|\bpin\b|cvv|cvc|card[\s_-]?number|credential/i;
 
 /** Whether an ask's card asks for something that looks like a secret. */
@@ -1938,7 +1965,7 @@ function PostPreviewOverlay({ data, onDismiss }) {
 //                                       whose state this window does not
 //                                       know (after a reload): read from
 //                                       HARTOS, never taken from history
-export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, onAction, containerSx, cardSx, cardTransition: CardTransition = Grow,
+export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat = false, subscribe, onAction, containerSx, cardSx, cardTransition: CardTransition = Grow,
   chatAsks = null, onChatAsk, askIdsToCheck }) {
   const [overlays, setOverlays] = useState([]);
   const timersRef = useRef({});
@@ -1965,6 +1992,45 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
   // card.  Once that card is answered, dismissed or evicted, its msg_id is
   // forgotten, so a later ask with the same id (after a revoke) shows.
   const showingRef = useRef(new Map());
+
+  // cardsInChat: the cards handed to the chat in front, by msg_id (a card sent
+  // again is one message), and another agent's cards waiting for its chat to
+  // come to the front (then they are its messages).
+  const embeddedRef = useRef(new Set());
+  const pendingRef = useRef([]);
+  const onInlineChatCardRef = useRef(onInlineChatCard);
+  onInlineChatCardRef.current = onInlineChatCard;
+  const handleEventRef = useRef(null);
+
+  // A card into the chat in front, as its message (Demopage's onInlineChatCard).
+  const toThisChat = useCallback((card) => {
+    if (card.msg_id) {
+      if (embeddedRef.current.has(card.msg_id)) return;
+      embeddedRef.current.add(card.msg_id);
+    }
+    if (onInlineChatCardRef.current) onInlineChatCardRef.current(card);
+  }, []);
+
+  // Another agent's card waits for its chat; unless quiet (an ask the person
+  // just left, still open in that chat), a notification names the agent and
+  // its Open goes to that chat (the same navigation as useOpenAgentChat).
+  const waitForChat = useCallback((card, owner, quiet) => {
+    const key = card.ask_id || card.msg_id;
+    if (!key || !pendingRef.current.some((c) => (c.ask_id || c.msg_id) === key)) {
+      pendingRef.current.push(card);
+    }
+    if (quiet || !handleEventRef.current) return;
+    const name = card.agent_name || '';
+    handleEventRef.current({
+      type: 'notification',
+      msg_id: `waiting:${key || owner}`,
+      pointer_for: owner,
+      title: `${name || 'An agent'} ${isAgentQuestion(card) ? 'asks you something' : 'needs your answer'}`,
+      message: card.title || card.description || card.reason || '',
+      actions: [{ label: 'Open', kind: 'navigate',
+                  target: agentPath({ name: name || 'agent', prompt_id: owner }) }],
+    });
+  }, []);
 
   const forgetShowing = useCallback((id) => {
     for (const [msgId, overlayId] of showingRef.current) {
@@ -2043,6 +2109,15 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     const askId = answered && answered.ask_id;
     if (!askId) return;
     parkedRef.current = parkedRef.current.filter((o) => o.ask_id !== askId);
+    // One waiting for its chat (cardsInChat) is done too, with its notification.
+    pendingRef.current = pendingRef.current.filter((c) => c.ask_id !== askId);
+    const pointer = overlaysRef.current.find((o) => o.msg_id === `waiting:${askId}`);
+    if (pointer) {
+      clearTimeout(timersRef.current[pointer._id]);
+      delete timersRef.current[pointer._id];
+      forgetShowing(pointer._id);
+      setOverlays((prev) => prev.filter((o) => o._id !== pointer._id));
+    }
     const putOff = laterRef.current.get(askId);
     if (putOff) {
       clearTimeout(putOff.timer);
@@ -2085,7 +2160,7 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     tellChat({ askId, state: 'open', card });
   }, [forgetShowing, tellChat]);
 
-  const handleEvent = useCallback((payload) => {
+  const handleEvent = useCallback((payload, opts) => {
     if (!payload) return;
     const type = payload.type || payload.component_type || 'notification';
 
@@ -2125,6 +2200,27 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     if (askBelongsInChat({ ...payload, type }, chatRef.current)) {
       toChat({ ...payload, type });
       return;
+    }
+    // The main window draws no card over the chat (cardsInChat; owner
+    // 2026-12-01 ~13:00 IST): a card is its agent's chat's message, the chat
+    // in front's when it names none; another agent's card waits for its chat,
+    // with a notification whose Open goes there.  A card asking for a secret
+    // keeps its own card (it answers to the vault, askHasSecret).
+    if (cardsInChat && CHAT_CARD_TYPES.has(type) && !askHasSecret(payload)) {
+      const card = { ...payload, type };
+      const owner = cardChatOf(card);
+      const front = chatRef.current && chatRef.current.promptId != null
+        ? String(chatRef.current.promptId) : '';
+      if (owner && owner !== front) {
+        waitForChat(card, owner, Boolean(opts && opts.quiet));
+        return;
+      }
+      if (!isAgentQuestion(card)) {
+        toThisChat(card);
+        return;
+      }
+      // An ask of the chat in front that is not this person's (a shared
+      // surface) is shown as before.
     }
     // The same ask sent again shows now, so its parked copy does not come back.
     if (payload.ask_id) {
@@ -2173,7 +2269,9 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     });
 
     arm(entry);
-  }, [navigate, onInlineChatCard, arm, evictOver, forgetShowing, toChat, tellChat]);
+  }, [navigate, onInlineChatCard, cardsInChat, arm, evictOver, forgetShowing, toChat, tellChat,
+      toThisChat, waitForChat]);
+  handleEventRef.current = handleEvent;
 
   // "Later" on an ask's card: off this screen now, back after ASK_LATER_MS
   // as if the ask had just arrived.  Nothing is sent: the ask stays open on
@@ -2258,13 +2356,38 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
       if (!askBelongsInChat(card, chat)) {
         inChatRef.current.delete(askId);
         tellChat({ askId, state: 'moved' });
-        handleEvent(card);
+        // cardsInChat: it waits for its chat quietly (no notification for an
+        // ask the person just left); elsewhere it is a card again.
+        handleEvent(card, { quiet: true });
       }
     }
     const waiting = [...overlaysRef.current, ...parkedRef.current]
       .filter((o) => askBelongsInChat(o, chat));
     waiting.forEach((o) => toChat(o));
-  }, [chatKey, handleEvent, toChat, tellChat]);
+    if (cardsInChat) {
+      // The cards that waited for this chat are its messages now, and their
+      // notifications go.
+      const front = chat && chat.promptId != null ? String(chat.promptId) : '';
+      const here = front ? pendingRef.current.filter((c) => cardChatOf(c) === front) : [];
+      if (here.length) {
+        pendingRef.current = pendingRef.current.filter((c) => !here.includes(c));
+        here.forEach((c) => {
+          if (askBelongsInChat(c, chat)) toChat(c);
+          else if (!isAgentQuestion(c)) toThisChat(c);
+          else pendingRef.current.push(c);   // another person's ask: keeps waiting
+        });
+      }
+      const pointers = front ? overlaysRef.current.filter((o) => o.pointer_for === front) : [];
+      if (pointers.length) {
+        pointers.forEach((o) => {
+          clearTimeout(timersRef.current[o._id]);
+          delete timersRef.current[o._id];
+          forgetShowing(o._id);
+        });
+        setOverlays((prev) => prev.filter((o) => !pointers.includes(o)));
+      }
+    }
+  }, [chatKey, handleEvent, toChat, tellChat, cardsInChat, toThisChat, forgetShowing]);
 
   // What the chat's history shows of an ask whose state this window does not
   // know comes from HARTOS (its read), never from the history: an open one

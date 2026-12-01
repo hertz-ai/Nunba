@@ -207,6 +207,22 @@ function ElapsedTimer({active}) {
  *  - onDeleteMessage    Callback to delete/cancel a message
  *  - setCodeContent     Callback to display code in the code viewer
  */
+// An agent's card as a message in this chat (AgentOverlay hands it over with
+// cardsInChat; owner 2026-12-01: cards live in the chat, not over it).  Drawn
+// by the overlay's own renderer; once the card is done (a consent answered,
+// a form sent) it says so instead of offering its buttons again.
+function InlineAgentCard({component}) {
+  const [done, setDone] = useState(false);
+  if (done) {
+    return (
+      <div data-testid="chat-card-done" style={{opacity: 0.75}}>
+        {component.title ? `${component.title}: ` : ''}Answered here.
+      </div>
+    );
+  }
+  return <OverlayContent data={component} onDismiss={() => setDone(true)} inChat />;
+}
+
 const ChatMessageList = ({
   messages,
   setMessages,
@@ -645,7 +661,7 @@ const ChatMessageList = ({
               className="rounded-lg p-6 shadow-sm animate-slide-in-left"
               style={{maxWidth: '100%', backgroundColor: '#212A31', color: '#FFFFFF'}}
             >
-              <OverlayContent data={message.component} />
+              <InlineAgentCard component={message.component} />
             </div>
           );
         }

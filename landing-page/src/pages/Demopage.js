@@ -6715,11 +6715,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         );
       })()}
 
-      {/* Agent UI Overlay — floating glass cards for agent-pushed components.
-          The open agent's own questions are this chat's messages instead
-          (chatAsks; owner 2026-11-23: "the question shd be part of chat"). */}
+      {/* Agent UI Overlay — notifications only in the main window: every card a
+          person answers is a message in its agent's chat, another agent's card
+          a notification with Open (cardsInChat; owner 2026-11-23 "the question
+          shd be part of chat", 2026-12-01 "all the questions shd be part of the
+          agent chat ... not floating on top of app"). */}
       <AgentOverlay
         navigate={navigate}
+        cardsInChat
         chatAsks={currentAgent?.prompt_id != null && currentAgent?.prompt_id !== ''
           ? {promptId: String(currentAgent.prompt_id), userId: String(effectiveUserId || '')}
           : null}
