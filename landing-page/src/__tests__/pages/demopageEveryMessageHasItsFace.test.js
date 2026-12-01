@@ -18,7 +18,7 @@
  * audio element.
  */
 const player = require('../../services/ttsClipPlayer');
-const {rememberOwnTurn} = require('../../utils/chatRetry');
+const {promoteHeardTurn, rememberOwnTurn} = require('../../utils/chatRetry');
 const guards = require('../../utils/ttsGuards');
 
 const fs = require('fs');
@@ -89,6 +89,11 @@ function page() {
     setVideoUrl: (u) => { videoUrl = u; },
     setTimeout: () => 0,
     console: {log: () => {}},
+    // 07ebe6b9: a pushed reply tells the page HARTOS took up a heard turn.
+    // The page's own turn rule (promoteHeardTurn) on this page's current
+    // turn, as demopageReplyShowsOnce gives it (c5cc63b4); the speech it
+    // would cut and the state it would set are not what these tests count.
+    takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(refs.requestIdRef, rawId)},
     ...refs,
   };
   const names = Object.keys(scope);

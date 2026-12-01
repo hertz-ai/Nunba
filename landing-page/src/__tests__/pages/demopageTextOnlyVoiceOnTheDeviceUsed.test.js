@@ -20,7 +20,7 @@
  */
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 const clipPlayer = require('../../services/ttsClipPlayer');
-const {rememberOwnTurn} = require('../../utils/chatRetry');
+const {promoteHeardTurn, rememberOwnTurn} = require('../../utils/chatRetry');
 const guards = require('../../utils/ttsGuards');
 
 const fs = require('fs');
@@ -42,6 +42,7 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement()} 
   const spoken = [];
   const shown = [];
   const timers = [];
+  const requestIdRef = {current: currentTurn};
   const scope = {
     claimForPage: clipPlayer.claimForPage,
     queueForTurn: clipPlayer.queueForTurn,
@@ -50,7 +51,12 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement()} 
     repeatsShownMessage, // the branch shows a message once (demopageReplyShowsOnce)
     ttsEnabled,
     tts: {isAvailable: true, speak: (text) => { spoken.push(text); return Promise.resolve(); }},
-    requestIdRef: {current: currentTurn},
+    requestIdRef,
+    // 07ebe6b9: a heard turn's send arriving as text is HARTOS answering it.
+    // The page's own turn rule (promoteHeardTurn) on this page's current
+    // turn, as demopageReplyShowsOnce gives it (c5cc63b4); the speech it
+    // would cut and the state it would set are not what these tests count.
+    takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
     setMessages: (fn) => { shown.push(...fn([]).map((m) => m.content)); },
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
