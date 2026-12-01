@@ -128,3 +128,24 @@ def test_note_serving_binary_clears_and_stringifies(monkeypatch):
 
     LlamaInstaller.note_serving_binary(None)
     assert LlamaInstaller._serving_binary is None
+
+
+# ── The build number is read from whatever shape `--version` prints ──────────
+#
+# 30 Nov 2026, live: the product's own queued upgrade fetched b12858, whose
+# `--version` reads "version: 1.1.0-dev (build 12858, commit bf062c601)".  The
+# reader knew only "version: NNNN" and "bNNNN", so the new binary read as
+# "unknown", lost the version-aware pick, and the app served the chat model
+# from a sibling b8200 instead: an upgrade that left the app on an OLDER build.
+
+@pytest.mark.parametrize('text, build', [
+    ('version: 10330 (687e77892)\nbuilt with MSVC', 10330),
+    ('version: 1.1.0-dev (build 12858, commit bf062c601)\nbuilt with Clang', 12858),
+    ('llama-server version b8184', 8184),
+])
+def test_the_build_number_is_read_from_every_version_shape(text, build):
+    assert LlamaInstaller.build_from_version_text(text) == build
+
+
+def test_a_semver_alone_is_not_mistaken_for_a_build_number():
+    assert LlamaInstaller.build_from_version_text('version: 1.1.0-dev') is None

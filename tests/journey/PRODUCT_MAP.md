@@ -552,7 +552,7 @@ file lock (app.py:242). Lock held → pings `/api/focus` (:249), exits 0
 14. Fleet restart watcher (:2904-2928)
 15. pywebview.start() + system tray setup (app.py:5420+)
 
-Ports: crossbar :8088, llama-server main :8080, draft llama :8081,
+Ports: crossbar :8088, llama-server main :8080, 0.8B caption llama :8081,
 MiniCPM sidecar (port_registry), Flask :5000, STT WebSocket,
 webview (port 5000 reused).
 
@@ -561,7 +561,7 @@ webview (port 5000 reused).
 (:552), proactive thread (:559). State log (:689). Hive-signals check
 (:1122), provider benchmarks (:1219).
 
-Named watchdog daemons: draft-server-boot, main-llm-boot, platform-init,
+Named watchdog daemons: caption-server-boot, main-llm-boot, platform-init,
 social-init, fleet-restart-watcher (main.py:481, :530, :533, :2874).
 
 ### 13.4 Clean shutdown

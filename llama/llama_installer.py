@@ -790,6 +790,25 @@ class LlamaInstaller:
         """
         cls._serving_binary = str(path) if path else None
 
+    @staticmethod
+    def build_from_version_text(output: str) -> int | None:
+        """The build number in what `llama-server --version` printed.
+
+        Three shapes have shipped:
+          "version: 10330 (687e77892)"                      pre-built, to b12xxx
+          "version: 1.1.0-dev (build 12858, commit bf06…)"  pre-built, semver era
+          "llama-server version b8184"                      source builds, tags
+        A reader that knows only some of them reads a newer binary as
+        "unknown", and an unknown build loses the version-aware pick to any
+        older copy on the machine (30 Nov 2026: the queued upgrade fetched
+        b12858 and the app then served from a sibling b8200).
+        """
+        import re
+        match = (re.search(r'version:\s*(\d{4,})', output)
+                 or re.search(r'\(build\s+(\d{4,})', output)
+                 or re.search(r'b(\d{4,})', output))
+        return int(match.group(1)) if match else None
+
     def get_version(self, llama_server_path: str | None = None) -> int | None:
         """
         Get the llama.cpp build number (e.g., 8192).
@@ -840,12 +859,8 @@ class LlamaInstaller:
             )
             output = (result.stdout + result.stderr).strip()
 
-            # Try "version: NNNN" first (pre-built releases), then "bNNNN"
-            # (source builds, git tags)
-            match = (re.search(r'version:\s*(\d{4,})', output)
-                     or re.search(r'b(\d{4,})', output))
-            if match:
-                build = int(match.group(1))
+            build = LlamaInstaller.build_from_version_text(output)
+            if build is not None:
                 if _mtime is not None:
                     # Cache only successes — a transient spawn failure must
                     # not pin None until the binary changes.
