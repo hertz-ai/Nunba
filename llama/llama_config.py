@@ -76,6 +76,22 @@ def fresh_free_vram_gb(vm) -> float:
     return float(vm.get_free_vram())
 
 
+def main_llm_room_gb(vm) -> float:
+    """The VRAM the main LLM can count on, in GB: what is free plus what the
+    main LLM itself already holds (the ledger's 'llm' row).
+
+    get_free_vram() counts the serving main LLM's memory as used, so a model
+    that is already loaded never fits "free" alone.  Owner 2026-12-01: "4b is
+    too big for available compute despite the fact model is already loaded":
+    the 4B served while the face, speech and caption models left ~0.6 GB
+    free, and the setup card said it would pick a smaller model.  The one
+    reader for every fit of the main LLM (diagnose's budget and its
+    occupied-GPU test, auto-setup's coexistence check); no other model's row
+    is added back."""
+    held = (getattr(vm, '_allocations', None) or {}).get('llm') or 0.0
+    return float(vm.get_free_vram()) + float(held)
+
+
 def spawn_vram_delta_gb(before, after):
     """What a spawn cost on the card, or None when the delta can't be trusted.
 
@@ -1140,15 +1156,18 @@ class LlamaConfig:
             diag['gpu_total_gb'] = gpu_info.get('total_gb', 0.0)
             # Use get_free_vram() — accounts for TTS/vision/other allocations
             diag['gpu_free_gb'] = round(vm.get_free_vram(), 2)
+            diag['llm_room_gb'] = round(main_llm_room_gb(vm), 2)
             diag['vram_allocations'] = vm.get_allocations()  # what other models hold
         else:
             if self.installer.gpu_available != 'none':
                 diag['gpu_detected'] = True
                 diag['gpu_type'] = self.installer.gpu_available
 
-        # GPU is "occupied" if <20% of total is free (TTS, vision, or external model)
+        # GPU is "occupied" if <20% of total is room for the main LLM (TTS,
+        # vision, or external model); the main LLM's own memory is its room
+        # (main_llm_room_gb), never "another model".
         if diag['gpu_detected'] and diag['gpu_total_gb'] > 0:
-            free_pct = diag['gpu_free_gb'] / diag['gpu_total_gb']
+            free_pct = diag.get('llm_room_gb', diag['gpu_free_gb']) / diag['gpu_total_gb']
             diag['gpu_occupied'] = free_pct < 0.20
 
         # ── RAM ────────────────────────────────────────────────────
@@ -1159,10 +1178,12 @@ class LlamaConfig:
             diag['ram_gb'] = 4.0
 
         # ── Compute budget via VRAMManager (public API) ────────
+        # The main LLM's room, not the free VRAM alone (main_llm_room_gb): a
+        # model that is serving is never "too big" for its own memory.
         try:
             from integrations.service_tools.vram_manager import vram_manager
             gpu = vram_manager.detect_gpu()
-            free_vram = vram_manager.get_free_vram()
+            free_vram = main_llm_room_gb(vram_manager)
             gpu_available = gpu.get('cuda_available', False) or gpu.get('metal_available', False)
             if gpu_available and free_vram > 0.5:
                 budget_mb = int(free_vram * 1024)
@@ -1446,13 +1467,14 @@ class LlamaConfig:
         else:
             model_idx = diag['best_model_index']
 
-        # VRAM coexistence: VRAMManager.get_free_vram() is the real budget.
-        # It already accounts for everything currently loaded on the GPU.
+        # VRAM coexistence: the main LLM's room (main_llm_room_gb) is the
+        # real budget: everything else loaded on the GPU counts as used, the
+        # main LLM's own memory does not.
         preset = MODEL_PRESETS[model_idx]
         try:
             vram_mgr = self._get_vram_manager()
             if vram_mgr:
-                free_gb = vram_mgr.get_free_vram()
+                free_gb = main_llm_room_gb(vram_mgr)
                 if free_gb > 0:
                     available_mb = int(free_gb * 1024)
                     if preset.size_mb > available_mb:

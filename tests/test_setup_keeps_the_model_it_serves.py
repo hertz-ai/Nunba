@@ -272,3 +272,33 @@ def test_reusing_this_machines_server_with_an_unknown_model_keeps_the_choice(cfg
     _run(cfg, main_answers=[serving], start_returns=True, served_index=None,
          scan_after_wait=existing, model_index=None)
     assert cfg.config['selected_model_index'] == DOWNGRADE
+
+
+def test_the_4b_is_not_swapped_out_for_memory_it_already_holds(cfg):
+    """Owner 2026-12-01: "4b is too big for available compute despite the
+    fact model is already loaded".  The 4B holds its own 3.4 GB (the ledger's
+    'llm' row) and the face, speech and caption models leave 0.6 GB free:
+    auto-setup's coexistence check measured the 4B against the 0.6 GB alone
+    and picked a smaller model.  The main LLM's room is free + its own row."""
+    cfg.ledger = types.SimpleNamespace(_allocations={'llm': 3.4},
+                                       get_free_vram=lambda: 0.6)
+    serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
+    _, _, _, _, start = _run(
+        cfg, main_answers=[(ServerType.NOT_RUNNING, None), serving],
+        start_returns=True, served_index=SAVED, model_index=SAVED)
+    asked = start.call_args.kwargs.get('model_preset')
+    assert asked is MODEL_PRESETS[SAVED], (
+        f'the 4B was swapped for {getattr(asked, "display_name", asked)!r} over '
+        'memory it already holds')
+
+
+def test_another_models_memory_still_counts_against_the_4b(cfg):
+    """Only the main LLM's own row is its room: with the voice holding 3.4 GB
+    and 0.6 GB free, the 4B does not fit and a smaller model is picked."""
+    cfg.ledger = types.SimpleNamespace(_allocations={'tts': 3.4},
+                                       get_free_vram=lambda: 0.6)
+    serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
+    _, _, _, _, start = _run(
+        cfg, main_answers=[(ServerType.NOT_RUNNING, None), serving],
+        start_returns=True, served_index=DOWNGRADE, model_index=SAVED)
+    assert start.call_args.kwargs.get('model_preset') is not MODEL_PRESETS[SAVED]
