@@ -222,8 +222,10 @@ function cutPage(start, end) {
   return SRC.slice(a, b);
 }
 
+// Ends where the chat's scroll effects begin (e81f1fb3 replaced the old
+// "Auto-scroll to bottom" effect that used to follow it).
 const SWITCHER = cutPage('  const handleButtonClick = (chat) => {',
-  '  useEffect(() => {\n    // Auto-scroll to bottom whenever messages change');
+  '  // Where the reader was before the newest change');
 // The cloud create form's handler (handleCreateAgentSubmit) is gone: the form makes
 // the agent on this desktop (owner 2026-11-28), and the new agent's page is reached
 // at the end of its build (BUILD_DONE below; createFormMakesTheAgentHere.test.js).

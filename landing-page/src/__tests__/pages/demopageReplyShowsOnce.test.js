@@ -19,13 +19,15 @@
  * list, with the real rule (constants/chatBubble.repeatsShownMessage, the
  * mirror of the tablet's ChatBubble.shouldDrop) and the real chat.new filter.
  */
-const fs = require('fs');
-const path = require('path');
+const {heardTurnRule} = require('./demopageHarness');
 
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 const {isRemoteChatTurn} = require('../../services/realtimeService');
-const guards = require('../../utils/ttsGuards');
 const {rememberOwnTurn, promoteHeardTurn} = require('../../utils/chatRetry');
+const guards = require('../../utils/ttsGuards');
+
+const fs = require('fs');
+const path = require('path');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
@@ -102,10 +104,7 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     deviceId: DESK,
     currentAgentRef: {current: {prompt_id: AGENT}},
     // 07ebe6b9: a pushed reply tells the page HARTOS took up a heard turn.
-    // The page's own turn rule (promoteHeardTurn) on this page's current
-    // turn; the speech it would cut and the state it would set are not
-    // part of what these tests count.
-    takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
+    takeHeardTurnRef: heardTurnRule(requestIdRef, promoteHeardTurn),
   };
   const names = Object.keys(scope);
   const values = names.map((n) => scope[n]);

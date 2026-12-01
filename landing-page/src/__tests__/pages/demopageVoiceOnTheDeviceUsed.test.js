@@ -25,6 +25,8 @@
  * guard, turn record and clip player, and the "[TTS] Clip played" log line,
  * the live baseline, is what is counted.
  */
+const {heardTurnRule} = require('./demopageHarness');
+
 const fs = require('fs');
 const path = require('path');
 
@@ -45,6 +47,7 @@ function desktopPage({turn = null} = {}) {
     loads: [], set src(v) { this.loads.push(v); }, get src() { return ''; },
     play() { return Promise.resolve(); },
   };
+  const requestIdRef = {current: turn};
   const scope = {
     stopLiveAvatar: () => false, // utils/liveAvatar: the page's cut code stops a live avatar reply (none here)
     ...require('../../utils/ttsGuards'),
@@ -53,7 +56,10 @@ function desktopPage({turn = null} = {}) {
     useCallback: (fn) => fn,
     console: {log: (...a) => logs.push(a.join(' ')), warn: () => {}, error: () => {}},
     document: {addEventListener: () => {}, removeEventListener: () => {}},
-    requestIdRef: {current: turn},
+    requestIdRef,
+    // 07ebe6b9: a pushed clip tells the page HARTOS took up a heard turn;
+    // the rule of this page's own chatRetry (the one its turns are in).
+    takeHeardTurnRef: heardTurnRule(requestIdRef, require('../../utils/chatRetry').promoteHeardTurn),
     ttsEnabledRef: {current: true},
     audioRef: {current: null},
     setIsPlayingResponse: () => {},

@@ -45,6 +45,8 @@ jest.mock('../../services/socialApi', () => ({
 // eslint-disable-next-line import/first
 import VoiceOrbPage from '../../components/VoiceOrb/VoiceOrbPage';
 
+const {heardTurnRule} = require('../pages/demopageHarness');
+
 const fs = require('fs');
 const path = require('path');
 
@@ -84,6 +86,9 @@ function desktopWindow() {
     console: {log: (...a) => logs.push(a.join(' ')), warn: () => {}, error: () => {}},
     document: {addEventListener: () => {}, removeEventListener: () => {}},
     requestIdRef,
+    // 07ebe6b9: a pushed clip tells the page HARTOS took up a heard turn;
+    // the rule of this window's own chatRetry.
+    takeHeardTurnRef: heardTurnRule(requestIdRef, mods.retry.promoteHeardTurn),
     ttsEnabledRef: {current: true},
     audioRef: {current: null},
     setIsPlayingResponse: () => {},
@@ -320,7 +325,12 @@ describe('every page-side chat send names its turn', () => {
     callsOf(src).forEach((call) => {
       const id = (call.match(/\brequest_id: (\w+)/) || [])[1];
       expect(id).toBeTruthy();
-      expect(src).toContain(`const ${id} = startTurn(requestIdRef);`);
+      // An open-mic final's id is minted without taking the turn
+      // (chatRetry.mintHeardTurn, which records it too; 873f5a06); every
+      // other send starts its turn.
+      const starts = [`const ${id} = startTurn(requestIdRef);`,
+        `const ${id} = openMic ? mintHeardTurn() : startTurn(requestIdRef);`];
+      expect(starts.filter((line) => src.includes(line))).toHaveLength(1);
     });
   });
 });

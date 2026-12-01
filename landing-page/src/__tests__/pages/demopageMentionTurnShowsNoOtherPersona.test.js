@@ -84,6 +84,8 @@ function page() {
       getTtsAudioElement: () => null,
       // A new turn stops a live talking face (utils/liveAvatar, d7f66e18).
       stopLiveAvatar: () => {},
+      // 07ebe6b9: a typed send stops the earlier turn's voice; none is playing here.
+      cutEarlierSpeechRef: {current: () => {}},
       tts: {isSpeaking: false, stop: () => {}, isAvailable: true, speak: () => Promise.resolve()},
       logger: {log: () => {}, warn: () => {}},
       console: {log: () => {}, warn: () => {}, error: () => {}},

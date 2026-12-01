@@ -18,6 +18,8 @@
  * with the real guard and the real turn record; what is counted is the
  * page's tts.speak calls.
  */
+const {heardTurnRule} = require('./demopageHarness');
+
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 const clipPlayer = require('../../services/ttsClipPlayer');
 const {promoteHeardTurn, rememberOwnTurn} = require('../../utils/chatRetry');
@@ -53,10 +55,7 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement()} 
     tts: {isAvailable: true, speak: (text) => { spoken.push(text); return Promise.resolve(); }},
     requestIdRef,
     // 07ebe6b9: a heard turn's send arriving as text is HARTOS answering it.
-    // The page's own turn rule (promoteHeardTurn) on this page's current
-    // turn, as demopageReplyShowsOnce gives it (c5cc63b4); the speech it
-    // would cut and the state it would set are not what these tests count.
-    takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
+    takeHeardTurnRef: heardTurnRule(requestIdRef, promoteHeardTurn),
     setMessages: (fn) => { shown.push(...fn([]).map((m) => m.content)); },
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},

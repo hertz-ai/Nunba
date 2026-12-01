@@ -75,6 +75,8 @@ function page() {
     const messagesRef = {current: msgs};
     const scope = {
       stopLiveAvatar: () => false, // utils/liveAvatar: the page's cut code stops a live avatar reply (none here)
+      // 07ebe6b9: a typed send stops the earlier turn's voice; none is playing here.
+      cutEarlierSpeechRef: {current: () => {}},
       // what the person typed
       inputMessage: text,
       fileUrl: null, userImage: null, pdffileUrl: null,
