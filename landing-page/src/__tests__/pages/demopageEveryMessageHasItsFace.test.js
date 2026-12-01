@@ -57,6 +57,8 @@ function page() {
   const refs = {
     mediaModeRef: {current: 'video'},
     requestIdRef: {current: TURN},
+    // Demopage's open-mic refs (07ebe6b9): each .current is a function.
+    cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
     ttsEnabledRef: {current: true},
     lastAvatarClipRef: {current: null},
     liveAvatarRef: {current: null},

@@ -51,6 +51,8 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement()} 
     ttsEnabled,
     tts: {isAvailable: true, speak: (text) => { spoken.push(text); return Promise.resolve(); }},
     requestIdRef: {current: currentTurn},
+    // Demopage's open-mic refs (07ebe6b9): each .current is a function.
+    cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
     setMessages: (fn) => { shown.push(...fn([]).map((m) => m.content)); },
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
