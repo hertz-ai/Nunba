@@ -250,6 +250,42 @@ def test_a_reply_from_the_local_llama_is_spoken_here(
         ('nunba', 'turn-ta-llama-01', PRAISE_TA)]
 
 
+def test_the_local_llama_fallback_never_asks_the_caption_server(
+        client, node, monkeypatch):
+    """:8081 is the 0.8B CAPTION server; under 10 GB of VRAM the draft IS the
+    main model (owner design, 2026-11-29).  On an 8 GB box the caption server
+    IS listening, and the fallback used to post the whole chat to it first:
+    the reply now always comes from the main model, and :8081 is never asked."""
+    import llama.llama_config as lc
+    monkeypatch.setattr(cr, 'HEVOLVE_CHAT_AVAILABLE', False)
+    monkeypatch.setattr(lc, 'check_llama_health', lambda: True)
+    monkeypatch.setattr(lc, 'get_llama_endpoint', lambda: 'http://127.0.0.1:8082')
+    posted = []
+
+    class Completion:
+        status_code = 200
+
+        def __init__(self, text):
+            self._text = text
+
+        def json(self):
+            return {'choices': [{'message': {'content': self._text}}]}
+
+    def post(url, *args, **kwargs):
+        posted.append(url)
+        if ':8081/' in url:     # the caption server is up and would answer
+            return Completion('A person sitting at a desk.')
+        return Completion(PRAISE_TA)
+
+    monkeypatch.setattr(cr.requests, 'post', post)
+    _turn(client, 'turn-ta-llama-02', 'ta')
+    assert not [u for u in posted if ':8081/' in u], posted   # zero to the caption server
+    assert [u for u in posted if ':8082/' in u] == [
+        'http://127.0.0.1:8082/v1/chat/completions'], posted  # one to the main model
+    assert _of(node.clips, 'turn-ta-llama-02') == [
+        ('nunba', 'turn-ta-llama-02', PRAISE_TA)]
+
+
 def test_an_english_reply_from_hartos_over_http_is_not_spoken_here(
         client, node, monkeypatch):
     """Unchanged: HARTOS ready, the reply over HTTP, English: this route

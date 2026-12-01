@@ -123,14 +123,21 @@ class CompanionPresenceApplier:
 
     ``window`` needs show() and hide(); ``apply_shape(shape)`` cuts the window
     to the orb and ``raise_window()`` puts it on top (Win32 helpers in app.py).
+    ``release_keys()``, when given, runs on every hide: the window gives back
+    any keys a text field in it took (platform_utils.set_window_takes_keys),
+    so whatever the page missed, the next appearance never takes the
+    person's keys.  It runs on hide only, never before a show: the page
+    re-sends its presence on resize and the like, and a release there would
+    take the keys away from someone typing in the window.
     """
 
     def __init__(self, presence, window, apply_shape, raise_window,
-                 platform=None):
+                 platform=None, release_keys=None):
         self._presence = presence
         self._window = window
         self._apply_shape = apply_shape
         self._raise = raise_window
+        self._release_keys = release_keys
         self._platform = sys.platform if platform is None else platform
         self._lock = threading.Lock()
         self._state, self._shape = 'hidden', None
@@ -156,10 +163,19 @@ class CompanionPresenceApplier:
             return 'the main page has not reported since it loaded'
         return 'the main page is in front'
 
+    def _hide(self):
+        self._window.hide()
+        if self._release_keys is not None:
+            try:
+                self._release_keys()
+            except Exception as err:
+                logger.warning("[COMPANION] keys not given back on hide: %s",
+                               err)
+
     def _apply(self):
         try:
             if self._state == 'hidden':
-                self._window.hide()
+                self._hide()
                 return
             reason = self._why_hidden()
             # One line per decision, with the reason when it hides: an absent
@@ -167,7 +183,7 @@ class CompanionPresenceApplier:
             logger.info("[COMPANION] presence %s -> %s", self._state,
                         f'hide ({reason})' if reason else 'show')
             if reason:
-                self._window.hide()
+                self._hide()
                 return
             if self._shape:
                 self._apply_shape(self._shape)
