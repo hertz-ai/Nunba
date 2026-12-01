@@ -31,7 +31,7 @@
  *   npx react-scripts test --watchAll=false src/__tests__/hooks/openMicAddressed.test.js
  */
 const {
-  addressedToNunba, micTurnText, OPEN_MIC_CUE, HEARD_NOT_FOR_ME,
+  addressedToNunba, micTurnText, OPEN_MIC_CUE, HEARD_NOT_FOR_ME, hearsAgentVoice, agentVoiceTailMs,
 } = require('../../hooks/useSpeechRecognition');
 
 const fs = require('fs');
@@ -40,6 +40,8 @@ const path = require('path');
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
+// The page's mic frame size, read from the page so it cannot drift.
+const MIC_FRAME_SAMPLES = Number(SRC.match(/const MIC_FRAME_SAMPLES = (\d+);/)[1]);
 
 // The three Whisper finals that reached agent 54 as turns on 2026-11-03, and
 // the owner's own words the old filter dropped on 2026-11-24.
@@ -107,7 +109,12 @@ function cut(src, start, end) {
 // was told about each (marks).  Timers run only when flushed, so "1 s of
 // silence" is a flush.
 function pageStubs() {
-  const page = { composer: [], sent: [], marks: [], logs: [], toasts: [] };
+  const page = { composer: [], live: [], sent: [], marks: [], logs: [], toasts: [],
+    ttsActiveRef: { current: false }, agentVoiceEndedAtRef: { current: null },
+    // The Whisper tier's agent-voice tail (one frame, as with no latencies).
+    tailMs: (MIC_FRAME_SAMPLES / 16000) * 1000 };
+  // The chat's live row, as the person would see it change.
+  page.setLiveHeard = (v) => { page.live.push(v); };
   const timers = new Map();
   let nextTimer = 0;
   page.setInputMessage = (v) => { page.composer.push(v); };
@@ -128,9 +135,13 @@ function pageStubs() {
 }
 
 const TIER_ARGS = ['micTurnText', 'unprompted', 'setInputMessage',
-  'handleSendRef', 'setTimeout', 'clearTimeout', 'console'];
+  'handleSendRef', 'setTimeout', 'clearTimeout', 'console',
+  'setLiveHeard', 'hearsAgentVoice', 'agentVoiceTailMs', 'ttsActiveRef', 'agentVoiceEndedAtRef',
+  'tailMs', 'MIC_FRAME_SAMPLES'];
 const tierArgs = (page, unprompted) => [micTurnText, unprompted,
-  page.setInputMessage, page.handleSendRef, page.setTimeout, page.clearTimeout, page.console];
+  page.setInputMessage, page.handleSendRef, page.setTimeout, page.clearTimeout, page.console,
+  page.setLiveHeard, hearsAgentVoice, agentVoiceTailMs, page.ttsActiveRef, page.agentVoiceEndedAtRef,
+  page.tailMs, MIC_FRAME_SAMPLES];
 
 // Tier 1: the streaming-Whisper socket's onmessage.
 function whisperMic(unprompted) {
@@ -213,12 +224,22 @@ describe('a mic the page opened, Whisper tier', () => {
   });
 });
 
-describe('a clicked mic, Whisper tier: unchanged', () => {
-  test.each(ROOM_SPEECH)('what was said is shown as it comes and sent, unmarked: %s', (said) => {
-    const page = whisperMic(false).hear([said.slice(0, 8), false], [said, true]);
-    expect(page.composer).toEqual([said.slice(0, 8).trim(), said]);
-    expect(page.sent).toEqual([said]);
-    expect(page.marks).toEqual([CLICKED]);
+describe('the mic button starts the same always-on mic', () => {
+  // Owner 2026-11-29: "the click of mic butto is to start the always on mic,
+  // these are not two different or sepewrate things they are one and the
+  // same", and "canonicalise into the clicked path".  Until then a click
+  // opened a push-to-talk mic: its words filled the text box, its turns went
+  // unmarked, and the agent's voice only muted it.  Dropped by that ruling:
+  // mic dictation into the text box.  Every case in this file now runs the
+  // one path the button and the page both start.
+  test('one mic path: no second kind of mic is left in the page', () => {
+    expect(SRC).not.toContain('UNPROMPTED_MIC');
+    expect(SRC).not.toMatch(/\bunprompted\b/);
+    expect(SRC).toContain('const handleStart = () => {');
+    expect(SRC).toContain('sttConfigMessage(undefined, { continuous: true })');
+    expect(SRC).toContain("handleSendRef.current({ openMic: true, text: fullText });");
+    // The mic's Stop sends its last words as its own text, never the box.
+    expect(SRC).not.toMatch(/fullText\.trim\(\) && handleSendRef\.current\) \{\s+handleSendRef\.current\(\);/);
   });
 });
 
@@ -249,14 +270,6 @@ describe('a mic the page opened, Web Speech tier', () => {
   });
 });
 
-describe('a clicked mic, Web Speech tier: unchanged', () => {
-  test('what was said is sent, unmarked', () => {
-    const page = webSpeechMic(false).hear(
-      [['And he leaves me', false]], [['And he leaves me sickly sickly', true]]);
-    expect(page.sent).toEqual(['And he leaves me sickly sickly']);
-    expect(page.marks).toEqual([CLICKED]);
-  });
-});
 
 describe('handleSend carries the open-mic mark and its own words', () => {
   // handleSend's first lines read what it was called with, and the words of
@@ -387,21 +400,20 @@ describe('the STT-ready poll opens the mic as one nobody clicked', () => {
       "if (data.phase === 'done')");
     const page = pageStubs();
     const opened = [];
-    const UNPROMPTED = { sentinel: 'unprompted' };
     const steps = {};
     readySteps.forEach((type) => { steps[type] = { status: 'ready' }; });
     // eslint-disable-next-line no-new-func
     new Function('data', 'announcedCapsRef', 'CAPABILITY_LABELS', 'OPEN_MIC_CUE',
-      'pushNotification', 'isRecording', 'handleStartRef', 'UNPROMPTED_MIC', block,
+      'pushNotification', 'isRecording', 'handleStartRef', block,
     )({ steps }, { current: new Set() }, { stt: 'I can hear you now', tts: 'I can speak now' },
       OPEN_MIC_CUE, page.pushNotification, false,
-      { current: (how) => { opened.push(how); } }, UNPROMPTED);
-    return { toasts: page.toasts, opened, UNPROMPTED };
+      { current: (...args) => { opened.push(args); } });
+    return { toasts: page.toasts, opened };
   }
 
-  test('speech ready: the mic opens marked unprompted, and the person is told it is on', () => {
-    const { toasts, opened, UNPROMPTED } = poll(['stt']);
-    expect(opened).toEqual([UNPROMPTED]);
+  test('speech ready: the mic opens, the same start the button makes, and the person is told it is on', () => {
+    const { toasts, opened } = poll(['stt']);
+    expect(opened).toEqual([[]]);
     expect(toasts).toEqual([{ type: 'success', message: OPEN_MIC_CUE }]);
   });
 
@@ -433,4 +445,135 @@ describe('the "Hey Nunba" listener', () => {
   test.each(['Hey Nunba.', 'the nunbas are here', ...ROOM_SPEECH])('sends nothing: %s', (said) => {
     expect(wake(said)).toEqual([]);
   });
+});
+
+// ── The open mic shows the person's words while they speak ──────────────────
+// Owner 2026-11-29: live transcription was no longer shown.  Since d5b850d4
+// (2026-11-25) the mic the page opens never writes into the composer, and
+// the composer was the only place interim words were drawn, so a person saw
+// nothing until the turn was sent.  The words now show in the chat's live
+// row (Demopage liveHeard, drawn by ChatMessageList) and never in the box.
+describe.each([
+  ['Whisper tier', whisperMic,
+    (page) => page.hear(['can you', false], ['can you hear', false], ['Can you hear me?', true])],
+  ['Web Speech tier', webSpeechMic,
+    (page) => page.hear([['can you', false]], [['can you hear', false]], [['Can you hear me?', true]])],
+])('the live row, %s', (_tier, mic, speak) => {
+  test('an open-mic interim shows on screen and never changes the box', () => {
+    const page = mic(true);
+    page.composer.push(TYPED);
+    speak(page);
+    expect(page.live.slice(0, 2)).toEqual(['can you', 'can you hear']);
+    expect(page.composer).toEqual([TYPED]);
+  });
+
+  test('the final settles into one sent turn and the live row is cleared', () => {
+    const page = speak(mic(true));
+    expect(page.sent).toEqual(['Can you hear me?']);
+    expect(page.live[page.live.length - 2]).toBe('Can you hear me?');
+    expect(page.live[page.live.length - 1]).toBe('');
+  });
+});
+
+test('Web Speech tier: an interim heard while the agent speaks is not shown as the person\'s words', () => {
+  const page = webSpeechMic(true);
+  page.ttsActiveRef.current = true;
+  page.hear([['well done, try again', false]]);
+  expect(page.live).toEqual([]);
+  page.ttsActiveRef.current = false;
+  page.hear([['okay', false]]);
+  expect(page.live).toEqual(['okay']);
+});
+
+// The ghost text is pinned by rendering ChatInputBar: __tests__/chat/ChatInputBarLiveWords.test.js.
+
+// ── rv_livemic forward fixes ────────────────────────────────────────────────
+test('Whisper tier: an utterance the server ends with no words takes them off the live row (MF-1)', () => {
+  // whisper_tool sends {"text": "", "is_final": true} when an utterance it
+  // showed words for ends with none kept (room only, too short, gated out).
+  const page = whisperMic(true).hear(['Thank you.', false], ['', true]);
+  expect(page.live).toEqual(['Thank you.', '']);
+  expect(page.sent).toEqual([]);
+});
+
+test('Whisper tier: words decoded while the agent speaks, or inside its tail, are not drawn (d)', () => {
+  const page = whisperMic(true);
+  page.ttsActiveRef.current = true;
+  page.hear(['ball', false]);
+  expect(page.live).toEqual([]);
+  page.ttsActiveRef.current = false;
+  page.agentVoiceEndedAtRef.current = Date.now();
+  page.hear(['ball again', false]);
+  expect(page.live).toEqual([]);
+  page.agentVoiceEndedAtRef.current = Date.now() - 10000;
+  page.hear(['my turn', false]);
+  expect(page.live).toEqual(['my turn']);
+});
+
+test('Whisper tier: a final of audio held from before the voice is still sent, but not drawn over it', () => {
+  const page = whisperMic(true);
+  page.ttsActiveRef.current = true;
+  page.hear(['I said ball', true]);
+  expect(page.sent).toEqual(['I said ball']);
+  expect(page.live).toEqual(['']);
+});
+
+test('Web Speech tier: a final heard while the agent speaks, or inside the tail, is neither drawn nor sent (d)', () => {
+  const page = webSpeechMic(true);
+  page.ttsActiveRef.current = true;
+  page.hear([['well done, try again', true]]);
+  expect(page.sent).toEqual([]);
+  expect(page.live).toEqual([]);
+  page.ttsActiveRef.current = false;
+  page.agentVoiceEndedAtRef.current = Date.now();
+  page.hear([['again', false]]);
+  expect(page.live).toEqual([]);
+  page.agentVoiceEndedAtRef.current = Date.now() - 10000;
+  page.hear([['okay then', false]]);
+  expect(page.live).toEqual(['okay then']);
+});
+
+describe("the chat follows a new message: always the person's own, others only at the end (owner 2026-11-29)", () => {
+  // eslint-disable-next-line no-new-func
+  const {boxAtEnd, followsNewMessages, chatScrollBox} = new Function('window', `${cut(SRC,
+    'export function chatScrollBox(endEl) {', '\n// Samples per captured mic frame').replace(/export /g, '')}
+     return {chatScrollBox, boxAtEnd, followsNewMessages};`)(window);
+  const box = (scrollTop) => {
+    const el = document.createElement('div');
+    el.style.overflowY = 'auto';
+    Object.defineProperty(el, 'scrollHeight', {value: 2000});
+    Object.defineProperty(el, 'clientHeight', {value: 600});
+    el.scrollTop = scrollTop;
+    return el;
+  };
+
+  test("the person's own send follows even when they had scrolled up", () => {
+    expect(followsNewMessages({lastType: 'user', shouldScroll: false, wasAtEnd: false})).toBe(true);
+  });
+
+  test('an agent reply while scrolled up does not move the chat; at the end it follows', () => {
+    expect(followsNewMessages({lastType: 'assistant', shouldScroll: false, wasAtEnd: false})).toBe(false);
+    expect(followsNewMessages({lastType: 'assistant', shouldScroll: false, wasAtEnd: true})).toBe(true);
+  });
+
+  test('a caller that asks for a scroll still gets one', () => {
+    expect(followsNewMessages({lastType: 'assistant', shouldScroll: true, wasAtEnd: false})).toBe(true);
+  });
+
+  test('the reader is at the end only within a quarter of the box height', () => {
+    expect(boxAtEnd(box(1400))).toBe(true);
+    expect(boxAtEnd(box(1300))).toBe(true);
+    expect(boxAtEnd(box(200))).toBe(false);
+  });
+
+  test('the scrolling box is found from the end marker', () => {
+    const b = box(0);
+    const end = document.createElement('div');
+    b.appendChild(end);
+    document.body.appendChild(b);
+    expect(chatScrollBox(end)).toBe(b);
+  });
+
+  // The wiring (listener through re-renders, follow on reply vs own send) is
+  // pinned by rendering the page's effects: __tests__/pages/demopageChatScrollFollowsThePerson.test.js.
 });
