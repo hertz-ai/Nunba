@@ -12,6 +12,7 @@ import connectedGif from '../assets/images/connected.gif';
 import Lottie from 'lottie-react';
 import creationModeAnimation from '../assets/images/Animation.json';
 import AgentOverlay, { chatMessagesAfterAsk, withOpenChatAsks } from '../components/AgentOverlay/AgentOverlay';
+import { newestPersona } from '../utils/agentPersona';
 import {Link as RouterLink, useNavigate, useParams, useLocation} from 'react-router-dom';
 import {
   ChevronDown,
@@ -5863,6 +5864,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           setShowAgentsOverlay={setShowAgentsOverlay}
           LogOutUser={LogOutUser}
           toggleDropdown={toggleDropdown}
+          currentAgent={currentAgent}
+          currentPersona={newestPersona(messages, currentAgent?.prompt_id)}
+          onOpenAgent={(agent) => {
+            if (agent?.prompt_id != null && agent.prompt_id !== '') {
+              navigate(`/social/agent/${encodeURIComponent(agent.prompt_id)}`);
+            }
+          }}
         />
 
         <div className="flex flex-col h-screen bg-black w-full overflow-hidden">
