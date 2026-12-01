@@ -11,7 +11,7 @@ import connectedGif from '../assets/images/connected.gif';
 // the companion, the icon was always self-referential noise.
 import Lottie from 'lottie-react';
 import creationModeAnimation from '../assets/images/Animation.json';
-import AgentOverlay, { chatMessagesAfterAsk, withOpenChatAsks } from '../components/AgentOverlay/AgentOverlay';
+import AgentOverlay, { chatMessagesAfterAsk, chatMessagesAfterCard, withOpenChatAsks } from '../components/AgentOverlay/AgentOverlay';
 import { newestPersona } from '../utils/agentPersona';
 import {Link as RouterLink, useNavigate, useParams, useLocation} from 'react-router-dom';
 import {
@@ -5162,8 +5162,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             const replyPushed = resultData.status === 'no_content';
             // An open-mic final is a turn of the person's session, like a typed
             // message (owner 2026-11-30 / 12-01: no "is this for me?" judge).
-            // Its reply is HARTOS taking it up, so it takes the current turn.
-            if (openMic) takeHeardTurnRef.current(msgId);
+            // Its reply is HARTOS taking it up, so it takes the current turn:
+            // except a final heard while the person's own turn runs, answered
+            // at once with an acknowledgement (kept: the agent answers it when
+            // that turn is done) or "please say it again" (held).  Neither is
+            // the final being taken up, so the running answer stays current
+            // and keeps its voice, traces and clip (rv_36c0 F2 on 524b01f7).
+            if (openMic && !resultData.kept && !resultData.held) takeHeardTurnRef.current(msgId);
             if (!cardConsumedText && !replyPushed && responseText) {
               const assistantMessage = {
                 type: 'assistant',
@@ -5271,9 +5276,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   logger.warn('[TTS] local-reply speak failed:', err?.message || err);
                 });
               }
-            } else if (!cardConsumedText && !replyPushed) {
+            } else if (!cardConsumedText && !replyPushed && !resultData.kept) {
               // A 200 with no text and no card: say so on the message
-              // rather than end the turn with nothing on screen.
+              // rather than end the turn with nothing on screen.  A kept ack
+              // has no text by design: its answer comes when the running
+              // turn is done, so it is not a failure.
               updateMessageStatus(msgId, { status: 'failed', error: EMPTY_REPLY_REASON });
             }
             // Auto-save after each response (survives force-quit)
@@ -6741,12 +6748,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         onChatAsk={handleChatAsk}
         askIdsToCheck={askIdsToCheck}
         onInlineChatCard={(card) => {
-          setMessages((prev) => [...prev, {
-            type: 'agent_ui',
-            component: card,
-            timestamp: new Date(),
-            sender: 'agent',
-          }]);
+          // One row per card (by msg_id): sent again, it reopens its row.
+          setMessages((prev) => chatMessagesAfterCard(prev, card));
         }}
       />
     </>

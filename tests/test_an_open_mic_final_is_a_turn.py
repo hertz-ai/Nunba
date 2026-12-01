@@ -84,3 +84,87 @@ def test_a_reply_that_still_says_not_addressed_is_read_as_any_reply(client, hart
     assert 'not_addressed' not in opened
     assert 'addressed' not in opened
     assert opened == typed
+
+
+# ---------------------------------------------------------------------------
+# A final HARTOS KEPT while the person's own turn is running (rv_36c0 F1 on
+# 524b01f7).  HARTOS 056c57d0e answers it with exactly this body
+# (hart_intelligence_entry._admit_chat_turn): no words, kept: True.  It is an
+# acknowledgement, not an answer: the kept words are answered by the agent
+# when the running turn ends.  Before the forward fix the empty text fell
+# into Tier 2 and the raw llama-server answered the room's words at once,
+# persona-less, spoken in audio mode; with llama down the person was told
+# "send your message again".
+# ---------------------------------------------------------------------------
+KEPT_FINAL = {'text': '', 'response': '', 'kept': True,
+              'reason': 'heard while answering; answered next'}
+
+
+class _LlamaReply:
+    def __init__(self, body):
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+@pytest.fixture
+def llama_up(monkeypatch):
+    """The raw llama-server is healthy; every call to it is recorded."""
+    import llama.llama_config as lc
+    import routes.chatbot_routes as cr
+    calls = []
+
+    def post(url, json=None, timeout=None, **kw):
+        calls.append(url)
+        return _LlamaReply({'choices': [{'message': {'content': 'BARE MODEL ANSWER'}}]})
+
+    monkeypatch.setattr(lc, 'check_llama_health', lambda: True)
+    monkeypatch.setattr(lc, 'get_llama_endpoint', lambda: 'http://127.0.0.1:1')
+    monkeypatch.setattr(cr.requests, 'post', post)
+    return calls
+
+
+@pytest.mark.parametrize('media_mode', ['text', 'audio'])
+def test_a_kept_final_is_acknowledged_not_answered_by_the_bare_model(
+        client, hartos, llama_up, media_mode):
+    _built(hartos.prompts_dir)
+    hartos.state['reply'] = dict(KEPT_FINAL)
+    body = _turn(client, _rid('kept'), open_mic=True, media_mode=media_mode).get_json()
+    assert llama_up == [], 'the raw llama-server answered a final HARTOS kept'
+    assert hartos.spoken == [], 'a kept final was spoken'
+    assert body['kept'] is True
+    assert body['text'] == ''
+    assert body.get('source') != 'llama_local'
+
+
+def test_a_kept_final_with_the_engine_down_is_never_asked_again(client, hartos):
+    _built(hartos.prompts_dir)
+    hartos.state['reply'] = dict(KEPT_FINAL)
+    body = _turn(client, _rid('kept_down'), open_mic=True).get_json()
+    assert body['kept'] is True
+    assert 'again' not in (body.get('text') or '').lower()
+
+
+def test_a_held_reply_reaches_the_page_marked_held_and_is_shown(client, hartos, llama_up):
+    """HARTOS 781b4c432: a held reply ('...say it again once that answer
+    arrives') is typed held: True.  Its words still show; the mark rides to
+    the page, which keeps the running turn current."""
+    _built(hartos.prompts_dir)
+    words = ('This conversation is still answering an earlier message, so I '
+             'could not take what you just said. Please say it again once '
+             'that answer arrives.')
+    hartos.state['reply'] = {'response': words, 'held': True}
+    body = _turn(client, _rid('held'), open_mic=True).get_json()
+    assert body['text'] == words
+    assert body.get('held') is True
+    assert llama_up == []
+
+
+def test_a_typed_reply_with_words_is_unchanged_by_the_kept_rule(client, hartos, llama_up):
+    """ANTI-VACUITY: only HARTOS's kept mark short-cuts the route."""
+    _built(hartos.prompts_dir)
+    hartos.state['reply'] = {'response': 'It is sunny today.'}
+    body = _turn(client, _rid('words')).get_json()
+    assert body['text'] == 'It is sunny today.'
+    assert 'kept' not in body

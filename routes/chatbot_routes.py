@@ -3747,6 +3747,28 @@ def _run_chat_turn(data):
                     # buffer is now diag-only; not attached to HTTP responses.
                     return jsonify(error_response)
 
+                # A final HARTOS KEPT for the turn that is running: an
+                # acknowledgement, not an answer.  The agent answers the kept
+                # words when that turn ends.  So no reply, no TTS and NOT the
+                # raw-llama fallback below, which would answer the room's
+                # words with no agent behind them (rv_36c0 F1 on 524b01f7:
+                # a bare model answer, spoken in audio mode; "send your
+                # message again" with the engine down).  The page reads
+                # `kept` too: neither a failure nor the turn taking over.
+                if result.get('kept'):
+                    logger.info(f'final kept for the running turn '
+                                f'(request_id={request_id}), no reply yet')
+                    return jsonify({
+                        'text': '',
+                        'agent_id': agent_id,
+                        'agent_type': 'local',
+                        'source': 'langchain_local',
+                        'success': True,
+                        'kept': True,
+                        'reason': result.get('reason') or '',
+                        'request_id': request_id,
+                    })
+
                 response_text = result.get('text') or result.get('response')
                 # The `media` HARTOS's /chat reply carries (a Reel Studio
                 # reel, or any other agent's), as HARTOS sent it: no agent's
@@ -3797,6 +3819,12 @@ def _run_chat_turn(data):
                         'node_tier': os.environ.get(
                             'HEVOLVE_NODE_TIER', 'flat'),
                     }
+                    # HARTOS's held reply (a message the running turn could
+                    # not keep: "...say it again once that answer arrives").
+                    # Its words carry no marker, so the page reads this mark
+                    # to keep the running turn current (HARTOS 781b4c432).
+                    if result.get('held'):
+                        response_json['held'] = True
                     # Boot window: the adapter refuses to let the generic
                     # fallback answer AS a named agent (8b60a24e) and returns
                     # loading:true + source='hartos_loading'.  Both are dropped

@@ -407,8 +407,24 @@ describe('an open-mic final is a turn like a typed one (owner 2026-11-30 / 12-01
       status: 'failed', error: EMPTY_REPLY_REASON }]);
   });
 
-  test('the page reads no not-addressed verdict and writes no heard mark', () => {
-    expect(SRC).not.toMatch(/not_addressed|notAddressed|heardReason|heard: true/);
+  // rv_36c0 F2 on 524b01f7: a final heard while the person's own turn runs is
+  // answered at once with an acknowledgement (kept) or "please say it again"
+  // (held).  Neither is HARTOS taking the final up, so neither takes the turn:
+  // the running answer stays current, keeps its voice, traces and clip.
+  test('a kept reply (kept, no words) neither takes the turn nor fails the bubble', () => {
+    const open = reply(true, { text: '', kept: true, reason: 'heard while answering; answered next' });
+    expect(open.taken).toEqual([]);
+    expect(open.rows).toEqual([{ messageId: 'm1', type: 'user', content: 'say ball',
+      status: 'sent', error: null }]);
+  });
+
+  test('a held reply ("say it again") shows its words but does not take the turn', () => {
+    const words = 'This conversation is still answering an earlier message, so I could not '
+      + 'take what you just said. Please say it again once that answer arrives.';
+    const open = reply(true, { text: words, held: true });
+    expect(open.taken).toEqual([]);
+    expect(open.rows.map((m) => [m.type, m.content])).toEqual([
+      ['user', 'say ball'], ['assistant', words]]);
   });
 
   test('no "Heard - not for me" tag is left to show', () => {

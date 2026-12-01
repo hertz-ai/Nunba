@@ -87,7 +87,8 @@ describe('Demopage starts a turn per send', () => {
     expect(SRC.slice(player, player + 1200))
       // The speaker toggle is the third argument (2026-10-21): the guard is
       // still the one decision, now including whether the user wants audio.
-      .toMatch(/if \(!shouldPlayPushedClip\(data, requestIdRef\.current, ttsEnabledRef\.current\)\)/);
+      // 72c828f5 (#20-D) added trailing optional arguments (agentInFront).
+      .toMatch(/if \(!shouldPlayPushedClip\(data, requestIdRef\.current, ttsEnabledRef\.current,/);
     expect(SRC).not.toMatch(/request_id !== requestIdRef\.current/);
   });
 });
@@ -116,16 +117,16 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
     expect(trace).toBeGreaterThan(-1);
     expect(trace).toBeLessThan(traceGate);     // before the trace is judged
 
-    // Owner 2026-11-30 / 12-01: no open-mic final is judged not addressed,
-    // so its /chat reply always takes the turn, as a typed send's does.
-    expect(SRC).toMatch(/if \(openMic\) takeHeardTurnRef\.current\(msgId\);/);
-    expect(SRC).not.toMatch(/notAddressed|not_addressed/);
+    // Which /chat replies take the turn is pinned by RUNNING the page's reply
+    // code (hooks/openMicAddressed.test.js, "an open-mic final is a turn like
+    // a typed one"): a reply with words does; a kept ack or a held "say it
+    // again" does not (rv_36c0 F2 + F3 on 524b01f7: no source-line guard).
 
     // rv_voice on 873f5a06: a send's clip and text name the turn with a
     // send mark after it ('<turn>-intermediate-<n>'), so the exact id never
     // promoted.  The helper cuts the mark itself now (chatRetry.test.js),
     // and a send's text promotes before its speech is judged.
-    const sendText = SRC.indexOf('speaksPushedText(parsed.request_id, requestIdRef.current)');
+    const sendText = SRC.indexOf('speaksPushedText(parsed.request_id, requestIdRef.current');
     expect(SRC.lastIndexOf('takeHeardTurnRef.current(parsed.request_id)', sendText))
       .toBeGreaterThan(traceGate);
   });
