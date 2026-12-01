@@ -270,3 +270,46 @@ def test_an_already_running_server_touches_no_lock(tmp_path, monkeypatch):
                         lambda self, port: pytest.fail('spawned'))
     assert _cfg(tmp_path).start_caption_server(port=PORT) is True
     assert not _lock(tmp_path).exists()
+
+
+@pytest.mark.parametrize('trial', range(5))
+def test_three_callers_at_the_same_instant_spawn_once(tmp_path, monkeypatch, hartos,
+                                                      trial):
+    """Review rv_capro F2: the boot start, the camera's start and an admin load
+    arriving at once spawned 2-3 servers in 5 of 5 trials, because the lock was
+    checked and then written.  It is now taken in one step (O_CREAT|O_EXCL):
+    one spawn, all three told True, no lock left behind."""
+    up = threading.Event()
+    spawns = []
+    lock = threading.Lock()
+
+    def running(self, port=None):
+        return up.is_set()
+
+    def spawn(self, port):
+        with lock:
+            spawns.append(port)
+        time.sleep(0.3)          # the model loading; the port is silent
+        up.set()
+        return True
+
+    monkeypatch.setattr(LlamaConfig, 'check_server_running', running)
+    monkeypatch.setattr(LlamaConfig, '_do_start_caption_server', spawn)
+
+    gate = threading.Barrier(3)
+    results = {}
+
+    def go(name):
+        cfg = _cfg(tmp_path)
+        gate.wait()
+        results[name] = cfg.start_caption_server(port=PORT)
+
+    threads = [threading.Thread(target=go, args=(n,)) for n in ('boot', 'camera', 'admin')]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert results == {'boot': True, 'camera': True, 'admin': True}
+    assert spawns == [PORT], f'{len(spawns)} caption servers spawned for one port'
+    assert not _lock(tmp_path).exists()

@@ -124,6 +124,21 @@ function companionApi(method, ...args) {
   }
 }
 
+// Input types a person types into; the rest (buttons, boxes, sliders) never
+// need the keys.
+const NOT_TYPED_INPUTS = new Set(['button', 'checkbox', 'color', 'file', 'hidden',
+  'image', 'radio', 'range', 'reset', 'submit']);
+
+// Does this element take typed text (a text input, a textarea, an editable
+// element)?  It decides when the floating window asks for the keys.
+export function takesTyping(el) {
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable) return true;
+  const tag = String(el.tagName).toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  return tag === 'INPUT' && !NOT_TYPED_INPUTS.has(String(el.type || 'text').toLowerCase());
+}
+
 // What an agent's question asks, for its card here: the first of its field
 // labels, its reason and its title that holds a question mark (HARTOS sends
 // no form or approval without one, person_ask._asks_its_question), else the
@@ -566,6 +581,66 @@ export default function VoiceOrbPage() {
       later.clear();
     };
   }, []);
+  // The floating window takes the person's keys only while they type in it.
+  // It is set never to take keys when it appears (it shows up while the
+  // person works in another app), so a click gave its fields a caret while
+  // every key went to that other app (owner 2026-11-29: "not able to inline
+  // type answers within the floating window ... despite cursor blinks").
+  // A text field taking focus asks the window for the keys (on_companion_keys:
+  // app.py -> platform_utils.set_window_takes_keys).  Leaving it for anything
+  // that is not a text field, the window losing focus, the window hiding, a
+  // card closing under the cursor and the page going away give them back.
+  // Tabbing from one field to the next sends nothing.
+  const holdingKeys = useRef(false);
+  const releaseKeys = useCallback(() => {
+    if (!holdingKeys.current) return;
+    holdingKeys.current = false;
+    companionApi('on_companion_keys', false);
+    // The field gives up its caret too.  Clicking back into a field that
+    // still holds focus sends no focusin, so the keys would never be asked
+    // for again; and a field clipped out of view (the orb) must not keep
+    // taking keys.
+    const el = document.activeElement;
+    if (takesTyping(el) && typeof el.blur === 'function') el.blur();
+  }, []);
+  useEffect(() => {
+    if (!hosted) return undefined;
+    const onIn = (e) => {
+      if (holdingKeys.current || !takesTyping(e.target)) return;
+      holdingKeys.current = true;
+      companionApi('on_companion_keys', true);
+    };
+    const onOut = (e) => { if (!takesTyping(e.relatedTarget)) releaseKeys(); };
+    document.addEventListener('focusin', onIn);
+    document.addEventListener('focusout', onOut);
+    window.addEventListener('blur', releaseKeys);
+    window.addEventListener('pagehide', releaseKeys);
+    return () => {
+      document.removeEventListener('focusin', onIn);
+      document.removeEventListener('focusout', onOut);
+      window.removeEventListener('blur', releaseKeys);
+      window.removeEventListener('pagehide', releaseKeys);
+      releaseKeys();
+    };
+  }, [hosted, releaseKeys]);
+  // A card answered or closed while its field held the keys: the field is
+  // gone, and a removed element sends no focusout.  The keys go back unless
+  // the person is already typing in another field.
+  const frontCard = (asks[0] && asks[0].msg_id) || (questions[0] && questions[0].ask_id) || null;
+  useEffect(() => () => {
+    setTimeout(() => {
+      if (!takesTyping(document.activeElement)) releaseKeys();
+    }, 0);
+  }, [frontCard, releaseKeys]);
+  // The window hid (the gate in app.py gives the keys back on every hide), or
+  // it went to the orb: the window is cut to the orb's rect, so the card and
+  // its field are out of view and keys typed now would land in a field the
+  // person cannot see.  The orb only takes over after IDLE_MS with no key,
+  // no pointer and no open card while an agent speaks: typing keeps the card
+  // ('interacting' in decide() below), and so does a question waiting.
+  useEffect(() => {
+    if (presence === 'hidden' || presence === 'orb') releaseKeys();
+  }, [presence, releaseKeys]);
   const answerAsk = useCallback(() => setAsks((prev) => prev.slice(1)), []);
   // An agent's question answered here (its card took the answer): it leaves
   // this window now; HARTOS's ask.answered drops it everywhere else.

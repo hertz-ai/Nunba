@@ -274,3 +274,88 @@ def test_a_failed_retry_is_followed_by_a_pause_as_long_as_it_took(eng):
     eng.e._can_run_backend('mms_tts')
     eng.settle()
     assert len(eng.st['calls']) == probes + 1, 'no retry after the pause'
+
+
+def test_the_install_check_waits_for_the_probe_not_for_the_thread_that_ran_it(eng):
+    """The first probe runs on a reply thread, which goes on with its turn
+    after the probe ends.  The install check joined that thread: its whole
+    middle wait was spent with no probe running (rv_face2, measured)."""
+    import threading
+    import time
+    tp = eng.tp
+    turn_over = threading.Event()
+    reply_thread = threading.Thread(target=lambda: turn_over.wait(6), daemon=True)
+    reply_thread.start()
+    probe_done = threading.Event()
+    tp._inflight['mms_tts'] = reply_thread
+    tp._first_wait['mms_tts'] = (probe_done, time.monotonic())   # its wait is used up
+
+    def the_probe_ends():
+        with tp._probe_lock:
+            tp._inflight.pop('mms_tts', None)
+            tp._first_wait.pop('mms_tts', None)
+        tp._backend_cache['mms_tts'] = True
+        probe_done.set()
+    threading.Timer(0.3, the_probe_ends).start()
+    began = time.monotonic()
+    try:
+        assert tp.answer_when_known('mms_tts', 'transformers') is True
+        took = time.monotonic() - began
+    finally:
+        turn_over.set()
+    assert took < 3.0, f'waited {took:.1f} s for a thread whose probe had ended'
+
+
+def test_the_install_checks_own_probe_announces_its_end(eng, monkeypatch):
+    """Two install checks of one voice at once: the second joined the first
+    one's install thread, which lives on after its probe (rv_face2).  The
+    probe an install check runs itself now carries an event, set at its end,
+    which is what a waiter waits on (the test above)."""
+    tp = eng.tp
+    seen = []
+
+    def probe(backend, import_name, wait):
+        entry = tp._first_wait.get(backend)
+        seen.append(entry)
+        if len(seen) == 1:
+            return None                       # the first look did not finish
+        assert entry is not None and not entry[0].is_set(), 'no event while it runs'
+        return True
+    monkeypatch.setattr(tp, '_probe_main', probe)
+    assert tp.answer_when_known('mms_tts', 'transformers') is True
+    assert len(seen) == 2
+    assert seen[1][0].is_set(), 'its end was not announced'
+    assert 'mms_tts' not in tp._first_wait and 'mms_tts' not in tp._inflight
+
+
+def test_a_reply_is_not_held_by_an_install_checks_probe(eng, monkeypatch):
+    """The event carries a wait that is already used up, so a reply-path
+    caller reads "no answer for now" at once."""
+    import threading
+    import time
+    tp = eng.tp
+    hold, started = threading.Event(), threading.Event()
+    calls = []
+
+    def probe(backend, import_name, wait):
+        calls.append(wait)
+        if len(calls) == 1:
+            return None
+        started.set()
+        hold.wait(5)
+        return True
+    monkeypatch.setattr(tp, '_probe_main', probe)
+    out = []
+    installer = threading.Thread(
+        target=lambda: out.append(tp.answer_when_known('mms_tts', 'transformers')))
+    installer.start()
+    try:
+        assert started.wait(3)
+        began = time.monotonic()
+        assert tp.check_backend_runnable('mms_tts', 'transformers') is None
+        assert time.monotonic() - began < 1.0
+        assert len(calls) == 2, 'the reply started a probe of its own'
+    finally:
+        hold.set()
+        installer.join(5)
+    assert out == [True]
