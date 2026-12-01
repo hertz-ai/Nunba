@@ -106,6 +106,8 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     // turn; the speech it would cut and the state it would set are not
     // part of what these tests count.
     takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
+    // What the page shows (#20-D): this agent's chat, page visible.
+    agentInFront: () => ({promptId: AGENT, visible: true}),
   };
   const names = Object.keys(scope);
   const values = names.map((n) => scope[n]);

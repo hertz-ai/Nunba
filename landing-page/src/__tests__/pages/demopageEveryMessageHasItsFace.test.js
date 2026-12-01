@@ -59,6 +59,8 @@ function page() {
     requestIdRef: {current: TURN},
     // Demopage's open-mic refs (07ebe6b9): each .current is a function.
     cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
+    // What the page shows (#20-D): no agent's chat named, page visible.
+    agentInFront: () => ({promptId: undefined, visible: true}),
     ttsEnabledRef: {current: true},
     lastAvatarClipRef: {current: null},
     liveAvatarRef: {current: null},

@@ -81,6 +81,9 @@ function desktopWindow() {
     // e84f3380 gave the five Demopage slice suites).
     cutEarlierSpeechRef: {current: () => {}},
     takeHeardTurnRef: {current: () => {}},
+    // What the page shows (#20-D, Demopage agentInFront): no agent's chat
+    // named, page visible.
+    agentInFront: () => ({promptId: undefined, visible: true}),
     ...mods.guards,
     ...mods.player,
     getTtsAudioElement: () => el,

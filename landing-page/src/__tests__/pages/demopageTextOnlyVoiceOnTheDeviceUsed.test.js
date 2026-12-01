@@ -38,7 +38,8 @@ const clipPlayer = require('../../services/ttsClipPlayer');
 
 const TABLET_TURN = '0507de59-6788-4b36-8a07-7a1ffed3c5f3';
 
-function page({currentTurn = null, ttsEnabled = true, element = audioElement()} = {}) {
+function page({currentTurn = null, ttsEnabled = true, element = audioElement(),
+  front = {promptId: undefined, visible: true}} = {}) {
   const spoken = [];
   const shown = [];
   const timers = [];
@@ -53,6 +54,8 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement()} 
     requestIdRef: {current: currentTurn},
     // Demopage's open-mic refs (07ebe6b9): each .current is a function.
     cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
+    // What the page shows (#20-D): by default no agent's chat named, page visible.
+    agentInFront: () => front,
     setMessages: (fn) => { shown.push(...fn([]).map((m) => m.content)); },
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
@@ -161,6 +164,43 @@ describe('one rule for both kinds of voice', () => {
       {generated_audio_url: '/tts/audio/x.wav', request_id: 'daemon_goal_7'}, 'desk-turn-4', true);
     expect(clip).toBe(false);
     expect(guards.speaksPushedText('daemon_goal_7', 'desk-turn-4')).toBe(true);
+  });
+});
+
+// #20-D, owner 2026-12-01 ~12:5x IST: "for autonomous push from agent it shd be
+// across all devices with same persona , when it plays video or speaks as long
+// as the agent is running in foreground or send notification".  An agent's own
+// message (no person's turn) names its agent; the page says it only with that
+// agent's chat in front of a visible window.  Before, it spoke in any chat, and
+// minimised.
+describe("an agent's own message is said only with that agent's chat in front", () => {
+  const AGENT = '342';
+
+  test("a scheduled agent's message (no request id) is said with its chat in front", () => {
+    const desktop = page({front: {promptId: AGENT, visible: true}});
+    desktop.receive('', 'Here is your news update.', {prompt_id: 342});
+    expect(desktop.spoken).toEqual(['Here is your news update.']);
+  });
+
+  test("a background goal's sends are said with its chat in front, whatever turn the page is on", () => {
+    rememberOwnTurn('desk-turn-20');
+    const desktop = page({currentTurn: 'desk-turn-20', front: {promptId: AGENT, visible: true}});
+    desktop.receive('daemon_goal_7-intermediate-1', 'Time for your practice!', {prompt_id: AGENT});
+    expect(desktop.spoken).toEqual(['Time for your practice!']);
+  });
+
+  test("another agent's chat in front: shown, not said", () => {
+    const desktop = page({front: {promptId: '999', visible: true}});
+    desktop.receive('', 'Here is your news update.', {prompt_id: AGENT});
+    desktop.receive('daemon_goal_7', 'Time for your practice!', {prompt_id: AGENT});
+    expect(desktop.spoken).toEqual([]);
+    expect(desktop.shown).toHaveLength(2);
+  });
+
+  test('the window minimised: not said', () => {
+    const desktop = page({front: {promptId: AGENT, visible: false}});
+    desktop.receive('', 'Here is your news update.', {prompt_id: AGENT});
+    expect(desktop.spoken).toEqual([]);
   });
 });
 

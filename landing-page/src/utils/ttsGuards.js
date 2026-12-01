@@ -83,10 +83,45 @@ export function hasServerAudioPayload(resultData) {
  * earlier turn's.
  */
 export function shouldPlayPushedClip(data, currentRequestId, ttsEnabled,
-  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere()) {
+  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere(), front = null) {
   if (ttsEnabled !== true) return false;
   if (!data || !data.generated_audio_url) return false;
+  if (isAgentPush(data.request_id, data.prompt_id)) return agentPushPlaysHere(data.prompt_id, front);
   return isTurnVoicedHere(data.request_id, currentRequestId, sentHere, lastHere);
+}
+
+/**
+ * Whether an agent's own push is heard on this page (#20-D).  Owner
+ * 2026-12-01 ~12:5x IST: "for autonomous push from agent it shd be across all
+ * devices with same persona , when it plays video or speaks as long as the
+ * agent is running in foreground or send notification".  So a push is heard
+ * where its agent's chat is in front of a visible page, and is a notification
+ * elsewhere (AgentOverlay).
+ *
+ * `front` is what this page shows: {promptId, visible}.  A caller that gives
+ * none (the floating window, the embed) hears no agent push.
+ */
+export function agentPushPlaysHere(promptId, front) {
+  if (!namesAgent(promptId) || !front || front.visible !== true) return false;
+  return namesAgent(front.promptId) && String(front.promptId).trim() === String(promptId).trim();
+}
+
+/**
+ * A push of no person's turn that names its agent: an empty request id (the
+ * owner's scheduled agents, HARTOS /time_agent) or a background goal's
+ * ('daemon_<goal>', any of its sends), with a prompt_id.  One that names no
+ * agent (an older server) is decided as before this rule.
+ */
+export function isAgentPush(requestId, promptId) {
+  if (!namesAgent(promptId)) return false;
+  const turn = clipTurnOf(requestId);
+  return !turn || isBackgroundRequest(turn);
+}
+
+function namesAgent(promptId) {
+  if (promptId === undefined || promptId === null) return false;
+  const id = String(promptId).trim();
+  return Boolean(id) && !NO_ID_WORDS.has(id.toLowerCase());
 }
 
 /**
@@ -120,9 +155,15 @@ export function isTurnVoicedHere(requestId, currentRequestId,
  * alone no device spoke a reminder at all; the tablet plays clips only).  A
  * clip of a background turn still never plays (shouldPlayPushedClip), as
  * before.
+ *
+ * #20-D (owner 2026-12-01): a message of no person's turn that names its
+ * agent (`promptId`) is spoken only where that agent is in front of a visible
+ * page (agentPushPlaysHere, `front` as there); it spoke in any chat, and with
+ * the window minimised.
  */
 export function speaksPushedText(requestId, currentRequestId,
-  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere()) {
+  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere(), {promptId, front} = {}) {
+  if (isAgentPush(requestId, promptId)) return agentPushPlaysHere(promptId, front);
   const turn = clipTurnOf(requestId);
   if (turn && isBackgroundRequest(turn)) return true;
   return isTurnVoicedHere(requestId, currentRequestId, sentHere, lastHere);

@@ -530,6 +530,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // Keep refs in sync for unmount cleanup (avoids stale closure)
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { currentAgentRef.current = currentAgent; }, [currentAgent]);
+  // What this page shows, for an agent's own push (#20-D, ttsGuards
+  // .agentPushPlaysHere): the agent whose chat is open, and whether the window
+  // is visible.  Read when a push arrives, never kept.
+  const agentInFront = () => ({
+    promptId: currentAgentRef.current?.prompt_id,
+    visible: typeof document === 'undefined' || document.visibilityState === 'visible',
+  });
 
   // Backfill timestamp on any message added without one — every
   // setMessages call site (user send, assistant reply, system phase
@@ -2269,8 +2276,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // Only the current turn's clip plays (utils/ttsGuards.shouldPlayPushedClip):
     // an earlier turn of this page (each turn carries its own id, so a reply
     // that lands after the next send is not spoken over it) or a background
-    // agent's is skipped.
-    if (!shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current)) {
+    // agent's is skipped, unless it is that agent's own push and its chat is in
+    // front (#20-D).
+    if (!shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current,
+      undefined, undefined, agentInFront())) {
       if (data && data.generated_audio_url) {
         if (!ttsEnabledRef.current) {
           console.log('[TTS] Speaker off: skipped clip', data.request_id);
@@ -2366,7 +2375,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // in order: a face whose turn is still saying an earlier message starts when that
     // ends (ttsClipPlayer.queueForTurn), never over it (rv_voice F7).
     if (stream && mediaModeRef.current === 'video'
-        && shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current)) {
+        && shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current,
+          undefined, undefined, agentInFront())) {
       if (lastAvatarClipRef.current === stream) return;
       lastAvatarClipRef.current = stream;
       if (!faceCameFor(data.request_id)) { // the page already said this message
@@ -2885,7 +2895,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // A heard turn's send arriving as text is HARTOS answering it.
         takeHeardTurnRef.current(parsed.request_id);
         if (ttsEnabled && tts.isAvailable && extractedText
-            && speaksPushedText(parsed.request_id, requestIdRef.current)) {
+            && speaksPushedText(parsed.request_id, requestIdRef.current, undefined, undefined,
+              {promptId: parsed.prompt_id, front: agentInFront()})) {
           const wordCount = extractedText.split(/\s+/).length;
           const estimatedSeconds = Math.max(2, wordCount / 2.5);
           let typewriterStarted = false;
