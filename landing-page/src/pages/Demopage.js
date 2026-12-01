@@ -4761,19 +4761,16 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
     if (!turnText.trim() && !fileUrl && !userImage) return;
     // Queue message when:
-    //   - A previous user-initiated request is in flight (loading) AND it's
-    //     been less than 10s since that message (existing throttle
-    //     behavior); OR
     //   - The local engine reports not-ready (engineReady=false) AND we're
-    //     still within the boot-grace window after mount.
+    //     still within the boot-grace window after mount; OR
+    //   - the agent list is still loading (agentsLoading, below).
     //
-    // Require a real prior send (lastMessageSentAtRef > 0) on the `loading`
-    // branch so the initial `loading=true` state — which covers
-    // onboarding/prompt-fetch/auth phases, not an actual chat in flight —
-    // can't trap the user's first click in the queue.  Any implicit send
-    // (STT auto-submit, onboarding handshake) that set `loading` without
-    // recording a user message will not match this guard, so the user's
-    // first real click proceeds normally.
+    // Never because an earlier message's answer is still coming (`loading`):
+    // a message sent while the agent is busy goes to the server at once, and
+    // HARTOS reads it in the running turn's next model call (hartos.helper
+    // .joins_kept_words; owner 2026-12-01: "add it part of its next request
+    // to LLM while still processing previous message").  The page held it
+    // for up to 10 s after the earlier send, so it reached HARTOS late.
     //
     // engineReady is realtime-reconciled (hooks/useLocalEngineReady.js), NOT
     // sticky-true: on a box whose llama.cpp needs a GPU-binary upgrade,
@@ -4788,11 +4785,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // route as that agent.  Measured 2026-10-02: the first message after a
     // restart went to the cloud and no reply came back.  The queue drains
     // once the agent is chosen.
-    const timeSinceLastMsg = Date.now() - lastMessageSentAtRef.current;
     const withinEngineBootGrace =
       Date.now() - chatMountAtRef.current < ENGINE_BOOT_GRACE_MS;
     if (
-      (loading && lastMessageSentAtRef.current > 0 && timeSinceLastMsg < 10000) ||
       (!engineReady && withinEngineBootGrace) ||
       agentsLoading
     ) {
