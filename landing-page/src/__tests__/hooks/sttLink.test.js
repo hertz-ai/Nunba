@@ -224,6 +224,6 @@ describe('the chat page mic', () => {
     const body = src.slice(start, end);
     expect(body).toContain('openSttLink(');
     expect(body).not.toContain('new WebSocket(');
-    expect(body).toContain('continuous: unprompted');
+    expect(body).toContain('continuous: true');
   });
 });

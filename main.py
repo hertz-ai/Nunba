@@ -646,7 +646,7 @@ def _deferred_platform_init():
     except Exception as e:
         logging.warning(f"Local subscribers bootstrap skipped: {e}")
 
-    # Subscribe to HARTOS caption server events (lazy start/stop 0.8B VLM)
+    # Subscribe to HARTOS caption server events (lazy start of the 0.8B VLM)
     try:
         from core.platform.registry import get_registry
         bus = get_registry().get('events')
@@ -659,12 +659,11 @@ def _deferred_platform_init():
                 except Exception as e:
                     logging.warning(f"Caption server start failed: {e}")
 
-            def _on_caption_stop(data):
-                try:
-                    from llama.llama_config import LlamaConfig
-                    LlamaConfig().stop_caption_server()
-                except Exception as e:
-                    logging.debug(f"Caption server stop: {e}")
+            # No 'vlm_caption.stop' subscriber: HARTOS no longer emits it.  The
+            # camera going off must not stop the shared caption server (it
+            # serves page reads and reels too); only its catalog row's unload
+            # stops it (models/orchestrator.py VLMLoader).  This handler
+            # stopped nothing anyway: a fresh LlamaConfig() has no process.
 
             def _on_consent_granted(data):
                 # The owner's yes on the consent card to setting the small
@@ -683,7 +682,6 @@ def _deferred_platform_init():
                     logging.warning(f"Caption model setup after the owner's yes failed: {e}")
 
             bus.on('vlm_caption.requested', lambda topic, data: _on_caption_requested(data))
-            bus.on('vlm_caption.stop', lambda topic, data: _on_caption_stop(data))
             bus.on('consent.granted', lambda topic, data: _on_consent_granted(data))
             logging.info("Caption server event subscribers registered")
     except Exception as e:
@@ -694,15 +692,18 @@ def _deferred_platform_init():
     # request doesn't cold-start either model.
     #
     # Why both, and why parallel:
-    #   - The draft 0.8B (port 8081) services HARTOS's draft-first
-    #     dispatcher, which expects an immediate ~300ms classifier reply
-    #     on every /chat. Without it, draft-first silently falls through
-    #     to the 4B and the user eats the full 4B latency on every "hi".
+    #   - The 0.8B (port 8081) is the low-latency vision CAPTION model, and
+    #     the smallest model, so it is up early.  It is never the chat draft.
+    #     Owner design (2026-11-29): a separate draft is 2B to half the main
+    #     model and only at >= 10 GB VRAM; under that the main model is the
+    #     draft.  Today nothing starts a separate draft: HARTOS
+    #     core.port_registry.get_local_draft_url answers the main URL unless
+    #     HEVOLVE_DRAFT_LLM_URL is set.
     #   - The main 4B (port 8080) services the full agentic path
     #     (LangChain + autogen tool calls). Lazy-starting it on first
     #     chat adds ~8-15s of cold-start on top of LangChain setup.
     #   - Each model has its OWN mmproj file — mmproj-Qwen3.5-0.8B-F16.gguf
-    #     for the draft and mmproj-Qwen3.5-4B-F16.gguf for the main.
+    #     for the caption model and mmproj-Qwen3.5-4B-F16.gguf for the main.
     #     The installer.get_mmproj_path(preset) resolver inside
     #     start_server / start_caption_server handles the preset-specific
     #     download + path independently, so booting both in parallel
@@ -712,7 +713,10 @@ def _deferred_platform_init():
     #     blocks the Flask app thread.
     #
     # Env var overrides; otherwise LlamaConfig.should_boot_draft() decides
-    # based on VRAMManager (≥8GB → dual, 4-6GB → main only, ≤2GB → single 0.8B).
+    # (LlamaConfig._decide_draft_boot: CUDA and >= 1 GB free, and either
+    # >= 10 GB total or 8–10 GB English with a Kokoro/Piper voice → also
+    # pre-start the 0.8B caption server).  The gate is unchanged; only the
+    # labels say what it starts.
     _draft_env = os.environ.get('HEVOLVE_DRAFT_FIRST', '').strip()
     # Accept BOTH env var names so pytest fixtures using either spelling
     # toggle eager-LLM-boot correctly.  Historically the flag migrated
@@ -742,23 +746,46 @@ def _deferred_platform_init():
         # Said before this thread started, and no boot follows: closed here.
         _close_chat_model_boot(False)
 
-    if _boot_draft:
-        def _boot_draft_server():
+    def _boot_caption_server():
+        """Start the 0.8B caption server through the orchestrator: its catalog row
+        (vlm-qwen08b) and that row's loader, so the row's fit check decides and the
+        catalog knows the server is up.  Only when no orchestrator answers is the
+        raw start used, as before."""
+        port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
+        try:
             try:
-                from llama.llama_config import LlamaConfig
-                port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
-                ok = LlamaConfig().start_caption_server(port=port)
-                if ok:
-                    logging.info(f"Draft server (0.8B) ready on port {port}")
-                else:
-                    logging.warning(
-                        "Draft server failed to start — chat draft-first will "
-                        "fall through to the 4B main model")
+                from integrations.service_tools.model_orchestrator import get_orchestrator
+                orch = get_orchestrator()
             except Exception as e:
-                logging.warning(f"Draft server boot failed: {e}")
+                logging.warning(f"Caption server (0.8B): no orchestrator ({e}); raw start")
+                orch = None
+            if orch is not None:
+                entry = orch.load('vlm-qwen08b')
+                ok = bool(entry is not None and entry.loaded)
+            else:
+                from llama.llama_config import LlamaConfig
+                ok = LlamaConfig().start_caption_server(port=port)
+            if ok:
+                logging.info(f"Caption server (0.8B) pre-started at boot on port {port}")
+            else:
+                logging.warning(
+                    "Caption server (0.8B) pre-start at boot did not start it (no "
+                    "room, or it failed) — it is tried again on the vision "
+                    "service's first request")
+        except Exception as e:
+            logging.warning(f"Caption server (0.8B) pre-start at boot failed: {e}")
 
-        threading.Thread(target=_boot_draft_server, daemon=True,
-                         name='draft-server-boot').start()
+    # The 0.8B is the vision caption model and the smallest model, up early (owner
+    # 2026-11-29: "the smallest model we start early for even having any intelligence at
+    # all").  Where the draft gate above says yes, it starts beside the main model, as
+    # before.  Where it says no - its language and voice rules were for the 0.8B as a
+    # speculative draft, which it no longer is - it starts right after the main model is up
+    # (the main boot thread below), when the fit check sees the main model's real use and
+    # so never squeezes it off the GPU.  HEVOLVE_DRAFT_FIRST=0 still turns it off.
+    _caption_after_main = (not _boot_draft) and _draft_env != '0'
+    if _boot_draft:
+        threading.Thread(target=_boot_caption_server, daemon=True,
+                         name='caption-server-boot').start()
 
     if _boot_main:
         def _boot_main_server():
@@ -812,6 +839,9 @@ def _deferred_platform_init():
             finally:
                 # Whatever happened above, what boot said is closed once.
                 _close_chat_model_boot(_served)
+                if _served and _caption_after_main:
+                    threading.Thread(target=_boot_caption_server, daemon=True,
+                                     name='caption-server-boot').start()
 
         threading.Thread(target=_boot_main_server, daemon=True,
                          name='main-llm-boot').start()
@@ -2982,7 +3012,7 @@ def admin_models_swap():
             return jsonify({
                 "success": False,
                 "needed_model": needed,
-                "error": "no evictable model found",
+                "error": "no evictable model found, or it could not be stopped",
             }), 409
 
         # 2. Load new model (eagerly spawns the new worker subprocess)

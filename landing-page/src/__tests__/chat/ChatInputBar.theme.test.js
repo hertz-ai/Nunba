@@ -30,7 +30,8 @@ const composerClassName = () => {
   // Strip // comments so the explanatory note above the attribute (which
   // legitimately mentions the old colours) cannot satisfy or trip these checks.
   const code = src.replace(/^\s*\/\/.*$/gm, '');
-  const m = code.match(/placeholder="Message\.\.\."[\s\S]{0,600}?className="([^"]+)"/);
+  // The placeholder also carries the mic's live words (owner 2026-11-29).
+  const m = code.match(/placeholder=\{liveHeard \|\| 'Message\.\.\.'\}[\s\S]{0,800}?className="([^"]+)"/);
   if (!m) {
     throw new Error(
       'Could not locate the composer textarea className in ChatInputBar.js — ' +
