@@ -5372,6 +5372,32 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   if (ttsActiveRef.current && !agentVoiceOn) agentVoiceEndedAtRef.current = Date.now();
   ttsActiveRef.current = agentVoiceOn;
 
+  // The idle face's own sound (owner 12-02: "replace the silent audio that gets sent"; HARTOS makes
+  // the idle clip over quiet breathing and sighs).  It is the agent's own sound, like its speech
+  // (hevolve-66e6 12-02): heard while the speaker is on, never under the agent's voice (one sound at
+  // a time, owner 11-30), and not muted by the always-open mic.  The voice or the speaker turning
+  // it off mutes it at once; it is heard again from the start of the clip's next loop, never
+  // mid-sigh.  A live reply on the element is the live player's (utils/liveAvatar).  A browser that
+  // will not unmute without a click pauses the element: then it stays muted and keeps moving.
+  const applyIdleSound = (atLoopStart) => {
+    const v = videoRef.current;
+    if (!v || !isIdleVideo(videoUrl)) return;
+    if (!ttsEnabled || agentVoiceOn) {
+      v.muted = true;
+      return;
+    }
+    if (!atLoopStart || !v.muted) return;
+    v.muted = false;
+    if (v.paused) {
+      v.muted = true;
+      v.play().catch(() => {});
+    }
+  };
+  useEffect(() => {
+    applyIdleSound(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoUrl, idleVideoUrl, ttsEnabled, agentVoiceOn]);
+
   // ── Manual retry for failed messages ──
   const handleRetryMessage = useCallback((messageId) => {
     const failedMsg = messagesRef.current.find(m => m.messageId === messageId);
@@ -5957,6 +5983,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           autoPlay
                           ref={videoRef}
                           muted
+                          onPlay={() => applyIdleSound(true)}
                           controlsList="nodownload noplaybackrate"
                           controls={false}
                           onEnded={handleMediaEnded}
@@ -6157,6 +6184,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                               autoPlay
                               ref={videoRef}
                               muted
+                              onPlay={() => applyIdleSound(true)}
                               controlsList="nodownload noplaybackrate"
                               controls={false}
                               onLoadedMetadata={handleLoadedMetadata}
