@@ -20,7 +20,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-import integrations.service_tools.vram_manager  # noqa: F401,E402  (ensure cached)
+# HARTOS supplies vram_manager; a CI job without HARTOS skips this file
+# instead of erroring at collection (review of #76).
+pytest.importorskip('integrations.service_tools.vram_manager')
 
 import llama.llama_config as lc  # noqa: E402
 from llama.llama_installer import QWEN35_RUNTIME_FAMILY  # noqa: E402
