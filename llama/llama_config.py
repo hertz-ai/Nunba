@@ -329,6 +329,67 @@ def publish_setup_progress(event: dict) -> None:
         logger.debug(f"setup card for {event.get('job_type')} not shown: {e}")
 
 
+def model_files_room(installer, preset):
+    """The room check before a model's files are downloaded into the
+    installer's folder: the one rule for the caption model's download, the
+    chosen chat model's, Auto Setup's and the model page's (#323 C; F1 of
+    hartos-84's review of HARTOS ec0f27a7e).
+
+    Returns (missing, need, verdict, why):
+      ``missing``  the preset's files that are not on disk: its weights, its
+                   projector, or both;
+      ``need``     their sizes summed from HARTOS's one table
+                   (model_catalog.model_weight_bytes), 0 when one has none;
+      ``verdict``  'fits', 'no_room' (the free disk where the installer
+                   downloads to, core.platform_paths.free_bytes, is less than
+                   the need), or 'unknown' (a size or the free disk could not
+                   be read);
+      ``why``      for 'no_room' and 'unknown', the words after "<what> was
+                   not downloaded: ".
+    Nothing missing: ([], 0, 'fits', '').  A download nobody clicked for (one
+    offered on the owner's yes) goes on only on 'fits'; a person's own click
+    is the yes, and its download stops only on 'no_room'."""
+    wants_mmproj = bool(preset.has_vision and preset.mmproj_file)
+    missing = []
+    if not installer.get_model_path(preset):
+        missing.append(preset.file_name)
+    if wants_mmproj and not installer.get_mmproj_path(preset):
+        missing.append(preset.mmproj_file)
+    if not missing:
+        return missing, 0, 'fits', ''
+    try:
+        from integrations.service_tools.model_catalog import model_weight_bytes
+        sizes = [model_weight_bytes(name) for name in missing]
+    except Exception as e:
+        logger.warning(f"the catalog sizes of {missing} could not be read: {e}")
+        sizes = [None]
+    need = sum(sizes) if all(sizes) else 0
+    where = installer.models_dir
+    try:
+        from core.platform_paths import free_bytes
+        free = free_bytes(where)
+    except Exception as e:
+        return missing, need, 'unknown', (f"the free disk in {where} could not be "
+                                          f"read ({e}).")
+    if not need:
+        return missing, need, 'unknown', ("its size is not in the model catalog, so "
+                                          "whether it fits cannot be told.")
+    if free < need:
+        both = ' (the model and its image projector)' if len(missing) > 1 else ''
+        return missing, need, 'no_room', (
+            f"it needs about {need / 1e9:.1f} GB free in {where}{both} and there is "
+            f"{free / 1e9:.1f} GB. Free some space there; it is tried again the next "
+            f"time it is needed.")
+    return missing, need, 'fits', ''
+
+
+#: The chosen main models whose download runs now in this process
+#: (LlamaConfig._fetch_chosen_model): one at a time per weight file, so two
+#: starts never fetch one file into the same place at once.
+_CHOSEN_FETCHES = set()
+_CHOSEN_FETCHES_LOCK = threading.Lock()
+
+
 class ServerType:
     """Enum for server type detection"""
     NOT_RUNNING = "not_running"
@@ -1732,7 +1793,20 @@ class LlamaConfig:
                 preset = MODEL_PRESETS[model_idx]
                 model_path = self.installer.get_model_path(preset)
             else:
-                # Must download
+                # Must download.  The person's own Auto Setup is the yes; the
+                # download is held to the room on disk first, the caption
+                # model's room check (model_files_room, #323 C / F1).
+                _m, _n, _verdict, _why = model_files_room(self.installer, preset)
+                if _verdict == 'no_room':
+                    message = f"{preset.display_name} was not downloaded: {_why}"
+                    logger.warning(message)
+                    return {
+                        'success': False,
+                        'model_name': preset.display_name,
+                        'gpu_mode': diag['run_mode'] == 'gpu',
+                        'message': message,
+                        'diagnosis': diag,
+                    }
                 if progress_callback:
                     progress_callback('downloading_model', 0.15)
                 logger.info(f"Auto-setup: downloading {preset.display_name}...")
@@ -1751,10 +1825,16 @@ class LlamaConfig:
         if preset.has_vision and preset.mmproj_file:
             mmproj_path = self.installer.get_mmproj_path(preset)
             if not mmproj_path:
-                if progress_callback:
-                    progress_callback('downloading_mmproj', 0.4)
-                logger.info(f"Auto-setup: downloading vision projector for {preset.display_name}...")
-                self._download_mmproj_only(preset)
+                # Held to the room on disk first, as the weights are (#323 C / F1).
+                _m, _n, _verdict, _why = model_files_room(self.installer, preset)
+                if _verdict == 'no_room':
+                    logger.warning(f"The image projector of {preset.display_name} was not "
+                                   f"downloaded: {_why}")
+                else:
+                    if progress_callback:
+                        progress_callback('downloading_mmproj', 0.4)
+                    logger.info(f"Auto-setup: downloading vision projector for {preset.display_name}...")
+                    self._download_mmproj_only(preset)
 
         # ── 4. Ensure llama.cpp binary ─────────────────────────────
         if progress_callback:
@@ -1916,6 +1996,8 @@ class LlamaConfig:
                     'complete': True,
                     'message': self._answering_for_now(choice, preset),
                 })
+                # The chosen model comes back only on the owner's yes (#323 C).
+                self._offer_the_chosen_model(choice, preset)
 
         # ── 8. Register VRAM allocation (so TTS/vision see the LLM's reservation) ──
         # Canonical key 'llm' — idempotent, same key used by ModelOrchestrator
@@ -3425,6 +3507,9 @@ class LlamaConfig:
                             'complete': True,
                             'message': ' '.join(_said),
                         })
+                    if stand_in:
+                        # The chosen model comes back only on the owner's yes (#323 C).
+                        self._offer_the_chosen_model(chosen_preset, model_preset)
                     # Register VRAM allocation — canonical key 'llm', idempotent
                     if can_use_gpu:
                         vm = self._get_vram_manager()
@@ -3834,7 +3919,8 @@ class LlamaConfig:
 
     def _caption_files_present(self, preset) -> bool:
         """Both of the caption model's files are on disk (weights, and the
-        projector when the preset has one)."""
+        projector when the preset has one).  The same question for the chosen
+        chat model's download (_fetch_with_the_owners_yes)."""
         return bool(self.installer.get_model_path(preset)) and (
             not (preset.has_vision and preset.mmproj_file)
             or bool(self.installer.get_mmproj_path(preset)))
@@ -3884,78 +3970,82 @@ class LlamaConfig:
         without the file (the owner's yes came after a start without the
         projector); the done card says images are read from its next start,
         since a running server shared with draft-first chat is not restarted.
+
+        The flow is _fetch_with_the_owners_yes, which the chosen chat model's
+        download shares (#323); this names the caption model's scope, card
+        and words.
         """
-        wants_mmproj = bool(preset.has_vision and preset.mmproj_file)
-        missing = []
-        if not self.installer.get_model_path(preset):
-            missing.append(preset.file_name)
-        if wants_mmproj and not self.installer.get_mmproj_path(preset):
-            missing.append(preset.mmproj_file)
+        def scope():
+            from integrations.vision.lightweight_backend import Qwen08BBackend
+            return Qwen08BBackend.SETUP_CAPABILITY
+
+        def words(missing, need):
+            what = (f"{preset.display_name} (the small vision model)"
+                    if preset.file_name in missing
+                    else f"the image projector of {preset.display_name}")
+            if preset.file_name in missing:
+                reason = (f"{preset.display_name}, the small vision model, is not on this "
+                          f"computer yet. It reads photos and video frames here (for example "
+                          f"to choose the best moments of a reel) and can give quick first "
+                          f"replies in chat. Download it once into the models folder? It is "
+                          f"about {need / 1e9:.1f} GB with its image projector. Until then "
+                          f"those jobs run without it.")
+            else:
+                reason = (f"The image projector of {preset.display_name}, the small vision "
+                          f"model, is not on this computer yet, so the model reads no photos "
+                          f"or video frames here (for example to choose the best moments of "
+                          f"a reel). Download it once into the models folder? It is about "
+                          f"{need / 1e9:.1f} GB. Until then those jobs run without it.")
+            done = f"{preset.display_name} is downloaded."
+            if serving:
+                done += (" The small model already running here reads images from "
+                         "its next start.")
+            return what, reason, done
+
+        self._fetch_with_the_owners_yes(preset, words, scope=scope, job_type='vlm_caption',
+                                        lock_file=lock_file)
+
+    def _fetch_with_the_owners_yes(self, preset, words, *, scope, job_type,
+                                   lock_file=None) -> bool:
+        """Download ``preset``'s missing weights or projector, only where they
+        fit and only with the owner's yes: the caption model's flow
+        (_fetch_missing_caption_files, whose docstring tells each step), with
+        what differs passed in (#323 C).  The chosen chat model's download
+        (_fetch_chosen_model) is its second caller.
+
+          ``words(missing, need)`` -> (what, reason, done): the files' name
+          on the card, the consent card's reason, the done line.
+          ``scope()``: the consent's capability, read when the owner is asked.
+          ``job_type``: the setup card it shows on.
+
+        True when the files are on disk at the end."""
+        missing, need, verdict, why = model_files_room(self.installer, preset)
         if not missing:
-            return
-        what = (f"{preset.display_name} (the small vision model)"
-                if preset.file_name in missing
-                else f"the image projector of {preset.display_name}")
+            return True
+        what, reason, done_message = words(missing, need)
 
         def card(status, message, complete=False):
             publish_setup_progress({
-                'job_type': 'vlm_caption',
+                'job_type': job_type,
                 'model_name': preset.display_name,
                 'status': status,
                 'complete': complete,
                 'message': message,
             })
 
-        try:
-            from integrations.service_tools.model_catalog import model_weight_bytes
-            sizes = [model_weight_bytes(name) for name in missing]
-        except Exception as e:
-            logger.warning(f"the catalog sizes of {missing} could not be read: {e}")
-            sizes = [None]
-        need = sum(sizes) if all(sizes) else 0
-        where = self.installer.models_dir
-        why = ''
-        try:
-            from core.platform_paths import free_bytes
-            free = free_bytes(where)
-        except Exception as e:
-            why = (f"{what} was not downloaded: the free disk in {where} could not "
-                   f"be read ({e}).")
-        else:
-            if not need:
-                why = (f"{what} was not downloaded: its size is not in the model "
-                       f"catalog, so whether it fits cannot be told.")
-            elif free < need:
-                both = ' (the model and its image projector)' if len(missing) > 1 else ''
-                why = (f"{what} was not downloaded: it needs about {need / 1e9:.1f} GB "
-                       f"free in {where}{both} and there is {free / 1e9:.1f} GB. Free "
-                       f"some space there; it is tried again the next time it is needed.")
-        if why:
+        if verdict != 'fits':
+            why = f"{what} was not downloaded: {why}"
             logger.warning(why)
             card('error', why, complete=True)
-            return
+            return False
 
-        if preset.file_name in missing:
-            reason = (f"{preset.display_name}, the small vision model, is not on this "
-                      f"computer yet. It reads photos and video frames here (for example "
-                      f"to choose the best moments of a reel) and can give quick first "
-                      f"replies in chat. Download it once into the models folder? It is "
-                      f"about {need / 1e9:.1f} GB with its image projector. Until then "
-                      f"those jobs run without it.")
-        else:
-            reason = (f"The image projector of {preset.display_name}, the small vision "
-                      f"model, is not on this computer yet, so the model reads no photos "
-                      f"or video frames here (for example to choose the best moments of "
-                      f"a reel). Download it once into the models folder? It is about "
-                      f"{need / 1e9:.1f} GB. Until then those jobs run without it.")
         try:
             from integrations.agent_engine.capability_setup import NO_OWNER_REMEDY, ask_owner_for_setup, setup_owner
-            from integrations.vision.lightweight_backend import Qwen08BBackend
-            answer = ask_owner_for_setup(Qwen08BBackend.SETUP_CAPABILITY, reason=reason)
+            answer = ask_owner_for_setup(scope(), reason=reason)
         except Exception as e:
             logger.warning(f"{what} was not downloaded: the owner could not be "
                            f"asked ({e})")
-            return
+            return False
         if answer != 'granted':
             if answer == 'asked':
                 said = "the owner's answer on the consent card is awaited"
@@ -3966,7 +4056,7 @@ class LlamaConfig:
             else:
                 said = 'the owner could not be asked (consent was not reachable)'
             logger.info(f"{what} was not downloaded: {said}")
-            return
+            return False
 
         shown = [None]
         last = ['']
@@ -3992,19 +4082,16 @@ class LlamaConfig:
         except Exception as e:      # download_model catches its own; a bug is a failure too
             done, last[0] = False, f"Download failed: {e}"
         if done and self._caption_files_present(preset):
-            message = f"{preset.display_name} is downloaded."
-            if serving:
-                message += (" The small model already running here reads images from "
-                            "its next start.")
-            logger.info(message)
-            card('done', message, complete=True)
-        else:
-            failure = (last[0] if last[0].startswith('Download failed')
-                       else 'the files are not complete on disk')
-            message = (f"{what} did not finish downloading ({failure}). It is tried "
-                       f"again the next time it is needed.")
-            logger.warning(message)
-            card('error', message, complete=True)
+            logger.info(done_message)
+            card('done', done_message, complete=True)
+            return True
+        failure = (last[0] if last[0].startswith('Download failed')
+                   else 'the files are not complete on disk')
+        message = (f"{what} did not finish downloading ({failure}). It is tried "
+                   f"again the next time it is needed.")
+        logger.warning(message)
+        card('error', message, complete=True)
+        return False
 
     @staticmethod
     def caption_setup_granted(data) -> bool:
@@ -4044,6 +4131,103 @@ class LlamaConfig:
                 self._fetch_missing_caption_files(preset, serving=True)
             return True
         return self.start_caption_server(port=port)
+
+    # ── The chosen chat model's own files, back on the owner's yes (#323 C) ──
+
+    @staticmethod
+    def _chat_model_setup_capability(preset) -> str:
+        """The consent scope for downloading main model ``preset``: 'model:'
+        and its weight file.  The caption model's is 'model:' and its catalog
+        id (Qwen08BBackend.SETUP_CAPABILITY), but a main model has no single
+        catalog id: Nunba's preset row and HARTOS's seed row both claim its
+        weight file (#107), so get_by_weight_file answers None for it, and a
+        scope must never change its spelling between the ask and the yes
+        that answers it."""
+        return 'model:' + preset.file_name
+
+    @staticmethod
+    def chat_model_setup_granted(data) -> bool:
+        """True when ``data``, a consent.granted event, is the owner's yes to
+        downloading a main model: the capability_setup consent under a scope
+        _chat_model_setup_capability gives.  main.py's consent.granted
+        subscriber asks this before it starts anything."""
+        if not isinstance(data, dict):
+            return False
+        try:
+            from integrations.agent_engine.capability_setup import SETUP_CONSENT_TYPE
+        except Exception:
+            return False
+        return (data.get('consent_type') == SETUP_CONSENT_TYPE
+                and data.get('scope') in {LlamaConfig._chat_model_setup_capability(p)
+                                          for p in MODEL_PRESETS})
+
+    def on_chat_model_setup_granted(self, data) -> bool:
+        """The owner said yes to downloading a main model after the consent
+        card was filed: download it now, in this run, not at the next start.
+        False when the yes names no main model."""
+        scope = (data or {}).get('scope')
+        preset = next((p for p in MODEL_PRESETS
+                       if self._chat_model_setup_capability(p) == scope), None)
+        if preset is None:
+            return False
+        answering, _path, stand_in = self._model_to_serve(preset)
+        self._fetch_chosen_model(preset, answering if stand_in else None)
+        return True
+
+    def _offer_the_chosen_model(self, chosen, answering):
+        """Offer ``chosen``'s download while ``answering`` stands in for it
+        (#323): nobody clicked anything, so it goes through the owner's yes
+        (_fetch_chosen_model), on its own thread so a start never waits on a
+        download.  Returns the thread."""
+        thread = threading.Thread(target=self._fetch_chosen_model, args=(chosen, answering),
+                                  daemon=True, name='chosen-model-setup')
+        thread.start()
+        return thread
+
+    def _fetch_chosen_model(self, chosen, answering=None) -> bool:
+        """Download ``chosen``, the main model the person chose, whose files are
+        missing: the caption model's flow (_fetch_with_the_owners_yes: the
+        room check, ask_owner_for_setup, the installer's download, the setup
+        card), under the 'chat_model' card and _chat_model_setup_capability's
+        scope.  ``answering``: the model on disk standing in for it, named on
+        the card.  One fetch per weight file at a time in this process."""
+        with _CHOSEN_FETCHES_LOCK:
+            if chosen.file_name in _CHOSEN_FETCHES:
+                logger.info(f"{chosen.display_name}: its download is already under way")
+                return False
+            _CHOSEN_FETCHES.add(chosen.file_name)
+
+        def words(missing, need):
+            if chosen.file_name in missing:
+                what = f"{chosen.display_name} (the chat model you chose)"
+                both = ' with its image projector' if len(missing) > 1 else ''
+                meanwhile = (f", so {answering.display_name} is answering for now"
+                             if answering else '')
+                reason = (f"{chosen.display_name}, the chat model you chose, is not on this "
+                          f"computer{meanwhile}. Download it once into the models folder? "
+                          f"It is about {need / 1e9:.1f} GB{both}. Your choice stays "
+                          f"{chosen.display_name}.")
+            else:
+                what = f"the image projector of {chosen.display_name}"
+                reason = (f"The image projector of {chosen.display_name}, the chat model you "
+                          f"chose, is not on this computer, so it reads no images here. "
+                          f"Download it once into the models folder? It is about "
+                          f"{need / 1e9:.1f} GB.")
+            done = (f"{chosen.display_name} is downloaded. It answers from Nunba's next "
+                    f"start" + (f"; {answering.display_name} answers until then."
+                                if answering else "."))
+            return what, reason, done
+
+        try:
+            return self._fetch_with_the_owners_yes(
+                chosen, words, scope=lambda: self._chat_model_setup_capability(chosen),
+                job_type='chat_model')
+        except Exception:
+            logger.exception(f"{chosen.display_name} was not downloaded")
+            return False
+        finally:
+            with _CHOSEN_FETCHES_LOCK:
+                _CHOSEN_FETCHES.discard(chosen.file_name)
 
     def stop_caption_server(self, port: int | None = None):
         """Stop the caption server and free GPU memory.

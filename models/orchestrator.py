@@ -146,6 +146,14 @@ class LlamaLoader(ModelLoader):
             if not preset:
                 logger.error(f"LLM download: no preset for {entry.id}")
                 return False
+            # The person's own Download is the yes; the download is held to
+            # the room on disk first, the caption model's room check
+            # (llama_config.model_files_room, #323 C / F1).
+            from llama.llama_config import model_files_room
+            _missing, _need, verdict, why = model_files_room(installer, preset)
+            if verdict == 'no_room':
+                logger.error(f"LLM download: {preset.display_name} was not downloaded: {why}")
+                return False
             if not installer.download_model(preset):
                 return False
             # Record WHERE the weights landed. The loader that fetched them

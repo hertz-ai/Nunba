@@ -48,6 +48,9 @@ from llama.llama_installer import MODEL_PRESETS
 
 vmod = importlib.import_module('integrations.service_tools.vram_manager')
 ml = importlib.import_module('integrations.service_tools.model_lifecycle')
+consent = importlib.import_module('integrations.agent_engine.capability_setup')
+platform_paths = importlib.import_module('core.platform_paths')
+catalog = importlib.import_module('integrations.service_tools.model_catalog')
 
 CHOSEN = 0                                     # the 4B, the owner's choice
 MAIN_4B = MODEL_PRESETS[CHOSEN]
@@ -58,6 +61,17 @@ ON_DISK_OTHER = next(i for i, p in enumerate(MODEL_PRESETS)   # Qwen3.5-2B: on d
 CAPTION_PORT = 8081
 REGISTRY_PORT = 8080                           # the port registry's 'llm' default, where the leak listened
 OURS_PID, FOREIGN_PID = 4242, 9999
+CHOSEN_SCOPE = 'model:' + MAIN_4B.file_name     # the consent scope of the 4B's download
+PLENTY = 50 * 10 ** 9
+#: The sizes the room check reads (model_catalog.model_weight_bytes), a double: the 4B's measured
+#: weights and its projector's (HARTOS ec0f27a7e's row; these tests do not depend on that row).
+SIZES = {MAIN_4B.file_name: 2_912_109_728, MAIN_4B.mmproj_file: 672_423_616}
+
+
+def _sizes(real):
+    """model_weight_bytes with SIZES in front of the real table (every other preset keeps its
+    size)."""
+    return lambda name: SIZES.get(name) or real(name)
 
 
 def _free_port():
@@ -166,6 +180,24 @@ class _Box:
         monkeypatch.setenv('HEVOLVE_LOCAL_LLM_URL', 'http://127.0.0.1:9/v1')
         monkeypatch.setenv('HART_LLM_PORT', str(REGISTRY_PORT))
         monkeypatch.delenv('HART_LLM_PORT')
+        # The one consent path (capability_setup.ask_owner_for_setup) and the room it is held
+        # to: the owner's answer (``consent_answer``, 'asked' until a test says otherwise),
+        # what was asked (``asked``), the free disk (``free``) and where it was read
+        # (``measured``).
+        self.consent_answer, self.asked = 'asked', []
+        self.free, self.measured = PLENTY, []
+
+        def ask(capability, *, reason):
+            self.asked.append((capability, reason))
+            return self.consent_answer
+
+        def free_bytes(path):
+            self.measured.append(str(path))
+            return self.free
+        monkeypatch.setattr(consent, 'ask_owner_for_setup', ask)
+        monkeypatch.setattr(consent, 'setup_owner', lambda: 'owner-1')
+        monkeypatch.setattr(platform_paths, 'free_bytes', free_bytes)
+        monkeypatch.setattr(catalog, 'model_weight_bytes', _sizes(catalog.model_weight_bytes))
 
     # ── the machine ──────────────────────────────────────────────────────────────────────────────
     def foreign(self, port, preset_index, pid=FOREIGN_PID):
@@ -262,6 +294,24 @@ class _Box:
 @pytest.fixture
 def box(tmp_path, monkeypatch):
     return _Box(tmp_path, monkeypatch)
+
+
+def _after_the_offer():
+    """The chosen model's download is offered on its own thread, so a start never waits on it:
+    wait for that thread (and for the one a later yes starts)."""
+    import threading
+    for t in threading.enumerate():
+        if t.name in ('chosen-model-setup', 'chat-model-setup-granted'):
+            t.join(10)
+            assert not t.is_alive(), t.name
+
+
+@pytest.fixture(autouse=True)
+def _offers_end_inside_the_test(monkeypatch):
+    """Requested after monkeypatch, so it ends first: an offer still running never reaches the
+    real consent store or the real disk once the doubles are undone."""
+    yield
+    _after_the_offer()
 
 
 def _registry_llm_port():
@@ -490,3 +540,217 @@ def test_auto_setup_keeps_the_choice_while_a_model_on_disk_answers(tmp_path, mon
             if MODEL_PRESETS[ON_DISK_OTHER].display_name in m and MAIN_4B.display_name in m]
     assert len(told) == 1, _told(box)
     assert box.cfg.installer.downloads == []
+
+
+# ── C: the chosen model's own files come back, only with the owner's yes ──────────────────────────
+# Owner: setup recovers a missing model, and a download happens only with the owner's yes.  While a
+# model on disk stands in, nobody clicked anything, so the chosen model's download is offered through
+# the one consent path the caption model's download already uses (_fetch_missing_caption_files: the
+# room check, capability_setup.ask_owner_for_setup, the installer's download, the setup card), under
+# the 'chat_model' card and the scope 'model:' + its weight file.  A person's own click (Auto Setup's
+# download, the model page's Download) is the yes: those only pass the same room check (F1 of
+# hartos-84's review of HARTOS ec0f27a7e) and download as before.
+
+def _missing_box(tmp_path, monkeypatch, projector_missing):
+    """The 4B is the choice and its weights (and, if ``projector_missing``, its projector) are not
+    here; the 2B is on disk and stands in."""
+    projectors = (ON_DISK_OTHER,) if projector_missing else (CHOSEN, ON_DISK_OTHER)
+    return _Box(tmp_path, monkeypatch, on_disk=(ON_DISK_OTHER,), projectors=projectors)
+
+
+def _need(box, preset=MAIN_4B):
+    """The catalog size of ``preset``'s files that are missing: what the room is held to."""
+    files = ([] if box.cfg.installer.get_model_path(preset) else [preset.file_name]) + (
+        [] if box.cfg.installer.get_mmproj_path(preset) else [preset.mmproj_file])
+    return sum(SIZES[f] for f in files)
+
+
+def _downloads_land(box):
+    """The installer's download at its boundary: it records the preset, reports progress as the
+    real one does, and puts both files on disk.  Nothing is fetched."""
+    def download(preset, progress_callback=None):
+        box.cfg.installer.downloads.append(preset.display_name)
+        for mb in range(0, 11):
+            if progress_callback:
+                progress_callback(mb * 100, 1000, f"Downloading model... {mb * 100}MB / 1000MB")
+        box.cfg.installer.on_disk.add(preset.file_name)
+        box.cfg.installer.projectors.add(preset.mmproj_file)
+        if progress_callback:
+            progress_callback(1000, 1000, 'Download complete!')
+        return True
+    box.cfg.installer.download_model = download
+
+
+@pytest.mark.parametrize('projector_missing', [False, True], ids=['weights', 'weights_and_projector'])
+@pytest.mark.parametrize('answer', ['asked', 'declined', 'unavailable'])
+def test_the_owner_is_asked_once_and_nothing_downloads_without_a_yes(
+        tmp_path, monkeypatch, answer, projector_missing):
+    """The 4B's files are gone and the 2B on disk answers for this run.  The owner is asked once,
+    on the one consent card, under the 4B's scope, in words naming the chosen model, the one
+    answering and the size to fetch.  Without a yes nothing downloads and the choice stays."""
+    box = _missing_box(tmp_path, monkeypatch, projector_missing)
+    box.consent_answer = answer
+    assert box.cfg.start_server() is True
+    _after_the_offer()
+    assert [c for c, _ in box.asked] == [CHOSEN_SCOPE]
+    reason = box.asked[0][1]
+    assert MAIN_4B.display_name in reason
+    assert MODEL_PRESETS[ON_DISK_OTHER].display_name in reason
+    assert f'{_need(box) / 1e9:.1f} GB' in reason
+    assert box.cfg.installer.downloads == []
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+@pytest.mark.parametrize('projector_missing', [False, True], ids=['weights', 'weights_and_projector'])
+def test_a_yes_downloads_the_chosen_model_with_progress_on_the_setup_card(
+        tmp_path, monkeypatch, projector_missing):
+    box = _missing_box(tmp_path, monkeypatch, projector_missing)
+    box.consent_answer = 'granted'
+    _downloads_land(box)
+    assert box.cfg.start_server() is True
+    _after_the_offer()
+    assert [c for c, _ in box.asked] == [CHOSEN_SCOPE]
+    assert box.measured == [str(box.cfg.installer.models_dir)]     # room read where it lands
+    assert box.cfg.installer.downloads == [MAIN_4B.display_name]
+    steps = [e for e in box.card if e.get('job_type') == 'chat_model']
+    assert any(e.get('status') == 'loading' for e in steps)
+    last = steps[-1]
+    assert last['status'] == 'done' and last['complete'] is True
+    assert MAIN_4B.display_name in last['message']
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+def test_too_little_room_asks_nothing_and_says_so(tmp_path, monkeypatch):
+    """The caption flow's room rule: a yes could only fill the disk, so the owner is not asked
+    and the card says what is needed."""
+    box = _missing_box(tmp_path, monkeypatch, True)
+    box.consent_answer = 'granted'
+    box.free = _need(box) - 1
+    assert box.cfg.start_server() is True
+    _after_the_offer()
+    assert box.asked == [] and box.cfg.installer.downloads == []
+    last = [e for e in box.card if e.get('job_type') == 'chat_model'][-1]
+    assert last['status'] == 'error' and f'{_need(box) / 1e9:.1f} GB' in last['message']
+
+
+def test_auto_setup_asks_once(tmp_path, monkeypatch):
+    box = _missing_box(tmp_path, monkeypatch, True)
+    box.record_starts()
+    assert box.auto_setup(monkeypatch)['success'] is True
+    _after_the_offer()
+    assert [c for c, _ in box.asked] == [CHOSEN_SCOPE]
+    assert box.cfg.installer.downloads == []
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+def test_only_the_yes_to_the_chosen_models_download_is_taken():
+    lightweight = importlib.import_module('integrations.vision.lightweight_backend')
+    yes = {'user_id': 'owner-1', 'consent_type': consent.SETUP_CONSENT_TYPE, 'scope': CHOSEN_SCOPE}
+    assert LlamaConfig.chat_model_setup_granted(yes) is True
+    assert LlamaConfig.chat_model_setup_granted(
+        dict(yes, scope=lightweight.Qwen08BBackend.SETUP_CAPABILITY)) is False
+    assert LlamaConfig.chat_model_setup_granted(dict(yes, consent_type='camera')) is False
+    assert LlamaConfig.chat_model_setup_granted(dict(yes, scope='tts:f5_tts')) is False
+    assert LlamaConfig.chat_model_setup_granted({}) is False
+    assert LlamaConfig.chat_model_setup_granted(None) is False
+
+
+def test_the_owners_later_yes_downloads_the_chosen_model_in_the_same_run(tmp_path, monkeypatch):
+    """Allow tapped after the card was filed: the yes downloads the chosen model now, not at the
+    next start."""
+    box = _missing_box(tmp_path, monkeypatch, True)
+    box.consent_answer = 'granted'
+    _downloads_land(box)
+    box.cfg.on_chat_model_setup_granted(
+        {'consent_type': consent.SETUP_CONSENT_TYPE, 'scope': CHOSEN_SCOPE})
+    _after_the_offer()
+    assert box.cfg.installer.downloads == [MAIN_4B.display_name]
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+def _main_py_consent_subscriber():
+    """main.py's consent.granted subscriber (_on_consent_granted), lifted out of main.py's source
+    as it is written: importing main.py would start the app."""
+    import ast
+    import logging
+    import os
+    import threading
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(lc.__file__))), 'main.py')
+    with open(path, encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == '_on_consent_granted')
+    ns = {'threading': threading, 'logging': logging}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), path, 'exec'), ns)
+    return ns['_on_consent_granted']
+
+
+def test_main_py_hands_the_owners_yes_to_the_chosen_model_download(monkeypatch):
+    """The same run: the subscriber that hands the caption model's yes on hands the chosen chat
+    model's yes to on_chat_model_setup_granted, and nothing else's."""
+    taken = []
+    monkeypatch.setattr(LlamaConfig, '__init__', lambda self, config_dir=None: None)
+    monkeypatch.setattr(LlamaConfig, 'on_chat_model_setup_granted',
+                        lambda self, data: taken.append(('chat_model', data['scope'])),
+                        raising=False)
+    monkeypatch.setattr(LlamaConfig, 'on_caption_setup_granted',
+                        lambda self: taken.append(('caption',)))
+    on_consent_granted = _main_py_consent_subscriber()
+    on_consent_granted({'consent_type': consent.SETUP_CONSENT_TYPE, 'scope': CHOSEN_SCOPE})
+    on_consent_granted({'consent_type': 'camera', 'scope': CHOSEN_SCOPE})
+    _after_the_offer()
+    assert taken == [('chat_model', CHOSEN_SCOPE)]
+
+
+# F1: a person's own click is the yes; its download passes the room check only, then runs as before.
+
+@pytest.mark.parametrize('room', [False, True], ids=['too_little_room', 'room'])
+def test_first_run_auto_setup_holds_its_download_to_the_room(tmp_path, monkeypatch, room):
+    box = _Box(tmp_path, monkeypatch, on_disk=())
+    box.cfg.config['first_run'] = True
+    box.free = _need(box) - (0 if room else 1)
+    result = box.auto_setup(monkeypatch)
+    assert box.asked == []                                   # no card for a click
+    if room:
+        assert box.cfg.installer.downloads == [MAIN_4B.display_name]
+    else:
+        assert box.cfg.installer.downloads == []
+        assert result['success'] is False
+        assert f'{_need(box) / 1e9:.1f} GB' in result['message']
+
+
+@pytest.mark.parametrize('room', [False, True], ids=['too_little_room', 'room'])
+def test_auto_setups_projector_download_is_held_to_the_room(tmp_path, monkeypatch, room):
+    """The 4B's weights are here and its projector is not: Auto Setup's projector fetch
+    (_download_mmproj_only) runs only where the projector fits."""
+    box = _Box(tmp_path, monkeypatch, on_disk=(CHOSEN,), projectors=())
+    box.record_starts()
+    fetched = []
+    box.cfg._download_mmproj_only = lambda preset: fetched.append(preset.display_name) or True
+    box.free = _need(box) - (0 if room else 1)
+    box.auto_setup(monkeypatch)
+    assert box.asked == []
+    assert fetched == ([MAIN_4B.display_name] if room else [])
+
+
+@pytest.mark.parametrize('room', [False, True], ids=['too_little_room', 'room'])
+def test_the_model_pages_download_is_held_to_the_room(tmp_path, monkeypatch, room):
+    """The model page's Download (models/orchestrator.LlamaLoader.download)."""
+    from llama.llama_installer import LlamaInstaller
+    from models.orchestrator import LlamaLoader
+    fetched, asked = [], []
+    monkeypatch.setattr(LlamaInstaller, 'get_model_path', lambda self, preset: None)
+    monkeypatch.setattr(LlamaInstaller, 'get_mmproj_path', lambda self, preset: None)
+    monkeypatch.setattr(LlamaInstaller, 'download_model',
+                        lambda self, preset, progress_callback=None:
+                        fetched.append(preset.display_name) or False)
+    monkeypatch.setattr(catalog, 'model_weight_bytes', _sizes(catalog.model_weight_bytes))
+    need = sum(SIZES.values())
+    monkeypatch.setattr(platform_paths, 'free_bytes', lambda path: need - (0 if room else 1))
+    monkeypatch.setattr(consent, 'ask_owner_for_setup',
+                        lambda capability, *, reason: asked.append(capability) or 'granted')
+    entry = types.SimpleNamespace(id='llm-qwen3.5-4b', name=MAIN_4B.display_name,
+                                  files={'model': MAIN_4B.file_name, 'local_dir': str(tmp_path)})
+    assert LlamaLoader().download(entry) is False
+    assert asked == []
+    assert fetched == ([MAIN_4B.display_name] if room else [])

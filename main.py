@@ -668,11 +668,18 @@ def _deferred_platform_init():
             def _on_consent_granted(data):
                 # The owner's yes on the consent card to setting the small
                 # vision model up starts its download now, not at the next
-                # start (LlamaConfig.on_caption_setup_granted); any other
+                # start (LlamaConfig.on_caption_setup_granted); the yes to
+                # downloading the chosen chat model starts that download now
+                # (LlamaConfig.on_chat_model_setup_granted, #323); any other
                 # grant is not ours.  On its own thread: a download takes
                 # minutes and this runs on the bus's emit thread.
                 try:
                     from llama.llama_config import LlamaConfig
+                    if LlamaConfig.chat_model_setup_granted(data):
+                        threading.Thread(
+                            target=lambda: LlamaConfig().on_chat_model_setup_granted(data),
+                            daemon=True, name='chat-model-setup-granted').start()
+                        return
                     if not LlamaConfig.caption_setup_granted(data):
                         return
                     threading.Thread(
