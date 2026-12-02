@@ -32,6 +32,8 @@ const {
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
+// The page's mic frame size, read from the page so it cannot drift.
+const MIC_FRAME_SAMPLES = Number(SRC.match(/const MIC_FRAME_SAMPLES = (\d+);/)[1]);
 
 function cut(src, start, end) {
   const a = src.indexOf(start);
@@ -78,17 +80,18 @@ function fakeAudio() {
   return audio;
 }
 
-const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'unprompted',
-  'notAddressed', 'setInputMessage', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
+const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
+  'notAddressed', 'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
 
 // The page's state, stubbed; `start()` runs the page's own function.
-function chatPage({unprompted = false, userId = '42'} = {}) {
+function chatPage({userId = '42'} = {}) {
   const audio = fakeAudio();
   const page = {
     audio,
     composer: [],
+    live: [],
     sent: [],
     recording: [],
     toasts: [],
@@ -101,10 +104,13 @@ function chatPage({unprompted = false, userId = '42'} = {}) {
     window: {AudioContext: audio.AudioContext},
     effectiveUserId: userId,
     micTurnText,
-    unprompted,
+    MIC_FRAME_SAMPLES,
     notAddressed: () => {},
     setInputMessage: (v) => page.composer.push(v),
-    handleSendRef: {current: () => page.sent.push(page.composer[page.composer.length - 1])},
+    setLiveHeard: (v) => page.live.push(v),
+    // The mic's sends carry their own words; any other send takes the box.
+    handleSendRef: {current: (how) => page.sent.push(
+      how && typeof how.text === 'string' ? how.text : page.composer[page.composer.length - 1])},
     openSttLink,
     sttConfigMessage,
     recognitionRef: page.recognitionRef,
@@ -225,11 +231,203 @@ describe('the chat page mic', () => {
     expect(page.toasts).toEqual([{type: 'info', message: notice}, {type: 'info', message: notice}]);
   });
 
-  test('a mic the page opened asks the server to end utterances at a pause', async () => {
-    await started(chatPage({unprompted: true}));
+  test('the mic, however it was started, asks the server to end utterances at a pause', async () => {
+    // One mic (owner 2026-11-29): a button-started mic used to send a bare
+    // config and wait for Stop to end its one utterance.
+    await started(chatPage());
     expect(controls(sockets[0])[0]).toEqual({type: 'config', continuous: true});
-    sockets = [];
-    await started(chatPage({unprompted: false}));
-    expect(controls(sockets[0])[0]).toEqual({type: 'config'});
+  });
+});
+
+// The page's unmount effect, cut out of Demopage.js and run with a fake
+// useEffect; returns what React would call when the page goes away.
+function leavePage(page, {nativeOn = false, nativeStop = null} = {}) {
+  const effect = cut(SRC, '// Leaving the page closes its mic', '// ── Wake word');
+  let cleanup = null;
+  const names = ['useEffect', 'recognitionRef', 'nativeMicActiveRef', 'window'];
+  // eslint-disable-next-line no-new-func
+  new Function(...names, effect)(
+    (fn) => { cleanup = fn(); },
+    page.recognitionRef,
+    {current: nativeOn},
+    nativeStop ? {pywebview: {api: {native_mic_stop: nativeStop}}} : {},
+  );
+  if (typeof cleanup !== 'function') throw new Error('Demopage unmount effect returned no cleanup');
+  return cleanup;
+}
+
+// The browser tier: the page's own _useWebSpeech over a recogniser that
+// behaves as the Web Speech spec says (abort() and stop() fire 'end').
+function browserMic(page) {
+  let rec = null;
+  class FakeRecognition {
+    constructor() { rec = this; this.aborted = 0; }
+    start() {}
+    abort() { this.aborted += 1; if (this.onend) this.onend(); }
+    stop() { if (this.onend) this.onend(); }
+  }
+  const values = {
+    window: {SpeechRecognition: FakeRecognition},
+    localStorage: {getItem: () => 'en'},
+    _sttLangMap: {en: 'en-US'},
+    _useNativeMic: () => { throw new Error('native mic not expected'); },
+    micTurnText,
+    hearsAgentVoice,
+    agentVoiceTailMs,
+    MIC_FRAME_SAMPLES,
+    ttsActiveRef: {current: false},
+    agentVoiceEndedAtRef: {current: null},
+    setLiveHeard: (v) => page.live.push(v),
+    setIsRecording: (v) => page.recording.push(v),
+    handleSendRef: {current: (how) => page.sent.push(how && how.text)},
+    recognitionRef: page.recognitionRef,
+    micBusyRef: page.micBusyRef,
+  };
+  const names = Object.keys(values);
+  const tier = cut(SRC, 'const _useWebSpeech = () => {', '// Tier cascade:');
+  // eslint-disable-next-line no-new-func
+  new Function(...names, `${tier}\nreturn _useWebSpeech;`)(...names.map((n) => values[n]))();
+  return rec;
+}
+
+const hears = (rec, text) => rec.onresult(
+  {resultIndex: 0, results: [Object.assign([{transcript: text}], {isFinal: true})]});
+
+const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
+
+// The page's own start-up poll (it opens the mic once speech recognition is
+// ready), with the server answering "stt ready".
+function startupPoll({answerLater = false} = {}) {
+  const poll = {fetches: 0, micStarts: 0, toasts: [], answer: null, leave: null};
+  const ready = {ok: true, json: async () => ({steps: {stt: {status: 'ready'}}, phase: 'running'})};
+  const values = {
+    useRef: (v) => ({current: v}),
+    useEffect: (fn) => { poll.leave = fn(); },
+    fetch: () => {
+      poll.fetches += 1;
+      if (!answerLater) return Promise.resolve(ready);
+      return new Promise((resolve) => { poll.answer = () => resolve(ready); });
+    },
+    isRecording: false,
+    handleStartRef: {current: () => { poll.micStarts += 1; }},
+    pushNotification: (n) => poll.toasts.push(n),
+    OPEN_MIC_CUE: 'mic on',
+    CAPABILITY_LABELS: {},
+  };
+  const names = Object.keys(values);
+  const effect = cut(SRC, 'const announcedCapsRef = useRef(new Set());',
+    '// Retry agent fetch when backend');
+  // eslint-disable-next-line no-new-func
+  new Function(...names, effect)(...names.map((n) => values[n]));
+  if (typeof poll.leave !== 'function') throw new Error('start-up poll returned no cleanup');
+  return poll;
+}
+
+describe('the chat page going away', () => {
+  // Owner 2026-11-30 ~01:45 IST: "multiple audio played simultaneoiusly wtf".
+  // /local and /agents/:name mount separate Demopages (Agent has a key per
+  // route) and the new one opens its own mic, so the page that goes away must
+  // close its own, the way the shared hook does on unmount: no last words, no
+  // reconnect, nothing sent from a page that is gone.
+  test('leaving the page closes its mic and leaves nothing listening or sending', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('hello there', true);      // words waiting for the 1 s send
+
+    leavePage(page)();
+
+    expect(sockets[0].readyState).toBe(3);
+    expect(controls(sockets[0])).not.toContainEqual({control: 'final'});
+    expect(page.audio.tracks[0].stop).toHaveBeenCalled();
+    expect(page.audio.processor.disconnect).toHaveBeenCalled();
+    expect(page.audio.ctx.close).toHaveBeenCalled();
+    expect(page.recognitionRef.current).toBe(null);
+
+    jest.advanceTimersByTime(60000);
+    expect(page.sent).toEqual([]);            // the gone page sends no turn
+    expect(sockets).toHaveLength(1);          // and never reconnects
+    expect(page.toasts).toEqual([]);
+  });
+
+  test('after the old page leaves, the new page is the only one listening', async () => {
+    const oldPage = await started(chatPage());
+    leavePage(oldPage)();
+
+    const newPage = chatPage();
+    expect(await newPage.start()).toBe(true);
+    sockets[1].open();
+
+    expect(sockets.filter((s) => s.readyState === 1)).toEqual([sockets[1]]);
+    sockets[1].say('hello', true);
+    jest.advanceTimersByTime(2000);
+    expect(newPage.sent).toEqual(['hello']);
+    expect(oldPage.sent).toEqual([]);
+  });
+
+  test('a browser mic that heard words and stays sends them after the pause', () => {
+    const page = chatPage();
+    const rec = browserMic(page);
+    hears(rec, 'next one');
+    jest.advanceTimersByTime(1000);
+    expect(page.sent).toEqual(['next one']);
+  });
+
+  test('a page that leaves within a second of hearing words sends nothing, the waiting send included', () => {
+    // rv_6e20 on aa66cae8 (N1) and on 1e96c148: the browser recogniser's
+    // abort() fires onend, which sends a final heard in the last second; and
+    // the 1 s auto-send timer armed by that final fires after the page is gone
+    // (reviewer's run: heard at 7 ms, left at 219 ms, sent at 1015 ms).
+    const page = chatPage();
+    const rec = browserMic(page);
+    hears(rec, 'next one');
+    jest.advanceTimersByTime(200);
+    leavePage(page)();
+    expect(rec.aborted).toBe(1);
+    jest.advanceTimersByTime(5000);
+    expect(page.sent).toEqual([]);
+    expect(page.recognitionRef.current).toBe(null);
+  });
+
+  test('a page that leaves before its start-up check opens no mic', async () => {
+    // rv_6e20 (older than both commits): the start-up poll's first check, 4 s
+    // in, was never cleared, so a page left before it still opened a mic that
+    // nothing closed.
+    const poll = startupPoll();
+    jest.advanceTimersByTime(1000);
+    poll.leave();
+    jest.advanceTimersByTime(20000);
+    await flush();
+    expect(poll.fetches).toBe(0);
+    expect(poll.micStarts).toBe(0);
+  });
+
+  test('a start-up check still in flight when the page leaves opens no mic', async () => {
+    const poll = startupPoll({answerLater: true});
+    jest.advanceTimersByTime(3000);
+    expect(poll.fetches).toBe(1);
+    poll.leave();
+    poll.answer();
+    await flush();
+    expect(poll.micStarts).toBe(0);
+    expect(poll.toasts).toEqual([]);
+  });
+
+  test('a page that stays opens its mic once speech recognition is ready', async () => {
+    const poll = startupPoll();
+    jest.advanceTimersByTime(3000);
+    await flush();
+    expect(poll.micStarts).toBe(1);
+    jest.advanceTimersByTime(4000);
+    await flush();
+    expect(poll.micStarts).toBe(1);
+  });
+
+  test('the native mic is stopped and its words are not sent', async () => {
+    const page = chatPage();
+    const nativeStop = jest.fn(() => Promise.resolve('words in flight'));
+    leavePage(page, {nativeOn: true, nativeStop})();
+    expect(nativeStop).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(page.sent).toEqual([]);
+    expect(page.composer).toEqual([]);
   });
 });

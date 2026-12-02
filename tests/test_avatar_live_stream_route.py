@@ -43,8 +43,9 @@ class _Upstream:
 
 @pytest.fixture
 def sidecar(monkeypatch):
-    import main
     from integrations.service_tools import avatarforcing_tool
+
+    import main
     seen = {}
 
     def get(url, params=None, stream=False, timeout=None):
@@ -90,8 +91,9 @@ def test_model_not_running_is_503(app_client, monkeypatch):
 
 
 def test_unknown_session_passes_the_sidecars_404(app_client, monkeypatch):
-    import main
     from integrations.service_tools import avatarforcing_tool
+
+    import main
     up = _Upstream(status=404)
     monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: 4321)
     monkeypatch.setattr(main.requests, 'get', lambda *a, **k: up)
@@ -101,9 +103,10 @@ def test_unknown_session_passes_the_sidecars_404(app_client, monkeypatch):
 
 
 def test_sidecar_unreachable_is_502(app_client, monkeypatch):
-    import main
     import requests
     from integrations.service_tools import avatarforcing_tool
+
+    import main
 
     def refuse(*a, **k):
         raise requests.ConnectionError('refused')
@@ -122,8 +125,9 @@ def test_another_machine_without_a_credential_is_refused(app_client, sidecar):
 def test_delete_tells_the_sidecar_to_stop(app_client, monkeypatch):
     """The page leaving a reply stops its generation: Hypercorn never reports a relayed
     viewer that left, so the page says it (liveAvatar.stop -> DELETE)."""
-    import main
     from integrations.service_tools import avatarforcing_tool
+
+    import main
     sent = {}
 
     class _Ok:
@@ -157,8 +161,9 @@ def phone_of(monkeypatch):
     mark tests/test_a_large_phone_frame_is_shrunk.py sets -- in place of main's before-request
     handlers for this test, so the route's own check (routes.auth.admitted_device_user) runs
     unpatched."""
-    import main
     from flask import g
+
+    import main
 
     def as_user(user):
         def _admitted_phone():
@@ -198,8 +203,9 @@ def test_another_users_stream_is_answered_like_none(app_client, sidecar, phone_o
 
 
 def test_a_phone_cannot_stop_another_users_stream(app_client, monkeypatch, phone_of, owned_by):
-    import main
     from integrations.service_tools import avatarforcing_tool
+
+    import main
     monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: 4321)
     reached = []
 
@@ -216,3 +222,70 @@ def test_this_machine_watches_any_stream(app_client, sidecar, owned_by):
     owned_by('43')
     r = app_client.get('/avatar/live/abcdef012345.mp4')
     assert r.get_data() == b'moovfrag1frag2' and r.status_code == 200
+
+
+# ── a reply's face kept after its live session: its replay (owner 2026-11-26) ────────────────
+
+@pytest.fixture
+def stored(monkeypatch, tmp_path):
+    """HARTOS's one spoken-media reader finds this reply's kept face (core.spoken_media)."""
+    import core.spoken_media as sm
+    kept = tmp_path / 'abcdef012345.mp4'
+    kept.write_bytes(b'kept-face')
+    asked = []
+
+    def find(name, *, kind):
+        asked.append((name, kind))
+        return kept if name == 'abcdef012345.mp4' else None
+    monkeypatch.setattr(sm, 'find_spoken_media', find)
+    return asked
+
+
+def test_a_gone_session_replays_its_kept_face(app_client, monkeypatch, stored):
+    from integrations.service_tools import avatarforcing_tool
+
+    import main
+    up = _Upstream(status=404)
+    monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: 4321)
+    monkeypatch.setattr(main.requests, 'get', lambda *a, **k: up)
+    r = app_client.get('/avatar/live/abcdef012345.mp4')
+    assert r.status_code == 200 and r.mimetype == 'video/mp4'
+    assert r.get_data() == b'kept-face'
+    assert up.closed and stored == [('abcdef012345.mp4', 'video')]
+
+
+def test_a_stopped_model_still_replays_a_kept_face(app_client, monkeypatch, stored):
+    from integrations.service_tools import avatarforcing_tool
+    monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: None)
+    r = app_client.get('/avatar/live/abcdef012345.mp4')
+    assert r.status_code == 200 and r.get_data() == b'kept-face'
+
+
+def test_with_nothing_kept_the_answers_are_as_before(app_client, monkeypatch):
+    import core.spoken_media as sm
+    from integrations.service_tools import avatarforcing_tool
+    monkeypatch.setattr(sm, 'find_spoken_media', lambda name, *, kind: None)
+    monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: None)
+    assert app_client.get('/avatar/live/abcdef012345.mp4').status_code == 503
+
+
+def test_a_kept_face_is_never_replayed_by_delete(app_client, monkeypatch, stored):
+    from integrations.service_tools import avatarforcing_tool
+
+    import main
+    monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: None)
+    monkeypatch.setattr(main.requests, 'delete', lambda *a, **k: pytest.fail('reached the sidecar'))
+    assert app_client.delete('/avatar/live/abcdef012345.mp4').status_code == 503
+    assert stored == []
+
+
+@pytest.mark.parametrize('owner', ['43', None])
+def test_another_users_kept_face_is_answered_like_none(app_client, monkeypatch, stored, phone_of,
+                                                       owned_by, owner):
+    from integrations.service_tools import avatarforcing_tool
+    monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: None)
+    phone_of('42')
+    owned_by(owner)
+    r = app_client.get('/avatar/live/abcdef012345.mp4', environ_base=PHONE)
+    r.get_data()
+    assert r.status_code == 404 and stored == []

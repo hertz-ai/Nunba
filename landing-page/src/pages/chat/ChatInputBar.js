@@ -41,6 +41,7 @@ const ChatInputBar = ({
   setMentionFilter,
   inputMessage,
   setInputMessage,
+  liveHeard = '',
   isAuthenticated,
   loading,
   ttsEnabled,
@@ -214,6 +215,13 @@ const ChatInputBar = ({
             )}
           </div>
         )}
+        {liveHeard && inputMessage ? (
+          // The mic's live words while the person has typed something: a
+          // greyed line in the box, above what they typed, never mixed in.
+          <div data-testid="live-heard" className="px-4 pb-1 text-sm italic text-gray-400 truncate">
+            {liveHeard}
+          </div>
+        ) : null}
         <textarea
           ref={textareaRef}
           disabled={!isAuthenticated}
@@ -242,7 +250,10 @@ const ChatInputBar = ({
               setShowAgentMentionList(false);
             }
           }}
-          placeholder="Message..."
+          // The mic's live words show as greyed ghost text in the empty box
+          // (owner 2026-11-29); the value is only ever what the person typed.
+          placeholder={liveHeard || 'Message...'}
+          data-live-heard={liveHeard ? 'true' : undefined}
           onFocus={handleFocus}
           onBlur={handleBlur}
           onKeyPress={handleKeyPress}

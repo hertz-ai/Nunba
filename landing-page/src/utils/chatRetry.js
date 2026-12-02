@@ -3,6 +3,7 @@
  * one test for whether a chat turn got its reply.
  * Used by Demopage.js, NunbaChatProvider.jsx and chat/ChatMessageList.js.
  */
+import { turnIdOf } from '../constants/chatBubble';
 
 export const BASE_BACKOFF_MS = 2000;
 export const MAX_BACKOFF_MS = 30000;
@@ -17,9 +18,23 @@ export const MAX_BACKOFF_MS = 30000;
 // can manually retry rather than an invisible never-ending loop.
 export const MAX_RETRIES = 10;
 
-/** Classify an error into a user-readable reason + retryable flag. */
+/**
+ * What a message reads while the page has given up waiting on a silent turn
+ * and sends it again.  The page's own deadline (socialApi CHAT_DEADLINE_MS,
+ * 180 s with no trace) aborts the POST; axios rejects with its CanceledError
+ * ("canceled"), and the bubble read "canceled - retrying in 4s...", then
+ * "gave up after 10 attempts", while the agent was still working on it: a
+ * resend of the same id joins the running turn (Nunba _chat_turn).  Live
+ * 2026-11-27/28: 888 resends of 149 messages (audit K10).
+ */
+export const STILL_WORKING_REASON = 'Still working on it';
+
+/** Classify an error into a user-readable reason + retryable flag.  `working`
+ * marks the page's own give-up on a turn that is still running. */
 export function classifyError(error) {
   if (!navigator.onLine) return {reason: 'You are offline', retryable: true};
+  if (error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError' || error?.name === 'AbortError')
+    return {reason: STILL_WORKING_REASON, retryable: true, working: true};
   if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout'))
     return {reason: 'Request timed out', retryable: true};
   if (
@@ -34,6 +49,26 @@ export function classifyError(error) {
   if (error?.response?.status >= 500)
     return {reason: `Server error (${error.response.status})`, retryable: true};
   return {reason: error?.message || 'Unknown error', retryable: true};
+}
+
+/** The bubble text while a message waits to be sent again: a still-working
+ * turn shows no countdown, any other reason shows when the next try goes. */
+export function retryingText(reason, sec) {
+  if (reason === STILL_WORKING_REASON) return `${STILL_WORKING_REASON}...`;
+  return `${reason} — retrying in ${sec}s...`;
+}
+
+/** The bubble text once the tries are used up. */
+export function gaveUpText(reason, attempts) {
+  if (reason === STILL_WORKING_REASON) return `No answer came after ${attempts} tries`;
+  return `${reason || 'Backend unreachable'} — gave up after ${attempts} attempts`;
+}
+
+/** The text a message restored after a reload shows when it was mid-send:
+ * the countdown is dropped, and a still-working wait reads as interrupted. */
+export function interruptedText(error) {
+  if (!error || error.startsWith(STILL_WORKING_REASON)) return 'Send interrupted';
+  return error.replace(/\s*—?\s*retrying in \d+s\.\.\.?/i, '').trim() || 'Send interrupted';
 }
 
 /** Compute backoff delay for a given retry count (0-indexed). Capped at MAX_BACKOFF_MS. */
@@ -57,10 +92,79 @@ export function makeMsgId() {
  * from the previous one, whatever the ref already holds.
  */
 export function startTurn(currentTurnRef) {
+  const id = mintTurn();
+  takeTurn(currentTurnRef, id);
+  return id;
+}
+
+// An open-mic final is minted as a turn of this page but takes the current
+// turn only once HARTOS treats it as one (its first trace or clip, or a reply
+// that is not not_addressed): promoteHeardTurn.  Until then the turn the
+// person is in stays current, so its reply keeps playing and is not skipped
+// as "another turn's clip".  Live 2026-11-27/28: 515 clips reached the page,
+// 27 played, 276 were skipped that way (audit K6; review rv_gaps B).  Every
+// minted id carries a sequence number, and a final is promoted only when it
+// was minted after the turn that is current then, so a late answer to an
+// older kept final never takes the turn from a newer typed send (B3).
+let turnSeq = 0;
+const TURN_SEQ_KEPT = 200;
+const turnSeqOf = new Map();
+const heardTurns = new Set();
+
+function mintTurn() {
   const id = makeMsgId();
+  turnSeq += 1;
+  turnSeqOf.set(id, turnSeq);
+  while (turnSeqOf.size > TURN_SEQ_KEPT) turnSeqOf.delete(turnSeqOf.keys().next().value);
+  return id;
+}
+
+function takeTurn(currentTurnRef, id) {
   currentTurnRef.current = id;
   rememberOwnTurn(id);
+  const now = turnSeqOf.get(id) || 0;
+  // A final minted before the turn just taken can never be promoted.
+  heardTurns.forEach((heard) => {
+    if ((turnSeqOf.get(heard) || 0) <= now) heardTurns.delete(heard);
+  });
+}
+
+/**
+ * Mint the id of an open-mic final without taking the current turn.  It is
+ * this window's turn (rememberOwnTurn last: false), not the desktop's last
+ * one, so the floating companion's quick prompt keeps its voice (B6).
+ */
+export function mintHeardTurn() {
+  const id = mintTurn();
+  heardTurns.add(id);
+  // Bounded as the sequence numbers are: a final whose number was dropped
+  // could never be promoted anyway.
+  heardTurns.forEach((heard) => {
+    if (!turnSeqOf.has(heard)) heardTurns.delete(heard);
+  });
+  rememberOwnTurn(id, { last: false });
   return id;
+}
+
+/**
+ * Make an open-mic final the current turn, once HARTOS treats it as one.
+ * True when it took the turn; false for an id that is no pending final, or
+ * one minted before the current turn (the current turn never moves back).
+ * ``turnId`` may be a send's id, the turn's id with a send mark after it:
+ * the mark is cut here (constants/chatBubble.turnIdOf), so no caller can
+ * pass a raw id that never matches (the defect 1c90e2a4 fixed at one site).
+ */
+export function promoteHeardTurn(currentTurnRef, turnId) {
+  const id = turnIdOf(typeof turnId === 'string' ? turnId.trim() : turnId);
+  if (!heardTurns.has(id)) return false;
+  const current = currentTurnRef.current ? turnSeqOf.get(String(currentTurnRef.current)) || 0 : 0;
+  if ((turnSeqOf.get(id) || 0) <= current) {
+    heardTurns.delete(id);
+    return false;
+  }
+  heardTurns.delete(id);
+  takeTurn(currentTurnRef, id);
+  return true;
 }
 
 // The turns this desktop started, so a turn's voice plays only on the device

@@ -96,7 +96,7 @@ def machine(monkeypatch):
     def install_into_venv(name, packages):
         seen.venv_filled.append((name, list(packages)))
         seen.installed.add(name)
-        return True, 'installed %d packages' % len(packages)
+        return True, f'installed {len(packages)} packages'
 
     held = set()
 
@@ -107,7 +107,7 @@ def machine(monkeypatch):
         return True
 
     monkeypatch.setattr(backend_venv, 'ensure_venv',
-                        lambda name: 'C:/venvs/%s/Scripts/python.exe' % name)
+                        lambda name: f'C:/venvs/{name}/Scripts/python.exe')
     monkeypatch.setattr(backend_venv, 'install_into_venv', install_into_venv)
     monkeypatch.setattr(pi, '_acquire_file_lock', acquire)
     monkeypatch.setattr(pi, '_release_file_lock', held.discard)
@@ -224,7 +224,9 @@ def _load(can_run_answers, gate_answer):
     engine._can_run_backend.side_effect = list(can_run_answers)
     engine._try_auto_install_backend.return_value = gate_answer
     with patch('tts.tts_engine.TTSEngine', return_value=engine), \
-            patch.object(loader, '_get_tool_worker', return_value=worker):
+            patch.object(loader, '_get_tool_worker', return_value=worker), \
+            patch('tts.package_installer._download_model_weights',
+                  return_value=(True, 'Already downloaded')):
         result = loader.load(entry, 'gpu')
     return result, entry, started, engine
 

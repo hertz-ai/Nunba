@@ -7,7 +7,7 @@ import realtimeService from '../../services/realtimeService';
 import { dashboardApi } from '../../services/socialApi';
 import { COMPANION_CARD_RADIUS, COMPANION_GLASS_SURFACE } from '../../theme/hartGlass';
 import { makeMsgId, rememberOwnTurn } from '../../utils/chatRetry';
-import { ASK_LATER_MS, ConsentPromptOverlay, isAgentQuestion } from '../AgentOverlay/AgentOverlay';
+import { ASK_LATER_MS, ConsentPromptOverlay, OverlayContent, isAgentQuestion } from '../AgentOverlay/AgentOverlay';
 import VoiceVisualizer from '../VoiceVisualizer';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -122,6 +122,21 @@ function companionApi(method, ...args) {
   } catch (e) {
     /* not in the pywebview companion — no-op */
   }
+}
+
+// Input types a person types into; the rest (buttons, boxes, sliders) never
+// need the keys.
+const NOT_TYPED_INPUTS = new Set(['button', 'checkbox', 'color', 'file', 'hidden',
+  'image', 'radio', 'range', 'reset', 'submit']);
+
+// Does this element take typed text (a text input, a textarea, an editable
+// element)?  It decides when the floating window asks for the keys.
+export function takesTyping(el) {
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable) return true;
+  const tag = String(el.tagName).toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  return tag === 'INPUT' && !NOT_TYPED_INPUTS.has(String(el.type || 'text').toLowerCase());
 }
 
 // What an agent's question asks, for its card here: the first of its field
@@ -566,10 +581,75 @@ export default function VoiceOrbPage() {
       later.clear();
     };
   }, []);
+  // The floating window takes the person's keys only while they type in it.
+  // It is set never to take keys when it appears (it shows up while the
+  // person works in another app), so a click gave its fields a caret while
+  // every key went to that other app (owner 2026-11-29: "not able to inline
+  // type answers within the floating window ... despite cursor blinks").
+  // A text field taking focus asks the window for the keys (on_companion_keys:
+  // app.py -> platform_utils.set_window_takes_keys).  Leaving it for anything
+  // that is not a text field, the window losing focus, the window hiding, a
+  // card closing under the cursor and the page going away give them back.
+  // Tabbing from one field to the next sends nothing.
+  const holdingKeys = useRef(false);
+  const releaseKeys = useCallback(() => {
+    if (!holdingKeys.current) return;
+    holdingKeys.current = false;
+    companionApi('on_companion_keys', false);
+    // The field gives up its caret too.  Clicking back into a field that
+    // still holds focus sends no focusin, so the keys would never be asked
+    // for again; and a field clipped out of view (the orb) must not keep
+    // taking keys.
+    const el = document.activeElement;
+    if (takesTyping(el) && typeof el.blur === 'function') el.blur();
+  }, []);
+  useEffect(() => {
+    if (!hosted) return undefined;
+    const onIn = (e) => {
+      if (holdingKeys.current || !takesTyping(e.target)) return;
+      holdingKeys.current = true;
+      companionApi('on_companion_keys', true);
+    };
+    const onOut = (e) => { if (!takesTyping(e.relatedTarget)) releaseKeys(); };
+    document.addEventListener('focusin', onIn);
+    document.addEventListener('focusout', onOut);
+    window.addEventListener('blur', releaseKeys);
+    window.addEventListener('pagehide', releaseKeys);
+    return () => {
+      document.removeEventListener('focusin', onIn);
+      document.removeEventListener('focusout', onOut);
+      window.removeEventListener('blur', releaseKeys);
+      window.removeEventListener('pagehide', releaseKeys);
+      releaseKeys();
+    };
+  }, [hosted, releaseKeys]);
+  // A card answered or closed while its field held the keys: the field is
+  // gone, and a removed element sends no focusout.  The keys go back unless
+  // the person is already typing in another field.
+  const frontCard = (asks[0] && asks[0].msg_id) || (questions[0] && questions[0].ask_id) || null;
+  useEffect(() => () => {
+    setTimeout(() => {
+      if (!takesTyping(document.activeElement)) releaseKeys();
+    }, 0);
+  }, [frontCard, releaseKeys]);
+  // The window hid (the gate in app.py gives the keys back on every hide), or
+  // it went to the orb: the window is cut to the orb's rect, so the card and
+  // its field are out of view and keys typed now would land in a field the
+  // person cannot see.  The orb only takes over after IDLE_MS with no key,
+  // no pointer and no open card while an agent speaks: typing keeps the card
+  // ('interacting' in decide() below), and so does a question waiting.
+  useEffect(() => {
+    if (presence === 'hidden' || presence === 'orb') releaseKeys();
+  }, [presence, releaseKeys]);
   const answerAsk = useCallback(() => setAsks((prev) => prev.slice(1)), []);
+  // An agent's question answered here (its card took the answer): it leaves
+  // this window now; HARTOS's ask.answered drops it everywhere else.
+  const settleQuestion = useCallback((q) => {
+    setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
+  }, []);
   // Open: the main window comes forward on the asking agent's chat, where the
   // question is (app.py on_companion_open_ask; the page's useOpenAgentChat).
-  // It is answered there; this window lets it go.
+  // A second way to answer it; this window lets it go.
   const openQuestion = useCallback((q) => {
     setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
     companionApi('on_companion_open_ask', q.prompt_id, q.ask_id, q.agent_name);
@@ -761,13 +841,20 @@ export default function VoiceOrbPage() {
           <ConsentPromptOverlay data={asks[0]} onDismiss={answerAsk} />
         </div>
       ) : questions.length > 0 ? (
-        // An agent's question in the orb's place: who asks and what.  It is
-        // answered in its chat (Open), not here, so its answer has one door.
+        // An agent's question in the orb's place, answered HERE: the same
+        // card the main window shows (AgentOverlay's OverlayContent: its
+        // options, a typed answer, a form's fields, a file pick) through the
+        // same answer door, with its own Later.  Open stays as a second way:
+        // the main window comes forward on the agent's chat.  Owner,
+        // 2026-11-27: "why are we showing open request instead of approve
+        // deny or qa which can be directly answered in floating screen in
+        // desktop, only in android we cannot directly show floating scren
+        // isnt".  Scrolls inside the 220x310 card.
         <div
           data-testid="companion-question"
           style={{
             flex: '1 1 auto', alignSelf: 'stretch', minHeight: 0,
-            display: 'flex', flexDirection: 'column', justifyContent: 'center',
+            display: 'flex', flexDirection: 'column',
             overflow: 'auto', color: '#fff', fontSize: 12, padding: '8px 6px',
             WebkitAppRegion: 'no-drag',
           }}
@@ -775,30 +862,40 @@ export default function VoiceOrbPage() {
           <div style={{fontSize: 11, fontWeight: 700, color: '#9B94FF', marginBottom: 4}}>
             {`${askerOf(questions[0])} asks`}
           </div>
-          <div style={{fontWeight: 500, color: '#F3F4F6', lineHeight: 1.35}}>
-            {questionText(questions[0])}
-          </div>
-          <div style={{display: 'flex', gap: 8, marginTop: 10}}>
-            <button
-              type="button"
-              onClick={() => openQuestion(questions[0])}
-              style={{
-                flex: 1, padding: '6px 0', borderRadius: 10, border: 'none',
-                background: ACCENT, color: '#fff', fontSize: 12, fontWeight: 600, cursor: 'pointer',
-              }}
-            >
-              Open
-            </button>
+          {!(questions[0].title || questions[0].description) && (
+            <div style={{fontWeight: 500, color: '#F3F4F6', lineHeight: 1.35, marginBottom: 6}}>
+              {questionText(questions[0])}
+            </div>
+          )}
+          {/* inChat: the card leaves out its own Later; this window's row
+              below has the one Later every kind of question gets. */}
+          <OverlayContent
+            data={questions[0]}
+            onDismiss={() => settleQuestion(questions[0])}
+            inChat
+          />
+          <div style={{display: 'flex', gap: 8, marginTop: 8}}>
             <button
               type="button"
               onClick={() => putOffQuestion(questions[0])}
               style={{
-                flex: 1, padding: '6px 0', borderRadius: 10,
+                flex: 1, padding: '5px 0', borderRadius: 10,
                 border: '1px solid rgba(140, 130, 255, 0.45)', background: 'transparent',
                 color: '#D6D2FF', fontSize: 12, cursor: 'pointer',
               }}
             >
               Later
+            </button>
+            <button
+              type="button"
+              onClick={() => openQuestion(questions[0])}
+              style={{
+                flex: 1, padding: '5px 0', borderRadius: 10,
+                border: '1px solid rgba(140, 130, 255, 0.45)', background: 'transparent',
+                color: '#D6D2FF', fontSize: 12, cursor: 'pointer',
+              }}
+            >
+              Open in chat
             </button>
           </div>
         </div>

@@ -1413,11 +1413,19 @@ class TestInstallBackendFull:
 
 # ========================== _is_hf_model_cached ===========================
 
+def _whole_snapshot(model_dir):
+    """A finished download: a snapshot with a file in it and no part-file.
+    The folder alone is what the first byte of a download makes."""
+    snap = model_dir / 'snapshots' / 'rev'
+    snap.mkdir(parents=True)
+    (snap / 'model.safetensors').write_bytes(b'weights')
+
+
 class TestIsHfModelCached:
 
     def test_found_in_hf_cache(self, tmp_path):
         model_dir = tmp_path / '.cache' / 'huggingface' / 'hub' / 'models--SWivid--F5-TTS'
-        model_dir.mkdir(parents=True)
+        _whole_snapshot(model_dir)
         with patch.object(Path, 'home', return_value=tmp_path):
             assert pi._is_hf_model_cached('SWivid/F5-TTS') is True
 
@@ -1481,7 +1489,7 @@ class TestDownloadModelWeights:
 
     def test_f5_already_cached(self, tmp_path):
         model_dir = tmp_path / '.cache' / 'huggingface' / 'hub' / 'models--SWivid--F5-TTS'
-        model_dir.mkdir(parents=True)
+        _whole_snapshot(model_dir)
         fake_hf = types.ModuleType('huggingface_hub')
         fake_hf.snapshot_download = MagicMock()
         with patch.object(Path, 'home', return_value=tmp_path), \
@@ -1508,8 +1516,8 @@ class TestDownloadModelWeights:
                     'models--neuphonic--neutts-air-q4-gguf')
         codec = (tmp_path / '.cache' / 'huggingface' / 'hub' /
                  'models--neuphonic--neucodec')
-        backbone.mkdir(parents=True)
-        codec.mkdir(parents=True)
+        _whole_snapshot(backbone)
+        _whole_snapshot(codec)
         fake_hf = types.ModuleType('huggingface_hub')
         fake_hf.snapshot_download = MagicMock()
         with patch.object(Path, 'home', return_value=tmp_path), \
