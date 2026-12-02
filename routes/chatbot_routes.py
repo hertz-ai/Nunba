@@ -2708,11 +2708,16 @@ def get_prompts_route():
                         agent['available'] = True
                         if not agent.get('type'):
                             agent['type'] = 'local'
-                        # Created through HARTOS on THIS machine, so still
-                        # local by origin.  `type` cannot carry this: it is
-                        # forced to 'local' two lines up and also feeds
-                        # local_count/cloud_count below.
-                        agent['origin'] = ORIGIN_LOCAL
+                        # Where the agent lives, from the row's own source:
+                        # HARTOS merges central's list into this one and
+                        # marks central's rows 'cloud' (owner 12-02:
+                        # "central agents are not shown in nunba desktop";
+                        # every row wore the local badge).  Any other row
+                        # was made on THIS machine.  `type` cannot carry
+                        # this: it is forced to 'local' above, the chat turn
+                        # reads it, and it feeds local_count/cloud_count.
+                        agent['origin'] = (ORIGIN_HIVE if agent.get('source') == 'cloud'
+                                           else ORIGIN_LOCAL)
                         agents.append(agent)
                     logger.debug(f'Fetched {len(hartos_agents)} agents from HARTOS')
         except Exception as e:
