@@ -397,7 +397,12 @@ export default function SocialLayout({children}) {
   }, []);
 
   const userLevel = levelOf(accessTier, isAuthenticated);
-  const badge = ROLE_BADGE[accessTier];
+  // The badge follows the level, so a signed-in role that is no tier (the
+  // Hevolve account's "student") shows MEMBER like the menu treats it.
+  const badge =
+    ROLE_BADGE[
+      Object.keys(ROLE_LEVELS).find((tier) => ROLE_LEVELS[tier] === userLevel)
+    ];
 
   const getBottomNavValue = () => {
     const path = location.pathname;
