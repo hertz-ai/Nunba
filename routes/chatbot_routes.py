@@ -2167,40 +2167,15 @@ def voice_diarize():
         tmp.close()
 
         import numpy as np
+        from integrations.audio import speaker_turns, voiceprint
 
-        # Read audio file
-        try:
-            import soundfile as sf
-            audio_data, sr = sf.read(tmp.name, dtype='int16')
-        except ImportError:
-            # Fallback: read raw WAV with wave module
-            import wave
-            with wave.open(tmp.name, 'rb') as wf:
-                sr = wf.getframerate()
-                frames = wf.readframes(wf.getnframes())
-                audio_data = np.frombuffer(frames, dtype=np.int16).reshape(
-                    -1, wf.getnchannels())
-
-        # One channel: a stereo clip is read as one column per channel, and
-        # its bytes reached the worker interleaved, as twice the samples of
-        # one track (HARTOS rv_c3 N2).  The channels are mixed down.
-        if audio_data.ndim > 1:
-            audio_data = audio_data.mean(axis=1).astype(np.int16)
-
-        # Resample to 16kHz if needed (the speech worker takes 16kHz mono)
-        if sr != 16000:
-            try:
-                from scipy.signal import resample
-                num_samples = int(len(audio_data) * 16000 / sr)
-                audio_data = resample(audio_data, num_samples).astype(np.int16)
-            except ImportError:
-                # Simple decimation fallback
-                ratio = sr // 16000
-                if ratio > 1:
-                    audio_data = audio_data[::ratio]
-
-        from integrations.audio import speaker_turns
-        voices = speaker_turns.speaker_count(audio_data.tobytes())
+        # HARTOS's one clip reader (voiceprint.read_audio): any channel
+        # count mixed down, any rate at 16 kHz, any sample width.  The same
+        # read and conversion AudioProcessor counts a clip with (rv_c3 N-R1);
+        # this route kept a reader of its own until 12-02.
+        samples = voiceprint.read_audio(tmp.name)
+        pcm = np.clip(np.round(samples * 32768.0), -32768, 32767).astype('<i2').tobytes()
+        voices = speaker_turns.speaker_count(pcm)
         if voices is None:
             # No mode of the worker runs here, or it gave no answer.
             return jsonify({"success": False,

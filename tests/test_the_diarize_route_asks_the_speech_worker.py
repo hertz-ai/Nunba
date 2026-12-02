@@ -28,13 +28,15 @@ import routes.chatbot_routes as cr  # noqa: E402
 pytestmark = pytest.mark.timeout(30)
 
 
-def _wav(seconds, rate=16000, channels=1):
+def _wav(seconds, rate=16000, channels=1, width=2):
+    """A WAV clip; ``width`` bytes per sample (1: 8-bit unsigned, 3: 24-bit)."""
+    one = {1: b'\x90', 2: b'\x00\x10', 3: b'\x00\x00\x10'}[width]
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as w:
         w.setnchannels(channels)
-        w.setsampwidth(2)
+        w.setsampwidth(width)
         w.setframerate(rate)
-        w.writeframes(b'\x00\x10' * int(seconds * rate) * channels)
+        w.writeframes(one * int(seconds * rate) * channels)
     return buf.getvalue()
 
 
@@ -99,6 +101,35 @@ def test_a_stereo_clip_is_counted_as_one_mono_channel(route):
     interleaved, as twice the samples of one voice track."""
     client, seen, _answer = route
     assert _post(client, _wav(1.0, channels=2)).status_code == 200
+    assert seen['counted'] == [1 * 2 * 16000]
+
+
+def test_the_clip_is_read_by_hartos_one_reader(route, monkeypatch):
+    """rv_c3 N-R1: the route kept a WAV reader of its own beside HARTOS's
+    voiceprint.read_audio, the one AudioProcessor counts a clip with.  The
+    count is of the samples that reader gives.  RED at 1c027303: the route
+    read the clip itself (no request to the shared reader, 2 s counted)."""
+    import numpy as np
+    from integrations.audio import voiceprint
+    read = []
+
+    def _read(path):
+        read.append(path)
+        return np.zeros(16000, dtype='float32')
+    monkeypatch.setattr(voiceprint, 'read_audio', _read, raising=False)
+    client, seen, _answer = route
+    assert _post(client, _wav(2.0)).status_code == 200
+    assert len(read) == 1, 'the route did not read the clip with the shared reader'
+    assert seen['counted'] == [1 * 2 * 16000]
+
+
+@pytest.mark.parametrize('width', [1, 3])
+def test_an_8_and_a_24_bit_clip_are_counted_by_their_samples(route, width):
+    """GUARD (rv_c3 N-R1): one second at 16 kHz is 16000 samples whatever
+    the sample width.  The route's own wave branch read these as int16 when
+    soundfile was missing; soundfile ships, so it passes before and after."""
+    client, seen, _answer = route
+    assert _post(client, _wav(1.0, width=width)).status_code == 200
     assert seen['counted'] == [1 * 2 * 16000]
 
 
