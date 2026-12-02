@@ -1424,9 +1424,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     };
   }, []);
 
-  // Load avatar voice clone when agent has a teacher_avatar_id
+  // Load avatar voice clone when agent has a teacher_avatar_id: the OPEN agent's own, or the
+  // page's agent only while no agent is open (an open agent with no avatar speaks in a stock
+  // voice, never as the page's default agent: owner 12-02, Einstein shown as another face).
   useEffect(() => {
-    const avatarId = currentAgent?.teacher_avatar_id || agentData?.teacher_avatar_id;
+    const avatarId = (currentAgent || agentData)?.teacher_avatar_id;
     if (avatarId && ttsEnabled) {
       tts.loadAvatarVoice(avatarId).then((ok) => {
         if (ok) logger.log(`Avatar voice loaded for avatar ${avatarId}`);
@@ -2093,8 +2095,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     } else if (newMode === 'video') {
       // Full video mode: restore THIS agent's idle face, by the one pick (utils/idleFace).  Not the
       // idleVideoUrl state: in the commit that opens another agent it still holds the last one's.
-      const idleLink = idleLinkOf(currentAgent, failedIdleUrlsRef.current)
-        || idleLinkOf(agentData, failedIdleUrlsRef.current);
+      // An open agent with no clip yet shows none (its portrait), never the page's default agent's
+      // (owner 12-02: Einstein, opened in video, played another agent's idle clip).
+      const idleLink = idleLinkOf(currentAgent || agentData, failedIdleUrlsRef.current);
       if (idleLink) {
         setVideoUrl(idleLink);
       }
@@ -3563,8 +3566,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       let targetIdleUrl = idleVideoUrl;
       if (!targetIdleUrl) {
         // the one pick (utils/idleFace): a link that already failed is not tried again (no loop)
-        targetIdleUrl = idleLinkOf(currentAgent, failedIdleUrlsRef.current)
-          || idleLinkOf(agentData, failedIdleUrlsRef.current);
+        // the open agent's own clip, or the page's agent's only while none is open (as above)
+        targetIdleUrl = idleLinkOf(currentAgent || agentData, failedIdleUrlsRef.current);
         if (targetIdleUrl) setIdleVideoUrl(targetIdleUrl);
       }
 

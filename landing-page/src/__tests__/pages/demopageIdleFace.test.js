@@ -124,6 +124,63 @@ describe('Demopage idle face (page level)', () => {
     expect(defaultRef.current).toBe(true);  // the persist effect skips this one change
   });
 
+  // Owner 12-02 08:2x IST, "is einstein image used": Einstein (a face agent with no idle clip yet)
+  // opened in video and the page played ANOTHER agent's idle clip (a bride), because each pick fell
+  // back to the page's agentData prop whenever the open agent had none.  The page's agent stands in
+  // only while no agent is open; an open agent shows its own clip, or none (its portrait).
+  const BRIDE = '/avatar/idle/9.mp4';
+  const PAGE_AGENT = {prompt_id: 9, name: 'Page', teacher_avatar_id: 9,
+    fillers: [{type: 'idle', video_link: 'http://192.168.0.10:5000/avatar/idle/9.mp4', page_link: BRIDE}]};
+  const EINSTEIN = {prompt_id: 5, name: 'Einstein', teacher_avatar_id: 28};  // a face, no clip yet
+
+  const VIDEO_MODE = cut("    } else if (newMode === 'video') {", '\n  };');
+  function videoMode(currentAgent, agentData) {
+    const shown = [];
+    run(`if (true) {${VIDEO_MODE.replace("} else if (newMode === 'video') {", '')}`, {
+      idleLinkOf, currentAgent, agentData, failedIdleUrlsRef: {current: new Set()},
+      setVideoUrl: (v) => shown.push(v),
+    });
+    return shown;
+  }
+
+  it("video mode never shows the page's agent's clip for an open agent without one", () => {
+    expect(videoMode(EINSTEIN, PAGE_AGENT)).toEqual([]);           // his portrait, not the bride
+    expect(videoMode(AGENT_A, PAGE_AGENT)).toEqual([IDLE_A]);       // an agent's own clip wins
+    expect(videoMode(null, PAGE_AGENT)).toEqual([BRIDE]);          // no agent open: the page's
+  });
+
+  const ENDED_PICK = cut('      let targetIdleUrl = idleVideoUrl;', '\n\n');
+  function endedPick(currentAgent, agentData) {
+    const set = [];
+    run(ENDED_PICK, {
+      idleVideoUrl: null, idleLinkOf, currentAgent, agentData,
+      failedIdleUrlsRef: {current: new Set()}, setIdleVideoUrl: (v) => set.push(v),
+    });
+    return set;
+  }
+
+  it("a reply that ends never returns to the page's agent's clip for an open agent", () => {
+    expect(endedPick(EINSTEIN, PAGE_AGENT)).toEqual([]);
+    expect(endedPick(AGENT_A, PAGE_AGENT)).toEqual([IDLE_A]);
+    expect(endedPick(null, PAGE_AGENT)).toEqual([BRIDE]);
+  });
+
+  const VOICE = cut('    const avatarId = (currentAgent || agentData)?.teacher_avatar_id;', '  }, [currentAgent');
+  function voiceLoaded(currentAgent, agentData) {
+    const asked = [];
+    run(VOICE, {
+      currentAgent, agentData, ttsEnabled: true, logger: {log() {}},
+      tts: {loadAvatarVoice: (id) => { asked.push(id); return Promise.resolve(false); }},
+    });
+    return asked;
+  }
+
+  it("an open agent without an avatar never speaks in the page's agent's voice", () => {
+    expect(voiceLoaded({prompt_id: 6, name: 'Voice only'}, PAGE_AGENT)).toEqual([]);
+    expect(voiceLoaded(EINSTEIN, PAGE_AGENT)).toEqual([28]);
+    expect(voiceLoaded(null, PAGE_AGENT)).toEqual([9]);
+  });
+
   it('a text-mode link is never overridden by an agent default', () => {
     const changed = [];
     run(OPENING, {
