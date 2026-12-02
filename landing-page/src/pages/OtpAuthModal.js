@@ -10,7 +10,6 @@ import useAuthSession, {
   setGuestIdentity,
 } from '../hooks/useAuthSession';
 import {agentApi, authApi, chatApi, mailerApi} from '../services/socialApi';
-import {isLocalBackendHost} from '../utils/backendHost';
 import {safeReturnPath} from '../utils/checkoutSession';
 import {getStableDeviceId} from '../utils/deviceId';
 import {encrypt} from '../utils/encryption';
@@ -347,70 +346,66 @@ const OtpAuthModal = ({
         const emailAddress = data.email_address || (loginMethod === 'email' ? email : '');
         const refresh_token = data.refresh_token || undefined;
 
-        try {
-          const expireTokenTime = data.expires_in;
-          setExpireTime(expireTokenTime);
+        const expireTokenTime = data.expires_in;
+        setExpireTime(expireTokenTime);
 
-          // Capture guest_user_id BEFORE setAuthFromOtp clears it so
-          // the chat-history migration call below still has the id.
-          const guestUserId = localStorage.getItem('guest_user_id');
+        // Capture guest_user_id BEFORE setAuthFromOtp clears it so
+        // the chat-history migration call below still has the id.
+        const guestUserId = localStorage.getItem('guest_user_id');
 
-          // Phase 4a — centralised cloud-signin writer.  Replaces the
-          // inline encrypt + 5 setItem + auth_changed dispatch + 4
-          // guest_* removeItem block (lines 308-354 pre-migration).
-          // Encryption + key ordering + event dispatch + mutual-
-          // exclusion clearing now live in useAuthSession.setAuthFromOtp
-          // — one boundary, one set of jest cases.  Awaited: it tells the
-          // desktop the token before storing it, and nothing below may
-          // run (migrate, close, navigate) until the token is stored.
-          await setAuthFromOtp({
-            access_token: accessToken,
-            user_id: userId,
-            email_address: emailAddress,
-            refresh_token: refresh_token,
-            expires_in: expireTokenTime,
-            // The checkout names the payer by phone (/makepayment looks the
-            // account up by it); cleared when this response has none.
-            phone_number: data.phone_number,
-          });
+        // Phase 4a — centralised cloud-signin writer.  Replaces the
+        // inline encrypt + 5 setItem + auth_changed dispatch + 4
+        // guest_* removeItem block (lines 308-354 pre-migration).
+        // Encryption + key ordering + event dispatch + mutual-
+        // exclusion clearing now live in useAuthSession.setAuthFromOtp
+        // — one boundary, one set of jest cases.  Awaited: it tells the
+        // desktop the token before storing it, and nothing below may
+        // run (migrate, close, navigate) until the token is stored.
+        await setAuthFromOtp({
+          access_token: accessToken,
+          user_id: userId,
+          email_address: emailAddress,
+          refresh_token: refresh_token,
+          expires_in: expireTokenTime,
+          // The checkout names the payer by phone (/makepayment looks the
+          // account up by it); cleared when this response has none.
+          phone_number: data.phone_number,
+        });
 
-          // Migrate guest agent data (chat history attaches by user_id;
-          // when transitioning guest → cloud the server-side records
-          // need their guest_user_id reassigned to the new cloud id).
-          if (guestUserId) {
-            chatApi
-              .migrateAgents({
-                guest_user_id: guestUserId,
-                new_user_id: userId,
-              })
-              .catch((err) =>
-                console.warn('Agent migration (non-blocking):', err)
-              );
-          }
-          // guest_* and pending_cloud_* keys already cleared by
-          // setAuthFromOtp's mutual-exclusion sweep.
-
-          resetForm();
-          onClose();
-          navigate(safeReturnPath(returnTo) || '/agents/Hevolve');
-
-          const startLoginTime = Date.now();
-          setStartTime(startLoginTime);
-
-          const interval = setInterval(() => {
-            const remainingTime =
-              expireTokenTime * 1000 - (Date.now() - startLoginTime);
-
-            if (remainingTime <= 5000) {
-              renewToken(userId);
-              clearInterval(interval);
-            }
-          }, 1000);
-
-          setIntervalId(interval);
-        } catch (loginError) {
-          throw loginError;
+        // Migrate guest agent data (chat history attaches by user_id;
+        // when transitioning guest → cloud the server-side records
+        // need their guest_user_id reassigned to the new cloud id).
+        if (guestUserId) {
+          chatApi
+            .migrateAgents({
+              guest_user_id: guestUserId,
+              new_user_id: userId,
+            })
+            .catch((err) =>
+              console.warn('Agent migration (non-blocking):', err)
+            );
         }
+        // guest_* and pending_cloud_* keys already cleared by
+        // setAuthFromOtp's mutual-exclusion sweep.
+
+        resetForm();
+        onClose();
+        navigate(safeReturnPath(returnTo) || '/agents/Hevolve');
+
+        const startLoginTime = Date.now();
+        setStartTime(startLoginTime);
+
+        const interval = setInterval(() => {
+          const remainingTime =
+            expireTokenTime * 1000 - (Date.now() - startLoginTime);
+
+          if (remainingTime <= 5000) {
+            renewToken(userId);
+            clearInterval(interval);
+          }
+        }, 1000);
+
+        setIntervalId(interval);
       } else {
         const errBody = await verifyResp.json().catch(() => ({}));
         setAlertContent(errBody?.detail || 'Invalid OTP. Please try again.');

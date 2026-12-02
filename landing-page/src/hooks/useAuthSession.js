@@ -675,7 +675,6 @@ export async function silentGuestRefresh({ guestName: explicitName } = {}) {
   // Every other caller leaves it out and refreshes the stored guest.
   const startedToken = localStorage.getItem('access_token');
   const startedGuestName = localStorage.getItem('guest_name');
-  if (readAuthSession().status === 'cloud') return null;
   const guestName = explicitName || (() => {
     try { return localStorage.getItem('guest_name'); } catch { return null; }
   })();

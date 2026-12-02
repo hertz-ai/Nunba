@@ -64,6 +64,9 @@ export function SocialProvider({children}) {
   // guestRegister setItem blocks) stay on direct localStorage calls
   // and move in Phase 4.
   const _authSession = useAuthSession();
+  // The cloud account signed in on this tab, or null (a guest, or no one).
+  const signedInAccount =
+    _authSession.status === 'cloud' ? _authSession.identity?.user_id : null;
 
   const [currentUser, setCurrentUser] = useState(null);
   const [resonance, setResonance] = useState(null);
@@ -266,7 +269,13 @@ export function SocialProvider({children}) {
     } else {
       setLoading(false);
     }
-  }, [fetchProfile, fetchResonance, fetchOnboarding, fetchUnread]);
+    // Runs again when the signed-in ACCOUNT changes (an email or phone
+    // sign-in in this tab, signing out, another account), not only on
+    // mount: without it Social kept the person it loaded first until a
+    // reload.  A guest's own refresh (a new guest token or id) is not an
+    // account change and does not reload Social: the guest stays shown
+    // even when the desktop's /auth/me refuses the guest token.
+  }, [fetchProfile, fetchResonance, fetchOnboarding, fetchUnread, signedInAccount]);
 
   const logout = useCallback(() => {
     clearAuth(); // the one logout: every auth key, plus the desktop's copy
