@@ -748,6 +748,8 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
   // looked exactly like one that was.
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
+  // What the person types as the answer to an agent's ask, beside its buttons.
+  const [typed, setTyped] = useState('');
 
   // Camera consent → useCameraConsent (hooks/useCameraConsent.js) listens
   // for this event on both chat surfaces, and useConsentedCameraStream
@@ -799,6 +801,30 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
     onDismiss();
   };
 
+  // An agent's ask also takes a typed answer, beside its buttons (owner
+  // 2026-11-23: every ask card takes a typed answer as well as its options,
+  // on every client).  It goes through the same door as a button: HARTOS
+  // keeps any answer that names no secret (person_ask._answer_problem) and
+  // the step waiting on the ask reads it as given.  A plain approval (no
+  // ask_id) records only approve or deny, so it has no box.
+  const postTyped = async () => {
+    const text = typed.trim();
+    if (!text || busy || !data.ask_id) return;
+    setBusy('typed');
+    setError(null);
+    try {
+      await answerAsk(data.ask_id, { text });
+    } catch (e) {
+      console.error('[approval] typed answer not recorded', e);
+      setError(answerFailure(e));
+      setBusy(null);
+      return;
+    }
+    setBusy(null);
+    setTyped('');
+    onDismiss();
+  };
+
   // `options` labels the three choices POSITIONALLY: [approve, deny, defer].
   // A missing or non-string entry keeps that button's default label, so the
   // button SET never shrinks.  Producers use it to say what the choice
@@ -834,6 +860,18 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
           <Button variant="outlined" size="small" disabled={Boolean(busy) || act.phase === 'busy'} sx={{ color: onAction ? 'rgba(255,255,255,0.7)' : 'rgba(255,255,255,0.5)', borderColor: 'rgba(255,255,255,0.2)', minHeight: onAction ? 44 : undefined }} onClick={onAction ? () => postDecision('later') : later}>{label(2, 'Later')}</Button>
         )}
       </Box>
+      {data.ask_id && !onAction && (
+        <Box component="form" onSubmit={(e) => { e.preventDefault(); postTyped(); }}
+          sx={{ display: 'flex', gap: 1, mt: 1 }}>
+          <TextField size="small" fullWidth placeholder="Or type your answer" value={typed}
+            disabled={Boolean(busy)} inputProps={{ 'aria-label': 'Type your answer' }}
+            onChange={(e) => { setError(null); setTyped(e.target.value); }}
+            sx={{ '& .MuiInputBase-root': { color: '#fff', background: 'rgba(255,255,255,0.05)' } }} />
+          <Button type="submit" variant="outlined" size="small" aria-busy={busy === 'typed'}
+            disabled={Boolean(busy) || !typed.trim()}
+            sx={{ color: ACCENT, borderColor: 'rgba(140,130,255,0.45)' }}>Send</Button>
+        </Box>
+      )}
       <ActionError state={act} />
     </Box>
   );
@@ -1521,6 +1559,10 @@ function consentCardFor(data) {
       scope: data.scope || '*',
       agentId: data.agent_id || null,
       fields,
+      // A setup ask's download list (HARTOS model_catalog.setup_plan), read
+      // only: owner 2026-11-28, "do let user know what are all needed to
+      // setup so that user is aware of what gets downloaded".
+      items: askItems(data.items),
       requestId: fields ? data.request_id || null : null,
       // A credential ask: the value is typed here and stored in this
       // computer's vault under this name before the grant.
@@ -1574,6 +1616,35 @@ function askFields(raw) {
     fields.push({name, label: String(f.label || '').trim() || name, secret: f.secret !== false});
   }
   return fields.length ? fields : null;
+}
+
+// A setup ask's download list (HARTOS consent_service._setup_items: what,
+// bytes or null, measured), or null when the ask carries none.  `size` is
+// what the card prints beside an item: its size, or that it is not known
+// (a size nothing on record gives is never guessed); `total` adds the known
+// sizes and says when some are missing.
+export function askItems(raw) {
+  if (!Array.isArray(raw)) return null;
+  const list = raw
+    .filter((i) => i && String(i.what || '').trim())
+    .map((i) => {
+      const bytes = Number.isFinite(i.bytes) && i.bytes > 0 ? i.bytes : null;
+      return {what: String(i.what).trim(), bytes,
+              size: bytes === null ? 'size not known' : sizeText(bytes) + (i.measured ? '' : ' (estimate)')};
+    });
+  if (!list.length) return null;
+  const known = list.filter((i) => i.bytes !== null);
+  const sum = known.reduce((s, i) => s + i.bytes, 0);
+  // "about" when any size in the sum is an estimate (review of P1a).
+  const estimated = raw.some((i) => i && Number.isFinite(i.bytes) && i.bytes > 0 && !i.measured);
+  const total = known.length === 0 ? null
+    : `${estimated ? 'about ' : ''}${sizeText(sum)}${known.length < list.length ? ' plus items of unknown size' : ''}`;
+  return {list, total};
+}
+
+function sizeText(bytes) {
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
 // What Accept says on a channel's card for several values: what was typed
@@ -1688,6 +1759,24 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
       <Typography variant="body2" sx={{opacity: 0.8, mb: 1.5}}>
         {card.text}
       </Typography>
+      {card.items && (
+        <Box sx={{mb: 1.5}} data-testid="liquid-consent-items">
+          <Typography variant="caption" sx={{display: 'block', opacity: 0.8, mb: 0.5}}>
+            What gets downloaded and set up on this computer:
+          </Typography>
+          {card.items.list.map((i, n) => (
+            <Typography key={n} variant="body2" sx={{display: 'flex', justifyContent: 'space-between', gap: 1}}>
+              <span style={{wordBreak: 'break-word'}}>{i.what}</span>
+              <span style={{opacity: 0.75, whiteSpace: 'nowrap'}}>{i.size}</span>
+            </Typography>
+          ))}
+          {card.items.total && (
+            <Typography variant="caption" sx={{display: 'block', mt: 0.5, fontWeight: 600}}>
+              Total: {card.items.total}
+            </Typography>
+          )}
+        </Box>
+      )}
       {card.fingerprint && (
         // The phone's key, as the phone shows it too: the owner matches the
         // two by eye before allowing.  monospace so the groups line up.

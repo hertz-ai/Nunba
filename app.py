@@ -1160,6 +1160,34 @@ if getattr(sys, 'frozen', False):
     # Skipped entirely in hermetic gate modes — the bundle is what is being judged.
     _user_sp = os.path.join(os.path.expanduser('~'), '.nunba', 'site-packages')
     if not _HERMETIC_GATE:
+        # Before the heavy imports below reach an overlay: copies there that
+        # break what this build ships are moved aside (28 Nov 2026: an
+        # optional setup's huggingface_hub 0.28.1 took every transformers
+        # voice out).  After the single-instance check above, so a second
+        # start never moves files under a running app.  The
+        # same two overlays python-embed's sitecustomize puts on every
+        # child's path (the home one, and D:'s when it is private to this
+        # user; tts.package_installer._private_d_drive_sites is the rule,
+        # not imported here because that module imports HARTOS).  What the
+        # sweep says is logged later, by tts.package_installer.
+        try:
+            from tts import _overlay_bundle as _ob
+            try:
+                from tts._private_dir import is_private_dir as _is_private
+                _sweep_sites = [_user_sp]
+                _d_root = os.path.join('D:\\', '.nunba')
+                _d_sp = os.path.join(_d_root, 'site-packages')
+                if (os.path.isdir(_d_sp) and _is_private(_d_root)
+                        and _is_private(_d_sp)):
+                    _sweep_sites.append(_d_sp)
+                _ob.sweep(os.path.join(
+                    os.path.dirname(os.path.abspath(sys.executable)),
+                    'python-embed', 'Lib', 'site-packages'), _sweep_sites)
+            except Exception as _sweep_exc:
+                _ob.note(f"overlay sweep: stopped by {_sweep_exc!r}; the "
+                         f"overlays are as they were")
+        except Exception:
+            pass  # the sweep module itself did not import
         if os.path.isdir(_user_sp) and _user_sp not in sys.path:
             sys.path.insert(0, _user_sp)
         # Windows: torch needs its lib/ dir in DLL search path for CUDA DLLs
@@ -8481,6 +8509,22 @@ def main():
                         logger.exception("[COMPANION] on_companion_prompt failed: %s", _prompt_err)
                         return "Something went wrong. Try the main window."
 
+                def on_companion_keys(self, take=False):
+                    """A text field in the floating window got focus (take)
+                    or the person is done typing in it (release).  The
+                    window is set never to take keys when it appears, so a
+                    click gave its fields a caret while every key went to
+                    the app the person came from (owner 2026-11-29: "not
+                    able to inline type answers within the floating window
+                    ... despite cursor blinks").  Win32 only, safe off the
+                    UI thread (desktop/platform_utils.set_window_takes_keys);
+                    no pywebview property is written (#593)."""
+                    _comp_hwnd = _resolve_hwnd(_companion_window)
+                    if not _comp_hwnd:
+                        return False
+                    from desktop.platform_utils import set_window_takes_keys
+                    return set_window_takes_keys(_comp_hwnd, bool(take))
+
                 def on_companion_presence(self, state, shape=None):
                     """The page owns the presence; the window follows it.
 
@@ -8681,9 +8725,18 @@ def main():
                 # The owner alt-tabbing to Nunba changes nothing on the
                 # COMPANION page; the gate re-applies its last request on every
                 # change of the main page's report.
+                def _companion_release_keys():
+                    # Every hide gives back keys a text field in the window
+                    # took, so a release the page missed cannot let the next
+                    # appearance take the person's keys.
+                    _comp_hwnd = _resolve_hwnd(_companion_window)
+                    if _comp_hwnd:
+                        from desktop.platform_utils import set_window_takes_keys
+                        set_window_takes_keys(_comp_hwnd, False)
+
                 _companion_gate = CompanionPresenceApplier(
                     _main_page, _companion_window, _companion_shape,
-                    _companion_raise)
+                    _companion_raise, release_keys=_companion_release_keys)
 
         except Exception as _comp_err:
             logger.warning("[COMPANION] Companion window not created: %s", _comp_err)

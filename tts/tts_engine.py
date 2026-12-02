@@ -355,19 +355,24 @@ _FALLBACK_ENGINE_CAPABILITIES = {
             # HARTOS spec.  Keeping symmetry with that registry; if the
             # catalog isn't loaded yet, fallback selection still routes
             # to mms_tts as the universal coverage engine.
-            'en', 'es', 'fr', 'de', 'it', 'pt', 'pl', 'tr', 'ru', 'nl',
-            'cs', 'hu', 'sv', 'fi', 'el', 'ro', 'bg', 'uk', 'cy', 'is',
-            'zh', 'ja', 'ko', 'vi', 'th', 'id', 'ms', 'km', 'lo', 'my',
+            # Checked 2026-11-28 (header request per facebook/mms-tts-<code>
+            # repo): MMS has no model for it, cs, zh, ja, ne, sd, sa or si,
+            # so they are not listed.  A Japanese line that picked mms_tts
+            # started its worker cold (15 s) and then failed.
+            'en', 'es', 'fr', 'de', 'pt', 'pl', 'tr', 'ru', 'nl',
+            'hu', 'sv', 'fi', 'el', 'ro', 'bg', 'uk', 'cy', 'is',
+            'ko', 'vi', 'th', 'id', 'ms', 'km', 'lo', 'my',
             'hi', 'bn', 'ta', 'te', 'mr', 'gu', 'kn', 'ml', 'pa', 'or',
-            'ne', 'as', 'sd', 'sa', 'ur', 'si',
+            'as', 'ur',
             'ar', 'fa', 'he', 'sw',
             # Additional codes in core.constants.SUPPORTED_LANG_DICT.
             # MMS-TTS upstream ships per-language VITS checkpoints for
-            # 1100+ langs (Pratap et al., Meta, 2023); these are within
-            # that catalogue and supported by the mms_tts_tool wrapper.
+            # 1100+ langs (Pratap et al., Meta, 2023).  Listed here only
+            # when facebook/mms-tts-<code> is there (checked 2026-11-28):
+            # Latvian (lav) and Maithili (mai) are; Serbian (srp) and
+            # Kashmiri (kas) are not, so they are not listed.
             'lv',  # Latvian
-            'sr',  # Serbian
-            'ks',  # Kashmiri
+            'mai',  # Maithili
         },
         'paralinguistic': [],
         'emotion_tags': [],
@@ -414,10 +419,12 @@ _LANG_CAPABLE_BACKENDS: dict[str, frozenset[str]] = {
     'es': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
     'fr': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
     'de': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
-    'it': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
-    'ja': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
+    # No MMS-TTS for it, ja, zh (and cs below): MMS has no model for them
+    # (checked 2026-11-28, see the mms_tts 'languages' list above).
+    'it': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2}),
+    'ja': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MELOTTS, BACKEND_XTTS_V2}),
     'ko': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
-    'zh': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_F5, BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
+    'zh': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_F5, BACKEND_MELOTTS, BACKEND_XTTS_V2}),
     'ru': frozenset({BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
     # Extra Chatterbox-ML-only European langs — now augmented with
     # XTTS-v2 (where supported) + MMS-TTS as universal 1 GB tier.
@@ -430,7 +437,7 @@ _LANG_CAPABLE_BACKENDS: dict[str, frozenset[str]] = {
     'hu': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
     'el': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS}),
     'tr': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
-    'cs': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2, BACKEND_MMS_TTS}),
+    'cs': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_XTTS_V2}),
     'ro': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS}),
     'bg': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS}),
     'hr': frozenset({BACKEND_CHATTERBOX_ML}),
@@ -451,8 +458,19 @@ _LANG_CAPABLE_BACKENDS: dict[str, frozenset[str]] = {
     'lo': frozenset({BACKEND_MMS_TTS}),
     'my': frozenset({BACKEND_MMS_TTS}),
     'lv': frozenset({BACKEND_MMS_TTS}),
-    'sr': frozenset({BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS}),
-    'ks': frozenset({BACKEND_MMS_TTS}),
+    # Serbian: MMS has no model for it (checked 2026-11-28), and Chatterbox
+    # Multilingual, which this row named until then, does not list it
+    # either.  No backend in this file speaks it: its own empty row, as
+    # Kashmiri and Sinhala below, so a Serbian line is told there is no
+    # voice instead of starting a 14 GB engine that cannot say it.
+    'sr': frozenset(),
+    # Kashmiri: MMS has no model for it (checked 2026-11-28) and no other
+    # backend in this file lists it.  Its own row, as Sinhala below.
+    'ks': frozenset(),
+    # Sinhala — no backend in this file lists it, and MMS has no Sinhala
+    # model (checked 2026-11-28).  Its own row, so it does not take the
+    # English set (which names mms_tts) as an unlisted language does.
+    'si': frozenset(),
     # Indian English — exact-code key so en-IN routes through Indic
     # Parler (which speaks English with Indian phonemes) before the
     # generic 'en' Chatterbox-Turbo ladder.  Includes every backend
@@ -482,11 +500,14 @@ for _lang in _INDIC_LANGS:
     # tight VRAM (< 4 GB) still get audio without falling all the way
     # to Piper (which has no Indic voice files).  XTTS-v2 only ships
     # 'hi' among Indic, added explicitly in the per-lang map below.
+    # MMS-TTS only for the Indic languages it lists itself: it has no
+    # model for ne, sd or sa (checked 2026-11-28).
     _LANG_CAPABLE_BACKENDS[_lang] = frozenset({
         BACKEND_INDIC_PARLER,
         BACKEND_CHATTERBOX_ML,
-        BACKEND_MMS_TTS,
-    })
+    }) | (frozenset({BACKEND_MMS_TTS})
+          if _lang in _FALLBACK_ENGINE_CAPABILITIES[BACKEND_MMS_TTS]['languages']
+          else frozenset())
 # XTTS-v2 only adds Hindi among Indic — extend explicitly.
 _LANG_CAPABLE_BACKENDS['hi'] = _LANG_CAPABLE_BACKENDS['hi'] | frozenset({BACKEND_XTTS_V2})
 
@@ -617,10 +638,12 @@ _FALLBACK_LANG_ENGINE_PREFERENCE = {
     'es': [BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     'fr': [BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     'de': [BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
-    'ja': [BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
+    # ja, zh, it (and cs below) do not end on MMS-TTS: it has no model
+    # for them (checked 2026-11-28).
+    'ja': [BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML],
     'ko': [BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
-    'zh': [BACKEND_MELOTTS, BACKEND_F5, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
-    'it': [BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
+    'zh': [BACKEND_MELOTTS, BACKEND_F5, BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML],
+    'it': [BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML],
     'ru': [BACKEND_XTTS_V2, BACKEND_COSYVOICE3, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     # Portuguese — XTTS-v2 covers pt; Chatterbox ML covers pt natively.
     # CosyVoice3's 9-lang set excludes pt, so we skip it here to avoid
@@ -632,7 +655,7 @@ _FALLBACK_LANG_ENGINE_PREFERENCE = {
     'nl': [BACKEND_XTTS_V2, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     'pl': [BACKEND_XTTS_V2, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     'tr': [BACKEND_XTTS_V2, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
-    'cs': [BACKEND_XTTS_V2, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
+    'cs': [BACKEND_XTTS_V2, BACKEND_CHATTERBOX_ML],
     'hu': [BACKEND_XTTS_V2, BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     'sv': [BACKEND_CHATTERBOX_ML, BACKEND_MMS_TTS],
     'fi': [BACKEND_MMS_TTS],
@@ -657,8 +680,6 @@ _FALLBACK_LANG_ENGINE_PREFERENCE = {
     'lo': [BACKEND_MMS_TTS],
     'my': [BACKEND_MMS_TTS],
     'lv': [BACKEND_MMS_TTS],
-    'sr': [BACKEND_MMS_TTS, BACKEND_CHATTERBOX_ML],
-    'ks': [BACKEND_MMS_TTS],
     # NB: 'zh-cn' is intentionally NOT keyed here. _normalize_lang()
     # collapses 'zh-cn' / 'zh-CN' / 'zh_TW' to 'zh' before the ladder
     # lookup, so any 'zh-cn' entry would be dead-code AND would also
@@ -674,8 +695,13 @@ _FALLBACK_LANG_ENGINE_PREFERENCE = {
 # Add all Indic languages → Indic Parler TTS, then mms_tts as 1 GB-tier
 # universal fallback so every Indic code has at least one engine ≤3 GB
 # (Indic Parler is 2 GB, mms_tts is 1 GB — both safely within budget).
+# mms_tts only where it lists the language itself: it has no model for
+# ne, sd or sa (checked 2026-11-28), and those keep Indic Parler alone.
 for _lang in _INDIC_LANGS:
-    _FALLBACK_LANG_ENGINE_PREFERENCE[_lang] = [BACKEND_INDIC_PARLER, BACKEND_MMS_TTS]
+    _FALLBACK_LANG_ENGINE_PREFERENCE[_lang] = [BACKEND_INDIC_PARLER] + (
+        [BACKEND_MMS_TTS]
+        if _lang in _FALLBACK_ENGINE_CAPABILITIES[BACKEND_MMS_TTS]['languages']
+        else [])
 # XTTS-v2 covers Hindi specifically — promote it for hi as a voice-clone option.
 _FALLBACK_LANG_ENGINE_PREFERENCE['hi'] = [BACKEND_INDIC_PARLER, BACKEND_XTTS_V2, BACKEND_MMS_TTS]
 
@@ -1136,8 +1162,18 @@ def _get_lang_preference(language: str) -> list[str]:
     # instead of forking a "regional" one.
     if prefs is None:
         prefs = (_FALLBACK_LANG_ENGINE_PREFERENCE.get(language)
-                 or _FALLBACK_LANG_ENGINE_PREFERENCE.get(_normalize_lang(language))
-                 or _DEFAULT_PREFERENCE)
+                 or _FALLBACK_LANG_ENGINE_PREFERENCE.get(_normalize_lang(language)))
+        if not prefs:
+            # No ladder of its own: the default chain, which starts with
+            # MMS-TTS.  A language that has its own capable row (Kashmiri
+            # and Sinhala: no backend here speaks them, MMS has no model)
+            # keeps only what that row names, so the default chain never
+            # offers it a voice that cannot speak it (review of 5aec5932).
+            # A language with no row at all gets the default chain whole.
+            prefs = _DEFAULT_PREFERENCE
+            capable = _LANG_CAPABLE_BACKENDS.get(_normalize_lang(language))
+            if capable is not None:
+                prefs = [b for b in prefs if b in capable]
 
     return _filter_ladder_by_vram_budget(list(prefs))
 
@@ -1522,6 +1558,35 @@ def _piper_has_voice(lang) -> bool:
         return False
 
 
+def _install_fingerprint(backend: str, required_pkg: str | None) -> str:
+    """What is on disk for this voice's package in its own venv, as a short
+    string that changes when the install changes: the package folder's and
+    its site-packages' modification stamps.  '' when the voice has no venv
+    of its own, the venv is not there, or the package folder is not.
+
+    Two stats and no import: this is the cheap question "did anything get
+    installed since I last looked", asked where the ladder skips a demoted
+    voice.  Whether the install WORKS is _probe_backend_runnable's question.
+    """
+    try:
+        if not required_pkg or not _is_venv_backend(backend):
+            return ''
+        from tts.backend_venv import venv_path
+        from tts.package_installer import registry_engine_id
+        root = venv_path(registry_engine_id(backend))
+        top = str(required_pkg).split('.')[0]
+        candidates = [root / 'Lib' / 'site-packages']
+        candidates.extend(sorted((root / 'lib').glob('python*/site-packages'))
+                          if (root / 'lib').is_dir() else [])
+        for site in candidates:
+            pkg = site / top
+            if pkg.is_dir():
+                return f"{pkg.stat().st_mtime_ns}:{site.stat().st_mtime_ns}"
+        return ''
+    except Exception:
+        return ''
+
+
 def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
     """Single-call probe: is this backend runnable right now?
 
@@ -1531,6 +1596,7 @@ def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
 
     Returns False on any probe error (never raises) — the caller can
     choose to retry install rather than propagate an exception.
+    None means the probe did not finish (tts._torch_probe): no answer.
     """
     try:
         if _is_venv_backend(backend):
@@ -1663,11 +1729,20 @@ class TTSEngine:
         # picked up automatically on the very next boot — discovery is
         # the ladder, persistence only suppresses known-bad rungs until
         # `_DEMOTION_TTL_SECONDS` expiry, schema bump, or admin reset.
+        # The install each voice was last put back on the ladder for
+        # (_recheck_repaired_voices), kept in tts_state.json so one install
+        # earns one fresh chance across restarts too.
+        self._lifted_on: dict[str, str] = {}
+        self._recheck_running = False
         try:
             with TTSEngine._state_lock:
                 self._load_persisted_demotions()
         except Exception as _he:
             logger.debug(f"TTS demotion hydrate skipped: {_he}")
+        # The recheck of repaired voices is NOT started here: this runs for
+        # every TTSEngine, and models/orchestrator.py builds a throwaway one
+        # on each model load.  get_tts_engine starts it for the one engine
+        # that speaks.
         # A voice set aside for want of a key comes back when the key is
         # stored: the vault says so where it stores it.  Without HARTOS no
         # voice is ever set aside for a key.
@@ -1833,10 +1908,22 @@ class TTSEngine:
         if required_pkg:
             cache_key = f'venv:{backend}' if _is_venv_backend(backend) else required_pkg
             if cache_key not in TTSEngine._import_check_cache:
-                TTSEngine._import_check_cache[cache_key] = _probe_backend_runnable(
-                    backend, required_pkg,
-                )
-            if not TTSEngine._import_check_cache[cache_key]:
+                _ran = _probe_backend_runnable(backend, required_pkg)
+                if _ran is None:
+                    # The probe ran out of time or could not start: that
+                    # says nothing about the packages (tts._torch_probe
+                    # ._unfinished).  Not runnable for this call, unless it
+                    # has already spoken; nothing is kept, so the next call
+                    # asks again instead of the voice being "not
+                    # importable" for the whole run.
+                    if not _spoke_this_session(backend):
+                        logger.info(f"Backend {backend} not used for this "
+                                    f"call: its import probe did not finish")
+                        return False
+                    _ran = True
+                else:
+                    TTSEngine._import_check_cache[cache_key] = _ran
+            if not TTSEngine._import_check_cache.get(cache_key, True):
                 # The import probe said no, and a real synthesis through
                 # this backend has passed since (tts_handshake): audio on
                 # disk outranks a probe.  The probe cannot run at all in a
@@ -1899,6 +1986,23 @@ class TTSEngine:
             return True
         return self._vram_allows(backend)
 
+    @staticmethod
+    def _a_swap_could_make_room(vram_manager, tool_name) -> bool:
+        """False only when no unloading can help: the card, less the room
+        held for a chat model that is not up yet, is smaller than what
+        ``tool_name`` needs.  Anything less certain is asked as before, so
+        no swap that used to help is lost.  A manager that cannot say is
+        asked as before."""
+        try:
+            need = vram_manager.get_effective_budget(tool_name)
+            held = getattr(vram_manager, 'llm_reserve_gb', lambda: 0.0)()
+            if not need or not held:
+                return True
+            return vram_manager.get_total_vram() - held >= need[0]
+        except Exception:
+            logger.debug("swap-for-VRAM: room not worked out", exc_info=True)
+            return True
+
     def _vram_allows(self, backend) -> bool:
         """Check if VRAMManager says this backend can fit in available VRAM.
 
@@ -1923,7 +2027,17 @@ class TTSEngine:
                     get_model_lifecycle_manager,
                 )
                 mlm = get_model_lifecycle_manager()
-                evicted = mlm.request_swap(needed_model=tool_name)
+                # A voice is not unloaded for room that unloading it cannot
+                # make.  While the chat model is on its way to the GPU its
+                # room is held back (vram_manager.llm_reserve_gb), and at
+                # boot nothing else is loaded: the swap would unload a
+                # working voice and this one would still be refused.
+                could_help = self._a_swap_could_make_room(vram_manager, tool_name)
+                if not could_help:
+                    logger.info(
+                        f"Backend {backend}: no model unloaded for {tool_name}; "
+                        f"the room held for the chat model alone rules it out")
+                evicted = could_help and mlm.request_swap(needed_model=tool_name)
                 if evicted and vram_manager.can_fit(tool_name):
                     logger.info(
                         f"Backend {backend}: VRAM tight, evicted an idle "
@@ -2016,7 +2130,20 @@ class TTSEngine:
                     if not _is_venv_backend(backend):
                         from tts import _torch_probe as _tp
                         _tp._backend_cache.pop(backend, None)
-                    if _probe_backend_runnable(backend, required_pkg):
+                    _ran = _probe_backend_runnable(backend, required_pkg)
+                    if _ran is None:
+                        # No answer yet (the first probe ran out of its
+                        # wait, or one is still running): nothing is
+                        # installed on a guess.  The probe finishes off
+                        # this call's path and a later call reads it.
+                        # Review of e1ee777b (rv_heard, R6): this read as
+                        # "not installed" and reinstalled a voice whose
+                        # packages were all there.
+                        logger.info(
+                            "Auto-install for '%s' not decided: its import "
+                            "check has not answered yet", backend)
+                        return False
+                    if _ran:
                         cache_key = f'venv:{backend}' if _is_venv_backend(backend) else required_pkg
                         TTSEngine._import_check_cache[cache_key] = True
                         if not (self is _engine and self._is_demoted(backend)):
@@ -2132,6 +2259,41 @@ class TTSEngine:
                      f"falling back to Piper for this request")
         return False
 
+    def _language_this_voice_speaks(self, backend) -> str:
+        """The language to test ``backend`` in: the engine's own when this
+        voice lists it, else one the voice does list.
+
+        The check used the engine's language whatever the voice.  On a Tamil
+        desktop that tested kokoro with a Tamil greeting: the test failed for
+        a reason that says nothing about the install, and a repaired voice
+        spent its one check on it (review of 561c5369).  English when the
+        voice lists it, else the first of its languages by code.  A voice
+        whose languages are not known is tested in the engine's language,
+        as before.
+        """
+        own = self._language
+        try:
+            listed = {str(code) for code in
+                      (_get_engine_capabilities(backend).get('languages') or ())}
+        except Exception:
+            listed = set()
+        if not listed or own in listed or _normalize_lang(own) in listed:
+            return own
+        # Only a language the test has a phrase for.  With no phrase the
+        # handshake falls back to its English greeting whatever language was
+        # named, so a voice that lists no English would be read English and
+        # pass on bytes and duration alone (review of 733f7ff9).  When none
+        # of the voice's languages has a phrase, the engine's own language
+        # is kept, as before.
+        try:
+            from core.constants import GREETINGS
+            speakable = sorted(code for code in listed if code in GREETINGS)
+        except Exception:
+            speakable = []
+        if not speakable:
+            return own
+        return 'en' if 'en' in speakable else speakable[0]
+
     def _check_and_heal(self, backend, progress=None):
         """One real synthesis decides whether ``backend`` can be used; when
         it can, nothing keeps it set aside any more.  Returns the verdict
@@ -2167,7 +2329,8 @@ class TTSEngine:
             # quiet: it runs in the middle of a conversation (review rv_db95:
             # the page showed "Voice engine ready" and played the greeting).
             announce = progress is not None
-            hs = _hs_mod.retry(self, backend, lang=self._language,
+            hs = _hs_mod.retry(self, backend,
+                               lang=self._language_this_voice_speaks(backend),
                                timeout_s=180, broadcast=announce,
                                play_audio=announce)
             verdict = _vr_mod.Result(
@@ -2521,6 +2684,20 @@ class TTSEngine:
                     'first_demoted_at': _now,
                     'expires_at': _now + _DEMOTION_TTL_SECONDS,
                 })['needs_key'] = needed
+            # A voice already given its fresh chance on the install that is
+            # on disk now (_recheck_repaired_voices) is not given another
+            # until the install changes: a package that imports and still
+            # cannot speak would otherwise fail a person's line, be lifted,
+            # and fail again, a cold start each time.
+            seen = _install_fingerprint(
+                backend, self._get_required_package(backend))
+            if seen and getattr(self, '_lifted_on', {}).get(backend) == seen:
+                import time as _time
+                _now = _time.time()
+                self._demotion_meta.setdefault(backend, {
+                    'first_demoted_at': _now,
+                    'expires_at': _now + _DEMOTION_TTL_SECONDS,
+                })['probed_on'] = seen
             try:
                 self._save_persisted_demotions()
             except Exception as _pe:
@@ -2579,6 +2756,143 @@ class TTSEngine:
     def _is_demoted(self, backend: str) -> bool:
         with self._state_lock:
             return backend in self._demoted_backends
+
+    def _repaired_voice_candidates(self) -> list[tuple[str, str, str]]:
+        """(backend, required package, install on disk now) for each demoted
+        voice whose install changed since it was last looked at.
+
+        Left out: a voice waiting for a key (storing the key brings it back),
+        a voice that ever spoke here (one failure does not demote those, and
+        a demotion they do get is about something other than the install),
+        and a voice with no package folder in a venv of its own.  Two stats
+        per demoted voice; no import, no subprocess."""
+        with self._state_lock:
+            rows = [(b, dict(self._demotion_meta.get(b) or {}),
+                     (self._voice_record.get(b) or {}).get('successes', 0))
+                    for b in self._demoted_backends]
+        found = []
+        for backend, meta, successes in rows:
+            if meta.get('needs_key') or successes:
+                continue
+            required = self._get_required_package(backend)
+            now_on_disk = _install_fingerprint(backend, required)
+            if not now_on_disk or now_on_disk == meta.get('probed_on'):
+                continue
+            found.append((backend, required, now_on_disk))
+        return found
+
+    def _recheck_repaired_voices(self) -> None:
+        """Give a demoted voice whose install was repaired another check.
+
+        Live 28 Nov 2026: kokoro's worker died for a missing package, the
+        voice was demoted for 7 days, and 6 seconds later the worker's own
+        repair installed the package.  Nothing read the repair, so the voice
+        never spoke on that machine.  The heal that exists
+        (_try_auto_install_backend) did not reach it: it stands behind this
+        run's failed-install mark and the failure the catalog row keeps, and
+        both described the install that the repair replaced.
+
+        Started by get_tts_engine for the engine that speaks, and where the
+        ladder skips a demoted voice.  Never by another TTSEngine:
+        models/orchestrator.py builds a throwaway one on every model load,
+        and a recheck there would lift a voice in its own copy of the state
+        and write that copy over the running engine's (review of dce16a75).
+
+        The cheap question (did the install change: two stats) is asked on
+        the caller's thread.  Everything else runs on a background thread,
+        never on a reply and never holding up the start: the package must
+        import in the voice's own venv, and then the one way a voice is ever
+        cleared decides, _check_and_heal's real synthesis.  This method
+        lifts nothing itself.
+
+        One install earns one check.  The install seen AFTER the check is
+        recorded (the check itself writes __pycache__ into the package
+        folder): on the row as ``probed_on`` when the voice stays demoted,
+        in ``lifted_on`` when it came back, so a voice that is demoted
+        again on the same install is not checked again until it changes.
+        """
+        if self is not _engine:
+            return
+        with self._state_lock:
+            if self._recheck_running:
+                return
+        candidates = self._repaired_voice_candidates()
+        if not candidates:
+            return
+        with self._state_lock:
+            if self._recheck_running:
+                return
+            self._recheck_running = True
+
+        def _check_each() -> None:
+            try:
+                for backend, required, _seen in candidates:
+                    # A voice that needs GPU memory it cannot have now is
+                    # left for a later call: nothing is recorded, so the
+                    # same install is looked at again when there is room.
+                    cap = _get_engine_capabilities(backend)
+                    if cap.get('vram_gb', 0) > 0:
+                        self._ensure_hw_detected()
+                        if not self.has_gpu or not self._vram_allows(backend):
+                            continue
+                    with TTSEngine._auto_install_lock:
+                        if backend in TTSEngine._auto_install_pending:
+                            continue
+                        TTSEngine._auto_install_pending.add(backend)
+                    try:
+                        try:
+                            from tts.backend_venv import invalidate_venv_probe_cache
+                            from tts.package_installer import registry_engine_id
+                            invalidate_venv_probe_cache(registry_engine_id(backend))
+                        except Exception:
+                            pass
+                        imports = _probe_backend_runnable(backend, required)
+                        if imports:
+                            logger.info(
+                                f"TTS: {backend} is demoted and its install "
+                                f"changed: '{required}' imports from its venv "
+                                f"now; checking it with one synthesis")
+                            try:
+                                self._check_and_heal(backend)
+                            except Exception as e:
+                                logger.error(f"[heal] '{backend}' check error: {e}")
+                        on_disk = _install_fingerprint(backend, required)
+                        with self._state_lock:
+                            if backend in self._demoted_backends:
+                                import time as _time
+                                _now = _time.time()
+                                self._demotion_meta.setdefault(backend, {
+                                    'first_demoted_at': _now,
+                                    'expires_at': _now + _DEMOTION_TTL_SECONDS,
+                                })['probed_on'] = on_disk
+                                back = False
+                            else:
+                                self._lifted_on[backend] = on_disk
+                                back = True
+                            try:
+                                self._save_persisted_demotions()
+                            except Exception as _pe:
+                                logger.debug(f"TTS recheck persist skipped: {_pe}")
+                        if back:
+                            logger.info(f"TTS: {backend} is back on the ladder")
+                        elif not imports:
+                            logger.info(
+                                f"TTS: {backend} stays demoted: '{required}' "
+                                f"is on disk in its venv and does not import")
+                        else:
+                            logger.info(
+                                f"TTS: {backend} stays demoted: it imports "
+                                f"and its synthesis check did not pass")
+                    finally:
+                        with TTSEngine._auto_install_lock:
+                            TTSEngine._auto_install_pending.discard(backend)
+            finally:
+                with self._state_lock:
+                    self._recheck_running = False
+
+        import threading as _threading
+        _threading.Thread(target=_check_each, daemon=True,
+                          name='tts-repaired-voice-recheck').start()
 
     def _has_good_record(self, backend: str) -> bool:
         """True when ``backend`` has spoken more lines on this machine than
@@ -2650,6 +2964,12 @@ class TTSEngine:
                 and backend not in (BACKEND_PIPER, BACKEND_NONE)
             }
 
+        lifted = data.get('lifted_on')
+        if isinstance(lifted, dict):
+            self._lifted_on = {
+                backend: fp for backend, fp in lifted.items()
+                if isinstance(backend, str) and isinstance(fp, str) and fp}
+
         persisted = data.get('demoted')
         if not isinstance(persisted, dict):
             return
@@ -2678,6 +2998,8 @@ class TTSEngine:
             }
             if isinstance(info.get('needs_key'), str) and info['needs_key']:
                 self._demotion_meta[backend]['needs_key'] = info['needs_key']
+            if isinstance(info.get('probed_on'), str) and info['probed_on']:
+                self._demotion_meta[backend]['probed_on'] = info['probed_on']
             hydrated.append(backend)
 
         if hydrated:
@@ -2732,10 +3054,13 @@ class TTSEngine:
                 }
                 if meta.get('needs_key'):
                     demoted_payload[backend]['needs_key'] = meta['needs_key']
+                if meta.get('probed_on'):
+                    demoted_payload[backend]['probed_on'] = meta['probed_on']
             payload = {
                 'schema': _TTS_STATE_SCHEMA,
                 'updated_at': now,
                 'demoted': demoted_payload,
+                'lifted_on': dict(getattr(self, '_lifted_on', {})),
                 'spoken_languages': list(self._spoken_languages),
                 'voice_record': {
                     backend: dict(rec)
@@ -3075,6 +3400,12 @@ class TTSEngine:
                     f"Backend {backend} skipped: demoted this session "
                     f"({self._consecutive_failures.get(backend, 0)} failures)"
                 )
+                # Its install may have been repaired since it was demoted
+                # (two stats here; the import check runs in the background).
+                try:
+                    self._recheck_repaired_voices()
+                except Exception as _re:
+                    logger.debug(f"TTS repaired-voice recheck skipped: {_re}")
                 # Autonomous-recovery wiring (#TTS-demote-heal, 2026-05-28):
                 # a demoted backend doesn't just get skipped — we kick the
                 # existing auto-install path, which probes for fresh
@@ -3449,7 +3780,8 @@ class TTSEngine:
             return None
 
     def _synthesize_multilingual(self, segments, output_path=None, voice=None,
-                                  speed=1.0, *, warm_up=False, **kwargs):
+                                  speed=1.0, *, warm_up=False, language=None,
+                                  **kwargs):
         """Synthesize multi-type segments: speech, music, singing, lyrics.
 
         Segments from language_segmenter.segment():
@@ -3476,11 +3808,20 @@ class TTSEngine:
                 pass
 
         wav_parts = []
+        # The language a sung part's words are spoken in when nothing can
+        # sing them: the speech around it, else the engine's own language.
+        # ``language`` is the one synthesize() was asked for (review of
+        # 1b55bfd2: an all-<sing> reply asked in 'es' fell to the engine's 'en').
+        spoken_lang = next((s.get('lang') for s in segments
+                            if s.get('type', 'speech') == 'speech' and s.get('lang')),
+                           None) or language or getattr(self, '_language', None)
         for seg in segments:
             seg_type = seg.get('type', 'speech')
             text = seg.get('text', '').strip()
             if not text:
                 continue
+            if seg_type == 'speech' and seg.get('lang'):
+                spoken_lang = seg['lang']
 
             # Check ledger: if task was paused/cancelled, stop generating
             if ledger and task_id:
@@ -3495,6 +3836,7 @@ class TTSEngine:
             tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False,
                                               prefix=f'_tts_{seg_type}_')
             tmp.close()
+            made = False
             try:
                 result = None
                 if seg_type == 'speech':
@@ -3514,6 +3856,7 @@ class TTSEngine:
 
                 if result and os.path.isfile(result) and os.path.getsize(result) > 100:
                     wav_parts.append(result)
+                    made = True
                 else:
                     try:
                         os.unlink(tmp.name)
@@ -3525,6 +3868,13 @@ class TTSEngine:
                     os.unlink(tmp.name)
                 except OSError:
                     pass
+            # A sung part nothing could sing is spoken in its place, never
+            # dropped (owner 28 Nov 2026).  A <music> part has no words.
+            # A sung part marked with its language is spoken in that one.
+            if not made and seg_type in ('sing', 'lyrics'):
+                wav_parts.extend(self._speak_unsung_words(
+                    text, seg.get('lang') or spoken_lang,
+                    warm_up=warm_up, **kwargs))
 
         if not wav_parts:
             return None
@@ -3770,6 +4120,47 @@ class TTSEngine:
         return self._synth_media_segment(
             'audio_music', f"Singing: {lyrics}", out_path, duration=duration)
 
+    def _speak_unsung_words(self, words, language=None, *, warm_up=False, **kwargs):
+        """Speak the words of a sung part that no singer could make.
+
+        Owner, 28 Nov 2026: a sung part is never dropped.  On a machine where
+        nothing can sing (no singing model, the composer down, failed or slow)
+        a reply that was all <sing> played nothing, and a rhyme between two
+        spoken lines lost its words.  The words are split by the segmenter like
+        any spoken text, with ``language`` (the reply's own: the speech around
+        the sung part, else the engine's) kept where its script fits, so
+        Spanish words are spoken by the Spanish voice and Tamil by the Tamil
+        one.  Returns the spoken part files in order; [] when none could be
+        spoken.
+        """
+        import tempfile
+
+        from tts.language_segmenter import segment
+        logger.info("A sung part could not be sung; speaking its words")
+        parts = []
+        for seg in segment(words, language=language):
+            text = seg.get('text', '').strip()
+            if seg.get('type') != 'speech' or not text:
+                continue
+            tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False,
+                                              prefix='_tts_unsung_')
+            tmp.close()
+            try:
+                result = self._synth_speech_segment(
+                    text, seg.get('lang', 'en'), tmp.name,
+                    warm_up=warm_up, **kwargs)
+            except Exception as e:
+                logger.warning(f"Speaking a sung part failed: {e}")
+                result = None
+            if result and os.path.isfile(result) and os.path.getsize(result) > 100:
+                parts.append(result)
+            else:
+                try:
+                    os.unlink(tmp.name)
+                except OSError:
+                    pass
+        return parts
+
     def _ensure_initialized(self):
         if not self._initialized and self.auto_init:
             # Block on first init so backend is ready before synthesis.
@@ -3917,8 +4308,11 @@ class TTSEngine:
         # and media tags (<music>, <sing>, <lyrics>), synth each segment
         # with the right engine, concatenate into one audio file.
         try:
-            from tts.language_segmenter import segment
-            segments = segment(text)
+            from tts.language_segmenter import has_language_mark, segment
+            # The requested language is kept for every part written in its
+            # script; the script guess (latin->en, cjk->zh, arabic->ur)
+            # only names parts in another script.
+            segments = segment(text, language=language or self._language)
             has_media = any(s.get('type') != 'speech' for s in segments)
             has_multi_lang = len(set(s.get('lang') for s in segments
                                      if s.get('type') == 'speech')) > 1
@@ -3938,11 +4332,15 @@ class TTSEngine:
                 and speech_segs[0].get('lang')
                 and speech_segs[0].get('lang') != (language or self._language or 'en')
             )
+            # A reply that holds a language mark (<lang es>...</lang>) is always
+            # spoken from its segments: their text has no mark, while the
+            # single-language path below would say the text as written,
+            # marks and all (a Spanish reply marked 'es' and asked in 'es').
             if (has_media or has_multi_lang or len(segments) > 1
-                    or detected_lang_mismatch):
+                    or detected_lang_mismatch or has_language_mark(text)):
                 return self._synthesize_multilingual(
                     segments, output_path, voice, speed, warm_up=warm_up,
-                    **kwargs)
+                    language=language or self._language, **kwargs)
         except Exception:
             pass  # Fallback to single-language path
 
@@ -4384,6 +4782,25 @@ class TTSEngine:
                     logger.info(f"Voice {c} left out: its venv is missing or "
                                 f"built by another interpreter")
                     continue
+            if c not in self._backends:
+                # The runnable check's saved answer (_can_run_backend and the
+                # auto-install probe fill it) says this voice's packages do
+                # not import, and it has not spoken in this run: its worker
+                # would die at import, after a model was stopped to make room
+                # for it (live 28 Nov: an install that failed at pip left a
+                # venv folder; Whisper was stopped for it mid-reply).  Read
+                # as _can_speak_now reads it; nothing is probed here, and a
+                # voice nobody has checked is tried as before.
+                required_pkg = self._get_required_package(c)
+                cache_key = f'venv:{c}' if _is_venv_backend(c) else required_pkg
+                if (required_pkg
+                        and TTSEngine._import_check_cache.get(cache_key) is False):
+                    with self._state_lock:
+                        spoke = c in self._stamped_this_run
+                    if not (spoke or _spoke_this_session(c)):
+                        logger.info(f"Voice {c} left out: its packages do not "
+                                    f"import ('{required_pkg}')")
+                        continue
             voices.append(c)
         return voices
 
@@ -4885,7 +5302,24 @@ def get_tts_engine(**kwargs) -> TTSEngine:
     with _engine_lock:
         if _engine is None:
             _engine = TTSEngine(**kwargs)
+            # Once, for the engine that speaks (never from __init__: see
+            # _recheck_repaired_voices).
+            try:
+                _engine._recheck_repaired_voices()
+            except Exception as _re:
+                logger.debug(f"TTS repaired-voice recheck skipped: {_re}")
         return _engine
+
+
+def why_no_voice(language) -> tuple[list[dict[str, Any]], str]:
+    """Why no voice is speaking ``language`` right now, as the engine that
+    just tried knows it: (_set_aside_for, the same in words).  Reads only:
+    with no engine made yet there is nothing known, and none is made here."""
+    engine = _engine
+    if engine is None:
+        return [], ''
+    set_aside = engine._set_aside_for(language)
+    return set_aside, engine._say_set_aside(set_aside)
 
 
 def synthesize_text(text: str,
