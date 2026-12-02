@@ -906,18 +906,20 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     speed: ttsSpeed,
     onError: (error) => console.error('TTS Error:', error),
   });
-  // What a new turn does to the voice of the one before it: the live face,
-  // the page's own voice and the pushed clip all stop.  A typed or addressed
-  // send does it at once.  An open-mic final does it only when HARTOS takes
-  // it up (takeHeardTurn): room talk the agent judges not meant for it no
-  // longer cuts the agent off mid-sentence (review of 873f5a06: every
-  // open-mic final paused and rewound the clip, and a paused clip never
-  // reports its end, so the turn's queued clips stuck).
+  // A barge-in: what the agent is saying now stops -- the live face, the
+  // page's own voice and the pushed clip, which ends through the clip
+  // player's own end path (so the page stops counting the agent as
+  // speaking).  The message being said, when it is spoken sentence by
+  // sentence and not finished, says none of its later sentences; the turn's
+  // other messages and the next message still play (ttsClipPlayer
+  // .cutSpeakingTurn).  A typed or addressed send does it at once.  An
+  // open-mic final does it only when HARTOS takes it up (takeHeardTurn):
+  // room talk the agent judges not meant for it does not cut the agent off
+  // mid-sentence (review of 873f5a06).
   const cutEarlierSpeechRef = useRef(null);
   cutEarlierSpeechRef.current = () => {
-    // All of the cut turn's speech stops, also its sentences still to come
-    // (services/ttsClipPlayer.cutSpeakingTurn; rv_a36d F3): first, so the
-    // face's stop below runs nothing more of it.
+    // First, so the face's stop below runs nothing more of the cut message
+    // (rv_a36d F3; review of c5756875 #1/#2).
     cutSpeakingTurn();
     stopLiveAvatar();
     if (tts.isSpeaking) {
@@ -932,8 +934,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   };
   // An open-mic final HARTOS treats as a turn (its first trace, send, clip
-  // or face, or an addressed reply) takes the current turn, and the turn
-  // before it stops talking.  False for anything else.
+  // or face, or an addressed reply) takes the current turn, and what the
+  // agent was saying stops (cutEarlierSpeech).  False for anything else.
   const takeHeardTurnRef = useRef(null);
   takeHeardTurnRef.current = (rawId) => {
     if (!promoteHeardTurn(requestIdRef, rawId)) return false;
@@ -2307,6 +2309,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const el = getTtsAudioElement();
     const outcome = playTtsClip(el, data.generated_audio_url, {
       requestId: data.request_id, // one turn's clips play in order
+      // Its place in a message spoken sentence by sentence (HARTOS a36deb8d4): a barge-in
+      // cuts the rest of the open message only (ttsClipPlayer.cutSpeakingTurn).
+      sentenceIndex: data.sentence_index,
+      sentenceFinal: data.sentence_final,
       startAt, // a face that ended early: the rest of its reply, from where it stopped
       onStart: () => {
         // Wire to audioRef so VoiceVisualizer can animate
@@ -2395,7 +2401,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         console.log('[TTS] Face after the page said it, not played:', data.request_id);
         return;
       }
-      queueForTurn(getTtsAudioElement(), data.request_id, () => startFace(data, stream));
+      queueForTurn(getTtsAudioElement(), data.request_id, () => startFace(data, stream),
+        {sentenceIndex: data.sentence_index, sentenceFinal: data.sentence_final});
       return;
     }
     playPushedTts(data);

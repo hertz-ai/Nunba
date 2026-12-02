@@ -55,7 +55,11 @@ let waiting = [];
 const arrived = new Map();   // message id -> a clip came for it
 const pageSpoke = new Map(); // message id -> the page said it itself
 const played = new Map();    // url + id -> when that clip started (dedup)
-const cutTurns = new Map();  // turn -> a barge-in cut it: nothing more of it is said
+// A message spoken sentence by sentence (HARTOS a36deb8d4) is open from a
+// sentence that is not its last until its final; a barge-in cuts the open
+// message being said (cutSpeakingTurn).
+const openIds = new Map();   // message id -> its last sentence seen is not final
+const cutIds = new Map();    // message id -> a barge-in cut it: no more of it is said
 // The face playing now, {turn, id}; a step the turn is waiting on (the page's
 // own speech, until its promise settles); the element the queue runs on.
 let facePlaying = null;
@@ -67,6 +71,37 @@ function remember(marks, id, value = true) {
   marks.delete(id);
   marks.set(id, value);
   while (marks.size > MARKS_KEPT) marks.delete(marks.keys().next().value);
+}
+
+/**
+ * Whether a clip or face of message ``id`` belongs to a message a barge-in cut.  A later sentence
+ * of it does (sentence_index > 0), and its final ends the cut.  A new message under the same id
+ * -- sentence 0, or a whole bundle with no sentence -- ends the cut and is said: a background
+ * agent's fixed daemon_<goal> id speaks again at its next push, and a message whose final never
+ * comes (be54d6a25: a silent last sentence sends nothing) cuts nothing later.  ``step``: a face or
+ * the page's own saying; one with no sentence of its own is the cut message's own 5 s voiced
+ * hand-off, so it is cut too.
+ */
+function isCut(id, place, step = false) {
+  if (!id || !cutIds.has(id)) return false;
+  const i = place ? place.sentenceIndex : undefined;
+  if (Number.isInteger(i) && i > 0) {
+    if (place.sentenceFinal) {
+      cutIds.delete(id);
+      openIds.delete(id);
+    }
+    return true;
+  }
+  if (step && !Number.isInteger(i)) return true;
+  cutIds.delete(id);
+  return false;
+}
+
+/** Note whether message ``id`` is open after this sentence (its last seen is not final). */
+function noteSentence(id, place) {
+  if (!id) return;
+  if (place.sentenceFinal) openIds.delete(id);
+  else remember(openIds, id);
 }
 
 function isPlaying(el) {
@@ -152,7 +187,9 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
   if (!url) return 'no-url';
   element = el;
   const id = hooks.requestId || '';
-  if (cutTurns.has(turnIdOf(id))) return 'cut';
+  if (isCut(id, hooks)) return 'cut';
+  if (Number.isInteger(hooks.sentenceIndex)) noteSentence(id, hooks);
+  else openIds.delete(id); // a whole message: nothing of it is left to come
   if (id && pageSpoke.has(id)) return 'spoken-by-page';
   const startedAt = played.get(`${id}\n${url}`);
   if (startedAt !== undefined && now - startedAt < DEDUP_MS) return 'duplicate';
@@ -184,11 +221,12 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
  * would.
  * @returns {'ran'|'queued'|'cut'|'no-element'}
  */
-export function queueForTurn(el, requestId, run) {
+export function queueForTurn(el, requestId, run, place) {
   if (!el) return 'no-element';
   element = el;
+  if (isCut(requestId || '', place, true)) return 'cut';
+  if (place && Number.isInteger(place.sentenceIndex)) noteSentence(requestId || '', place);
   const turn = turnIdOf(requestId);
-  if (cutTurns.has(turn)) return 'cut';
   const step = { run, turn, id: requestId || '' };
   if (turn && turn === lastClip.turn && speakingNow(el)) {
     waiting.push(step);
@@ -236,18 +274,23 @@ export function faceEnded(requestId, { stopped = false } = {}) {
 }
 
 /**
- * A barge-in (Demopage cutEarlierSpeech): the turn being said now stops for good.  What it has
- * waiting is dropped, and a clip or face of it that comes later is not played ('cut').  A reply
- * spoken sentence by sentence (HARTOS a36deb8d4) sends its later sentences after the person cut in;
- * with one clip per reply a barge-in already stopped all of that reply's speech, and so it does
- * again (rv_a36d F3, 12-03).  The paused clip never reports its end, so nothing of the cut turn
- * would have run on its own; what made it talk on was its next sentence starting a fresh clip.
+ * A barge-in (Demopage cutEarlierSpeech: a typed or addressed send, or an open-mic final HARTOS
+ * takes up).  What is said now stops: what is waiting is dropped, and the clip being said ends
+ * through its own end path, so its onEnd runs and the page stops counting the agent as speaking
+ * (the open mic's echo gate, agentVoiceOn, opens again; a paused clip never reports an end).
+ *
+ * The message being said is cut only while it is open -- a reply spoken sentence by sentence
+ * (HARTOS a36deb8d4) whose last sentence seen is not final -- so its later sentences and faces,
+ * sent after the person cut in, are not said (rv_a36d F3).  Nothing else is: another message of
+ * the turn (a typed follow-up's joined answer, owner D5), a finished message, and the next message
+ * under the same id all play (review of c5756875 #1; isCut).
  */
 export function cutSpeakingTurn() {
-  remember(cutTurns, lastClip.turn);
+  if (lastClip.id && openIds.has(lastClip.id)) remember(cutIds, lastClip.id);
   waiting = [];
   facePlaying = null;
   stepRunning = null;
+  if (element && typeof element.onended === 'function') element.onended();
 }
 
 /** Whether a face of ``requestId``'s turn is playing now. */
@@ -289,7 +332,8 @@ export function _resetTtsClipPlayer() {
   arrived.clear();
   pageSpoke.clear();
   played.clear();
-  cutTurns.clear();
+  openIds.clear();
+  cutIds.clear();
   facePlaying = null;
   stepRunning = null;
   element = null;
