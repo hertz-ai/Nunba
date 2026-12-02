@@ -2233,7 +2233,7 @@ def voice_diarize():
 # one the label is already defined rather than invented at that call site.
 # The label is where the agent's RECORD comes from, not where its turn runs: a
 # central agent listed through HARTOS's merge is 'hive' though its turn may run
-# here (its `type` decides that, not this label).
+# here (_chat_turn's _resolve_agent decides that, not this label or the row's type).
 ORIGIN_LOCAL = 'local'   # made on this machine (built-in or HARTOS-created)
 ORIGIN_PEER = 'peer'     # reserved: another node in the hive, not yet a source
 ORIGIN_HIVE = 'hive'     # central's list (cloud / hosted), not made on this machine

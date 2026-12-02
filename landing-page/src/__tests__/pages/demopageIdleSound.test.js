@@ -28,20 +28,29 @@ const APPLY = cut('  const applyIdleSound = (atLoopStart) => {', `\n${EFFECT_STA
 /** A <video>: muted as rendered; ``blocksUnmute`` is a browser that pauses an element unmuted
  * without a click (Chrome's autoplay rule). */
 function video({muted = true, blocksUnmute = false} = {}) {
-  const v = {paused: false, plays: 0, _muted: muted,
-    play() { this.paused = false; this.plays += 1; return Promise.resolve(); }};
+  // play() fires the element's own 'play' (onplay), as a browser does; a hook that answers its own
+  // replay by trying again loops, which the guard below turns into a failure instead of a hang.
+  const v = {paused: false, plays: 0, _muted: muted, blocksUnmute, onplay: null,
+    play() {
+      this.paused = false;
+      this.plays += 1;
+      if (this.plays > 5) throw new Error('the idle clip replays without end');
+      if (this.onplay) this.onplay();
+      return Promise.resolve();
+    }};
   Object.defineProperty(v, 'muted', {
     get() { return this._muted; },
-    set(x) { this._muted = x; if (!x && blocksUnmute) this.paused = true; },
+    set(x) { this._muted = x; if (!x && this.blocksUnmute) this.paused = true; },
   });
   return v;
 }
 
-function apply(v, {idle = true, ttsEnabled = true, agentVoiceOn = false} = {}) {
+function apply(v, {idle = true, ttsEnabled = true, agentVoiceOn = false,
+  refused = {current: false}, doc = {addEventListener() {}}} = {}) {
   // eslint-disable-next-line no-new-func
   return new Function('videoRef', 'isIdleVideo', 'videoUrl', 'ttsEnabled', 'agentVoiceOn',
-    `${APPLY}\nreturn applyIdleSound;`)(
-    {current: v}, () => idle, '/avatar/idle/1.mp4', ttsEnabled, agentVoiceOn);
+    'idleUnmuteRefusedRef', 'document', `${APPLY}\nreturn applyIdleSound;`)(
+    {current: v}, () => idle, '/avatar/idle/1.mp4', ttsEnabled, agentVoiceOn, refused, doc);
 }
 
 describe("the idle face's own sound", () => {
@@ -89,12 +98,23 @@ describe("the idle face's own sound", () => {
     expect(w.muted).toBe(true);
   });
 
-  it('a browser that will not unmute without a click keeps the idle face moving, muted', () => {
+  it('a browser that will not unmute without a click keeps the idle face moving, muted, and tries '
+    + 'again only after a click (review of 2a90aba0 F2: it looped unmute-pause-play)', () => {
     const v = video({blocksUnmute: true});
-    apply(v)(true);
+    const clicks = [];
+    const doc = {addEventListener: (ev, fn) => { if (ev === 'click') clicks.push(fn); }};
+    const applyIdleSound = apply(v, {doc});
+    v.onplay = () => applyIdleSound(true); // the replay's own 'play' runs the hook again
+    applyIdleSound(true);
     expect(v.muted).toBe(true);
     expect(v.paused).toBe(false);
     expect(v.plays).toBe(1);
+    expect(clicks.length).toBe(1);
+    clicks[0](); // the person clicks: the browser now lets the page unmute
+    v.blocksUnmute = false;
+    v.onplay = null;
+    applyIdleSound(true); // the next loop start
+    expect(v.muted).toBe(false);
   });
 
   it('both idle <video>s apply it at each loop start; the voice or the speaker apply it at once', () => {

@@ -55,6 +55,7 @@ let waiting = [];
 const arrived = new Map();   // message id -> a clip came for it
 const pageSpoke = new Map(); // message id -> the page said it itself
 const played = new Map();    // url + id -> when that clip started (dedup)
+const cutTurns = new Map();  // turn -> a barge-in cut it: nothing more of it is said
 // The face playing now, {turn, id}; a step the turn is waiting on (the page's
 // own speech, until its promise settles); the element the queue runs on.
 let facePlaying = null;
@@ -144,13 +145,14 @@ function start(el, url, hooks, turn, now, id = '') {
  *        (constants/chatBubble.turnIdOf, the send mark cut off) waits its turn.
  *        `startAt`: seconds into the clip to start from (a face that ended early).
  * @param {number} [now]              injectable clock (tests)
- * @returns {'played'|'queued'|'duplicate'|'spoken-by-page'|'no-element'|'no-url'}
+ * @returns {'played'|'queued'|'duplicate'|'spoken-by-page'|'cut'|'no-element'|'no-url'}
  */
 export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
   if (!el) return 'no-element';
   if (!url) return 'no-url';
   element = el;
   const id = hooks.requestId || '';
+  if (cutTurns.has(turnIdOf(id))) return 'cut';
   if (id && pageSpoke.has(id)) return 'spoken-by-page';
   const startedAt = played.get(`${id}\n${url}`);
   if (startedAt !== undefined && now - startedAt < DEDUP_MS) return 'duplicate';
@@ -180,12 +182,13 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
  * saying a message itself); a face holds it from faceStarted to faceEnded.
  * Another turn's step replaces what was left of the last one, as its clip
  * would.
- * @returns {'ran'|'queued'|'no-element'}
+ * @returns {'ran'|'queued'|'cut'|'no-element'}
  */
 export function queueForTurn(el, requestId, run) {
   if (!el) return 'no-element';
   element = el;
   const turn = turnIdOf(requestId);
+  if (cutTurns.has(turn)) return 'cut';
   const step = { run, turn, id: requestId || '' };
   if (turn && turn === lastClip.turn && speakingNow(el)) {
     waiting.push(step);
@@ -232,6 +235,21 @@ export function faceEnded(requestId, { stopped = false } = {}) {
   if (!stopped) runNext(element);
 }
 
+/**
+ * A barge-in (Demopage cutEarlierSpeech): the turn being said now stops for good.  What it has
+ * waiting is dropped, and a clip or face of it that comes later is not played ('cut').  A reply
+ * spoken sentence by sentence (HARTOS a36deb8d4) sends its later sentences after the person cut in;
+ * with one clip per reply a barge-in already stopped all of that reply's speech, and so it does
+ * again (rv_a36d F3, 12-03).  The paused clip never reports its end, so nothing of the cut turn
+ * would have run on its own; what made it talk on was its next sentence starting a fresh clip.
+ */
+export function cutSpeakingTurn() {
+  remember(cutTurns, lastClip.turn);
+  waiting = [];
+  facePlaying = null;
+  stepRunning = null;
+}
+
 /** Whether a face of ``requestId``'s turn is playing now. */
 export function turnFaceIsPlaying(requestId) {
   return Boolean(facePlaying) && facePlaying.turn === turnIdOf(requestId);
@@ -271,6 +289,7 @@ export function _resetTtsClipPlayer() {
   arrived.clear();
   pageSpoke.clear();
   played.clear();
+  cutTurns.clear();
   facePlaying = null;
   stepRunning = null;
   element = null;

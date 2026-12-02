@@ -292,7 +292,8 @@ const LoadErrorState = ({onRetry}) => (
 );
 
 // Where does this agent's record come from (this machine, or central's list)? The card's one
-// honest provenance claim; where a turn runs is the row's `type`, not this badge.
+// honest provenance claim; where a turn runs is decided on the server (chatbot_routes
+// _resolve_agent), not by this badge or the row's `type`.
 //
 // The label vocabulary matches Hevolve web's card (local/peer/hive) so the two
 // surfaces describe the same agent the same way. The AUTHORITY is the backend's

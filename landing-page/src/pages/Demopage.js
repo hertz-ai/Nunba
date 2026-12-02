@@ -36,7 +36,7 @@ import autobahn from 'autobahn';
 import { classifyError, getBackoff, startTurn, mintHeardTurn, promoteHeardTurn, MAX_RETRIES, turnHasReply, EMPTY_REPLY_REASON, PUSHED_REPLY_MISSING_REASON, retryingText, gaveUpText, interruptedText } from '../utils/chatRetry';
 import { shouldSpeakLocalReply, isDraftReply, hasServerAudioPayload, shouldPlayPushedClip, speaksPushedText, initialTtsEnabled } from '../utils/ttsGuards';
 import { startLiveAvatar, stopLiveAvatar } from '../utils/liveAvatar';
-import { afterVideoError, idleLinkOf } from '../utils/idleFace';
+import { afterVideoError, idleLinkOf, sameMediaUrl } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
 import { mergeRestoredMessages } from '../utils/mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../utils/normalizeRestoredMessages';
@@ -75,7 +75,7 @@ import {sttConfigMessage, startContinuousRecognition, addressedToNunba, micTurnT
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
   playTtsClip, claimForPage, queueForTurn, faceCameFor, faceStarted, faceEnded,
-  turnFaceIsPlaying,
+  turnFaceIsPlaying, cutSpeakingTurn,
 } from '../services/ttsClipPlayer';
 
 // ── Local engine readiness — gates messageQueue while local LLM is booting.
@@ -915,6 +915,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // reports its end, so the turn's queued clips stuck).
   const cutEarlierSpeechRef = useRef(null);
   cutEarlierSpeechRef.current = () => {
+    // All of the cut turn's speech stops, also its sentences still to come
+    // (services/ttsClipPlayer.cutSpeakingTurn; rv_a36d F3): first, so the
+    // face's stop below runs nothing more of it.
+    cutSpeakingTurn();
     stopLiveAvatar();
     if (tts.isSpeaking) {
       tts.stop();
@@ -3551,15 +3555,24 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setVideoUrl(next.videoUrl);
   };
 
-  const handleMediaEnded = () => {
+  const handleMediaEnded = (e) => {
     try {
       logger.log('🎬 Media ended, returning to idle video');
       logger.log('🔊 Current audioUrl:', audioUrl);
       logger.log('🎥 Current videoUrl:', videoUrl);
 
-      setIsPlayingResponse(false);
-      setAnimatingMessageIndex(null);
-      setAudioUrl(null); // This should clear the audio URL
+      // The idle clip's own loop end is not the end of a reply: a reply heard without a
+      // face may be playing in the audio element meanwhile.  Clearing the reply's state
+      // here unmuted the idle sound over it and opened the open mic's echo gate
+      // (agentVoiceOn) mid-reply (review of 2a90aba0 F1).  The idle clip only restarts.
+      const ended = e && e.target;
+      const idleLooped = Boolean(ended)
+        && sameMediaUrl(ended.currentSrc || ended.src, idleVideoUrlRef.current);
+      if (!idleLooped) {
+        setIsPlayingResponse(false);
+        setAnimatingMessageIndex(null);
+        setAudioUrl(null); // This should clear the audio URL
+      }
 
       // Get idle video URL
       let targetIdleUrl = idleVideoUrl;
@@ -3574,6 +3587,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       if (targetIdleUrl && mediaMode === 'video') {
         logger.log('🎥 Setting idle video:', targetIdleUrl);
         setTimeout(() => {
+          // A face's end already started the turn's next face on this element (a reply
+          // spoken sentence by sentence, each sentence its own face: HARTOS a36deb8d4):
+          // the idle clip must not take its src, or that sentence falls back to audio.
+          if (liveAvatarRef.current) return;
           setVideoUrl(targetIdleUrl);
 
           if (videoRef.current) {
@@ -5378,7 +5395,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // a time, owner 11-30), and not muted by the always-open mic.  The voice or the speaker turning
   // it off mutes it at once; it is heard again from the start of the clip's next loop, never
   // mid-sigh.  A live reply on the element is the live player's (utils/liveAvatar).  A browser that
-  // will not unmute without a click pauses the element: then it stays muted and keeps moving.
+  // will not unmute without a click pauses the element: then it is muted again, keeps moving, and
+  // is not tried again until the person clicks (playPushedTts's refused-play pattern; review of
+  // 2a90aba0 F2: retrying on the replay's own 'play' looped, 8,223 times in 5 s in Chrome).
+  const idleUnmuteRefusedRef = useRef(false);
   const applyIdleSound = (atLoopStart) => {
     const v = videoRef.current;
     if (!v || !isIdleVideo(videoUrl)) return;
@@ -5386,11 +5406,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       v.muted = true;
       return;
     }
-    if (!atLoopStart || !v.muted) return;
+    if (!atLoopStart || !v.muted || idleUnmuteRefusedRef.current) return;
     v.muted = false;
     if (v.paused) {
+      idleUnmuteRefusedRef.current = true;
       v.muted = true;
       v.play().catch(() => {});
+      document.addEventListener('click', () => { idleUnmuteRefusedRef.current = false; },
+        {once: true});
     }
   };
   useEffect(() => {
