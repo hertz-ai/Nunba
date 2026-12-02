@@ -120,7 +120,9 @@ class LlamaLoader(ModelLoader):
                 return False
             if idx is not None:
                 config.config['selected_model_index'] = idx
-            config.config['use_gpu'] = (run_mode == 'gpu')
+            # The mode reaches the spawn as said (projector_offload.md D3);
+            # it was reduced to use_gpu = (run_mode == 'gpu').
+            config.set_run_mode(run_mode)
             config.config['llm_mode'] = 'local'
             config._save_config()
             return config.start_server(model_preset=preset)

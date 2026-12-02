@@ -16,6 +16,7 @@ import json
 import logging
 import ntpath
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -144,6 +145,56 @@ def llm_vram_measured_for(vm, file_name) -> bool:
     file, or a row another writer changed since all read False."""
     return (_llm_measured['file'] == ntpath.basename(str(file_name))
             and _llm_measured['gb'] == vm._allocations.get('llm'))
+
+
+# ── The chat model's run modes (HARTOS vram_manager.MODE_LADDER['llm_main']) ──
+# 'gpu' (everything on the GPU), 'cpu_projector' (weights and KV cache on the GPU, the vision
+# projector in RAM) and 'cpu_only'.  A mover says the mode (LlamaConfig.set_run_mode: HARTOS
+# model_lifecycle._restart_llm, models/orchestrator.LlamaLoader.load); the spawn reads it only
+# through _chat_run_mode and _mode_flags.  projector_offload.md D1-D3.
+CHAT_RUN_MODES = ('gpu', 'cpu_projector', 'cpu_only')
+#: The run modes that keep the weights on the GPU.
+CHAT_MODES_ON_GPU = ('gpu', 'cpu_projector')
+#: Owner 12-01: "1024px in CPU".  The largest image side the projector encodes while it runs in
+#: RAM ('cpu_projector'); its token cap is this at the projector's own patch size
+#: (projector_image_tokens).
+CPU_PROJECTOR_IMAGE_PX = 1024
+
+# "alloc_compute_meta:      CUDA0 compute buffer size =   223.30 MiB": the projector's compute
+# buffer on one backend, as llama-server logs it when it warms the projector up.
+_PROJECTOR_BUFFER_LINE = re.compile(
+    r'alloc_compute_meta:\s+(\S+)\s+compute buffer size\s*=\s*([0-9.]+)\s*MiB')
+
+
+def projector_image_tokens(mmproj_path):
+    """The image-token cap for a projector on the CPU: CPU_PROJECTOR_IMAGE_PX at the projector's
+    own image grid (its GGUF header's patch size times its spatial merge, read by HARTOS
+    model_catalog.read_gguf_facts): 1024 px at 16 x 2 is 32 x 32 = 1024 tokens.  None when the
+    header does not say, and then no cap is passed (the model's own default stands)."""
+    try:
+        from integrations.service_tools.model_catalog import read_gguf_facts
+        px = read_gguf_facts(str(mmproj_path)).get('image_token_px')
+    except Exception:
+        logger.debug("projector image grid not read", exc_info=True)
+        return None
+    if not px:
+        return None
+    return max(1, CPU_PROJECTOR_IMAGE_PX // int(px)) ** 2
+
+
+def projector_share_gb(mmproj_path, log_text):
+    """The projector's share of the chat model's GPU need, from this machine's own numbers
+    (projector_offload.md D1, never a constant 864 MiB): the projector file's size on disk plus
+    the last GPU compute buffer its server logged in ``log_text`` (one start's section of the
+    server log).  A start that logged no buffer (build 12858 does not log it at its default
+    verbosity) gives the file alone.  None when the file cannot be read."""
+    try:
+        size = os.path.getsize(str(mmproj_path))
+    except OSError:
+        return None
+    gpu_mib = [float(m.group(2)) for m in _PROJECTOR_BUFFER_LINE.finditer(log_text or '')
+               if not m.group(1).upper().startswith('CPU')]
+    return size / 1024 ** 3 + (gpu_mib[-1] / 1024 if gpu_mib else 0.0)
 
 
 def embeddings_args(spec_args) -> list:
@@ -557,13 +608,18 @@ class LlamaConfig:
         concurrent request path. Write a sibling temp file and ``os.replace``,
         which is atomic on Windows and POSIX, so a reader sees either the old
         file or the new one and never a truncated one.
+
+        'run_mode' is never written (set_run_mode): it says how one start runs,
+        so a later launch starts as the machine allows, never in a mode chosen
+        under another session's pressure.
         """
         tmp = None
         try:
             fd, tmp = tempfile.mkstemp(dir=str(self.config_dir),
                                        prefix='.llama_config.', suffix='.tmp')
             with os.fdopen(fd, 'w') as f:
-                json.dump(self.config, f, indent=2)
+                json.dump({k: v for k, v in self.config.items() if k != 'run_mode'},
+                          f, indent=2)
             os.replace(tmp, self.config_file)
             tmp = None
             return True
@@ -783,18 +839,107 @@ class LlamaConfig:
             logger.debug("chat model placement not read", exc_info=True)
             return False
 
+    def set_run_mode(self, mode) -> None:
+        """Say the mode the next start runs the chat model in: config['run_mode']
+        (projector_offload.md D3), read at the spawn only through _chat_run_mode
+        and _mode_flags.  use_gpu stays a read of it: off only for 'cpu_only'.
+        The movers: HARTOS model_lifecycle._restart_llm and LlamaLoader.load.
+        Never saved (_save_config)."""
+        self.config['run_mode'] = mode
+        self.config['use_gpu'] = mode != 'cpu_only'
+
+    def _chat_run_mode(self, can_use_gpu: bool = True) -> str:
+        """The mode this start runs the chat model in: the CHAT_RUN_MODES mode
+        a mover said, where this machine can run the model on its GPU at all
+        (``can_use_gpu``); 'cpu_only' where it cannot.  Any other word (the
+        orchestrator's fit 'cpu' / 'cpu_offload', or none) runs as every start
+        ran before modes: on the GPU where it can, since the spawn turned
+        use_gpu back on for a GPU binary on a GPU machine."""
+        if not can_use_gpu:
+            return 'cpu_only'
+        mode = (getattr(self, 'config', None) or {}).get('run_mode')
+        return mode if mode in CHAT_RUN_MODES else 'gpu'
+
+    def _mode_flags(self, run_mode, mmproj_path, model_path=None) -> list:
+        """The llama-server flags a run mode stands for (projector_offload.md
+        D2): the ONE builder, read by the main spawn and the caption spawn.
+
+          * 'gpu': every layer on the GPU (-ngl 99, flash attention, a mixture
+            of experts' placement), the projector with them;
+          * 'cpu_projector': the same, with the projector in RAM
+            (--no-mmproj-offload) and its images capped at the owner's 1024 px
+            (--image-max-tokens, projector_image_tokens);
+          * 'cpu_only': no layer on the GPU (-ngl 0: the shipped binary's
+            default is 'auto', which offloads) and the projector in RAM.
+
+        -ngl and flash attention are written for CUDA only, as before: on Metal
+        the binary's own default places the layers."""
+        flags = []
+        if run_mode in CHAT_MODES_ON_GPU:
+            if self.installer.gpu_available == "cuda":
+                flags += ["-ngl", "99", "--flash-attn", "on"]
+                # A mixture of experts keeps attention on the GPU and its
+                # experts in system RAM, which is what lets an 8 GB card serve
+                # a 35B: measured, 2.87 GiB of VRAM for a 21.19 GiB model.
+                # Dense models get nothing back from here.
+                flags += self._moe_args(model_path)
+        else:
+            flags += ["-ngl", "0"]
+        if mmproj_path and run_mode != 'gpu':
+            flags.append("--no-mmproj-offload")
+            if run_mode == 'cpu_projector':
+                tokens = projector_image_tokens(mmproj_path)
+                if tokens:
+                    flags += ["--image-max-tokens", str(tokens)]
+        return flags
+
+    def _record_projector_share(self, mmproj_path, log_path, log_from: int = 0) -> None:
+        """Record the projector's share of the chat model with the VRAM manager,
+        read at a GPU start (projector_offload.md D1): the projector file plus
+        the GPU compute buffer this start logged (``log_path`` from offset
+        ``log_from``, where its section begins).  It is the 'cpu_projector'
+        need: the 'gpu' need less this.  Best-effort: nothing recorded leaves
+        the mode unmeasured, never guessed."""
+        vm = self._get_vram_manager()
+        if vm is None or not hasattr(vm, 'record_mode_measurement'):
+            return
+        text = ''
+        if log_path:
+            try:
+                with open(log_path, 'rb') as f:
+                    f.seek(int(log_from or 0))
+                    text = f.read().decode('utf-8', errors='replace')
+            except OSError:
+                logger.debug("projector buffer not read from the server log",
+                             exc_info=True)
+        share = projector_share_gb(mmproj_path, text)
+        if not share:
+            return
+        try:
+            from integrations.service_tools.vram_manager import LLM_BUDGET_KEY
+            vm.record_mode_measurement(LLM_BUDGET_KEY, 'cpu_projector', share_gb=share)
+            logger.info("Projector share recorded: %.3f GiB (file %s%s)", share,
+                        ntpath.basename(str(mmproj_path)),
+                        ' + logged GPU buffer' if _PROJECTOR_BUFFER_LINE.search(text)
+                        else ', no GPU buffer logged')
+        except Exception:
+            logger.debug("projector share not recorded", exc_info=True)
+
     def say_where_the_chat_model_goes(self) -> bool:
         """Tell the shared VRAM manager a start of the chat model is under
-        way and whether it lands on the GPU.  On the GPU, room is held for
-        it until the start ends, so a voice or a face that asks first does
-        not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a 3.8 GB voice
-        was placed on the GPU six seconds before the two llama-servers).
-        True when it was said: _chat_model_start_ended is then owed once."""
+        way, whether it lands on the GPU, and in which run mode
+        (_chat_run_mode): the room held is that mode's need.  On the GPU,
+        room is held for it until the start ends, so a voice or a face that
+        asks first does not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a
+        3.8 GB voice was placed on the GPU six seconds before the two
+        llama-servers).  True when it was said: _chat_model_start_ended is
+        then owed once."""
         vm = self._get_vram_manager()
         if vm is None or not hasattr(vm, 'llm_start_began'):
             return False
         try:
-            vm.llm_start_began(self._chat_model_goes_to_gpu())
+            mode = self._chat_run_mode(self._chat_model_goes_to_gpu())
+            vm.llm_start_began(mode in CHAT_MODES_ON_GPU, mode=mode)
             return True
         except Exception:
             logger.debug("chat model placement not said", exc_info=True)
@@ -813,7 +958,8 @@ class LlamaConfig:
         # the whole session (review of 479c110b).
         on_gpu = False
         try:
-            on_gpu = bool(started) and self._chat_model_goes_to_gpu()
+            on_gpu = bool(started) and self._chat_run_mode(
+                self._chat_model_goes_to_gpu()) in CHAT_MODES_ON_GPU
         except Exception:
             # An ordinary failure to read the placement ends here, so the
             # manager is told once, below, and no caller's fallback tells it
@@ -2693,6 +2839,8 @@ class LlamaConfig:
         if _use_zinc:
             cmd = [llama_server, '-m', model_path, '-p', str(desired_port)]
             can_use_gpu = True  # zinc is GPU-only (Vulkan)
+            run_mode = 'gpu'
+            mmproj_path = None
             logger.info(f"Zinc command: {' '.join(cmd)}")
         else:
             # Publish the ACTUAL serving geometry for the wire-trim budget.
@@ -2879,28 +3027,30 @@ class LlamaConfig:
                 self.installer.binary_supports_gpu
             )
 
+            # The chat model's run mode (projector_offload.md D3): the mode a
+            # mover said, where this machine can run it on the GPU.  From here
+            # can_use_gpu means "the weights are on the GPU in this start".
+            run_mode = self._chat_run_mode(can_use_gpu)
+            can_use_gpu = run_mode in CHAT_MODES_ON_GPU
+
             # Add vision model flags
+            mmproj_path = None
             if model_preset.has_vision:
                 cmd.append("--kv-unified")
                 mmproj_path = self.installer.get_mmproj_path(model_preset)
                 if mmproj_path:
                     cmd.extend(["--mmproj", mmproj_path])
-                if not can_use_gpu:
-                    cmd.append("--no-mmproj-offload")
 
+            # -ngl and the projector's place, from the mode: the one builder
+            # both spawns call (D2).  Without --cpu-moe placement the catalog
+            # would admit a mixture of experts (it is sized for that) and the
+            # spawn would try to put every byte on the card.
+            cmd.extend(self._mode_flags(run_mode, mmproj_path, model_path=model_path))
             if can_use_gpu:
                 if self.installer.gpu_available == "cuda":
-                    cmd.extend(["-ngl", "99"])
-                    cmd.extend(["--flash-attn", "on"])
-                    # A mixture of experts keeps attention on the GPU and
-                    # its experts in system RAM, which is what lets an 8 GB
-                    # card serve a 35B: measured, 2.87 GiB of VRAM for a
-                    # 21.19 GiB model. Without this the catalog admits the
-                    # model (it is sized for that placement) and the spawn
-                    # then tries to put every byte on the card. Dense
-                    # models get nothing back from here.
-                    cmd.extend(self._moe_args(model_path))
-                    logger.info("GPU acceleration enabled (CUDA + flash-attn)")
+                    logger.info("GPU acceleration enabled (CUDA + flash-attn)"
+                                + ("; the projector runs on the CPU" if run_mode == 'cpu_projector'
+                                   else ""))
                 elif self.installer.gpu_available == "metal":
                     logger.info("GPU acceleration enabled (Metal)")
             else:
@@ -2951,8 +3101,11 @@ class LlamaConfig:
             )
             # Append-mode preserves history across restarts.  Write a
             # session-start banner so a tail can locate the current run.
+            _log_from = 0       # where this start's section of the log begins
             try:
                 _rotate_log_if_oversized(_llama_log_path)  # PERF-2: bound at spawn (across restarts)
+                if os.path.exists(_llama_log_path):
+                    _log_from = os.path.getsize(_llama_log_path)
                 _llama_log_fh = open(_llama_log_path, 'ab')
                 _banner = (
                     f"\n===== {time.strftime('%Y-%m-%dT%H:%M:%S')} "
@@ -3097,6 +3250,12 @@ class LlamaConfig:
                                 "(%s; file is %.3fGiB)", _booked,
                                 'measured' if _measured_gb else 'from file',
                                 model_gb)
+
+                            # The projector's share, read at a start that put
+                            # it on the GPU: the 'cpu_projector' need (D1).
+                            if run_mode == 'gpu' and mmproj_path:
+                                self._record_projector_share(
+                                    mmproj_path, _llama_log_path, _log_from)
 
                             # Durable, per-MODEL record so a later swap can
                             # plan against what this model costs rather than
@@ -3374,13 +3533,12 @@ class LlamaConfig:
             cmd.extend(["--mmproj", str(mmproj_path), "--kv-unified"])
         can_use_gpu = (self.config.get("use_gpu", True) and
                        self.installer.binary_supports_gpu)
-        if can_use_gpu:
-            if self.installer.gpu_available == "cuda":
-                cmd.extend(["-ngl", "99", "--flash-attn", "on"])
-                # Same placement question as the main spawn, same answer.
-                cmd.extend(self._moe_args(model_path))
-            if mmproj_path and not can_use_gpu:
-                cmd.append("--no-mmproj-offload")
+        # -ngl and the projector's place: the same builder as the main spawn
+        # (projector_offload.md D2).  The 0.8B has no ladder of its own: 'gpu'
+        # where it can, else 'cpu_only', whose --no-mmproj-offload sat in a
+        # branch inside `if can_use_gpu:` and so was never written.
+        cmd.extend(self._mode_flags('gpu' if can_use_gpu else 'cpu_only',
+                                    mmproj_path, model_path=model_path))
 
         # Start.
         # startupinfo ONLY — same reasoning as the main-server spawn above: the
@@ -3715,6 +3873,7 @@ class LlamaConfig:
     @staticmethod
     def _stop_caption_listener(port: int) -> list:
         """Stop the llama-server(s) listening on ``port``; the PIDs stopped.
+        Used for the caption port and, by stop_server, for the main one.
 
         Read from the OS socket table through HARTOS
         core.resource_governor._listen_rows (the one reader of it, which
@@ -3727,7 +3886,7 @@ class LlamaConfig:
             from core.resource_governor import _listen_rows
             rows = _listen_rows((int(port),))
         except Exception as e:
-            logger.warning(f"Caption server on port {port} not stopped: "
+            logger.warning(f"llama-server on port {port} not stopped: "
                            f"the socket table could not be read ({e})")
             return []
         stopped = []
@@ -3745,11 +3904,11 @@ class LlamaConfig:
                 except psutil.TimeoutExpired:
                     p.kill()
                 stopped.append(pid)
-                logger.info(f"Caption server stopped (PID={pid}, port {port})")
+                logger.info(f"llama-server stopped (PID={pid}, port {port})")
             except psutil.NoSuchProcess:
                 stopped.append(pid)
             except Exception as e:
-                logger.warning(f"Caption server PID={pid} on port {port} "
+                logger.warning(f"llama-server PID={pid} on port {port} "
                                f"could not be stopped: {e}")
         return stopped
 
@@ -3776,7 +3935,29 @@ class LlamaConfig:
                 pass
 
     def stop_server(self):
-        """Stop the llama.cpp server and release VRAM allocation."""
+        """Stop the llama.cpp server and release VRAM allocation.
+
+        The server is the PORT's, not this instance's, as for the caption
+        server (stop_caption_server): every caller builds its own LlamaConfig()
+        (the boot thread started the 4B, HARTOS's _restart_llm builds a fresh
+        one to move it), so a stop that knew only self.server_process stopped
+        nothing, and the start that followed adopted the old server: a restart
+        into another mode changed nothing (projector_offload.md, found
+        2026-12-02).  With no process of its own it stops the llama-server
+        listening on the main port (_stop_caption_listener), never on the
+        caption server's."""
+        if not self.server_process:
+            port = int(self.config.get('server_port') or 0)
+            if not port or port == self._caption_server_port():
+                return
+            if self._stop_caption_listener(port):
+                self._write_server_status(False)
+                vm = self._get_vram_manager()
+                if vm:
+                    freed = vm._allocations.pop('llm', 0)
+                    if freed:
+                        logger.info(f"Released VRAM allocation: llm = {freed:.1f}GB")
+            return
         if self.server_process:
             try:
                 self.server_process.terminate()
