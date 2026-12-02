@@ -668,10 +668,12 @@ class TestModelLifecycleManager(unittest.TestCase):
             'evicted_for': 'displacer',
             'timestamp': time.time() - 60,
         })
-        # Displacer is now idle
+        # Displacer is now idle, after it loaded and was used past the swap.
+        # A record with no access since the swap is a displacer still loading
+        # (HARTOS 0f9fed9e, review rv_face5 M2), which is not restored over.
         self.mlm._models['displacer'] = self.ModelState(
             name='displacer', model_type='tts', device=self.ModelDevice.GPU,
-            priority=self.ModelPriority.IDLE)
+            priority=self.ModelPriority.IDLE, last_access_time=time.time())
 
         # Mock restart and VRAM check
         self.mlm._restart_rtm_tool = MagicMock(return_value=True)
