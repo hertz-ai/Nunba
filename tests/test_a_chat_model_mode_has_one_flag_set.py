@@ -328,22 +328,52 @@ def test_a_gpu_start_records_the_share_with_the_vram_manager(tmp_path, monkeypat
 
 # ── A restart stops the server that serves ────────────────────────────────────────────────────────
 
-def test_stop_server_stops_the_main_port_s_server_when_it_started_none(monkeypatch):
+def _stopper(tmp_path, status):
+    """A LlamaConfig that started no server itself, with ``status`` as the server_status.json a
+    spawn wrote (None: no file), and a port stop that records what it was asked to stop."""
+    import json
     stopped = []
     vm = types.SimpleNamespace(_allocations={'llm': 4.67})
     cfg = LlamaConfig.__new__(LlamaConfig)
     cfg.config = {'server_port': 8082}
+    cfg.config_dir = tmp_path
+    cfg.server_status_file = tmp_path / 'server_status.json'
+    if status is not None:
+        cfg.server_status_file.write_text(json.dumps(status), encoding='utf-8')
     cfg.server_process = None
     cfg._get_vram_manager = lambda: vm
     cfg._write_server_status = lambda running, *a, **k: None
     cfg._caption_server_port = lambda: 8081
-    cfg._stop_caption_listener = lambda port: stopped.append(port) or [4242]
+    cfg._stop_caption_listener = lambda port, pid=None: stopped.append((port, pid)) or [pid]
+    return cfg, stopped, vm
+
+
+NUNBA_STARTED = {'running': True, 'pid': 4242, 'port': 8082, 'started_by': 'Nunba'}
+
+
+def test_stop_server_stops_the_server_nunba_started_on_the_main_port(tmp_path):
+    cfg, stopped, vm = _stopper(tmp_path, NUNBA_STARTED)
     cfg.stop_server()
-    assert stopped == [8082]
+    assert stopped == [(8082, 4242)]                     # that PID only
     assert 'llm' not in vm._allocations
     # Never the caption server's port.
-    stopped.clear()
+    cfg, stopped, vm = _stopper(tmp_path, dict(NUNBA_STARTED, port=8081))
     cfg.config = {'server_port': 8081}
-    vm._allocations['llm'] = 4.67
     cfg.stop_server()
     assert stopped == []
+
+
+@pytest.mark.parametrize('status', [
+    None,                                                          # no record at all
+    dict(NUNBA_STARTED, started_by='TrueFlow'),                    # another product's server
+    dict(NUNBA_STARTED, running=False),                            # Nunba's is stopped
+    dict(NUNBA_STARTED, port=8080),                                # Nunba's is on another port
+])
+def test_stop_server_never_stops_a_server_nunba_did_not_start(tmp_path, status):
+    """rv_proj Nunba MUST FIX: start_server adopts another product's llama-server on the port on
+    purpose (trueflow); a restart, a step down or an admin unload must never kill it.  The record
+    of what Nunba started is the PID its spawn writes to server_status.json."""
+    cfg, stopped, vm = _stopper(tmp_path, status)
+    cfg.stop_server()
+    assert stopped == []
+    assert vm._allocations == {'llm': 4.67}               # its room stays booked

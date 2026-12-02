@@ -3870,10 +3870,27 @@ class LlamaConfig:
             if freed:
                 logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
 
+    def _pid_nunba_started(self, port: int):
+        """The PID of the server Nunba's own spawn started on ``port`` and
+        recorded as running (server_status.json: running, started_by 'Nunba',
+        that port), or None."""
+        path = (getattr(self, 'server_status_file', None)
+                or Path(self.config_dir) / "server_status.json")
+        try:
+            with open(path, encoding='utf-8') as f:
+                status = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if (status.get('running') and status.get('started_by') == 'Nunba'
+                and int(status.get('port') or 0) == int(port)):
+            return status.get('pid') or None
+        return None
+
     @staticmethod
-    def _stop_caption_listener(port: int) -> list:
+    def _stop_caption_listener(port: int, pid: int | None = None) -> list:
         """Stop the llama-server(s) listening on ``port``; the PIDs stopped.
-        Used for the caption port and, by stop_server, for the main one.
+        Used for the caption port and, by stop_server, for the main one;
+        ``pid``: stop only that listener (the one Nunba started).
 
         Read from the OS socket table through HARTOS
         core.resource_governor._listen_rows (the one reader of it, which
@@ -3890,7 +3907,8 @@ class LlamaConfig:
                            f"the socket table could not be read ({e})")
             return []
         stopped = []
-        for pid in sorted({r.pid for r in rows if r.pid}):
+        only = pid
+        for pid in sorted({r.pid for r in rows if r.pid and (only is None or r.pid == only)}):
             try:
                 p = psutil.Process(pid)
                 name = (p.name() or '').lower()
@@ -3943,14 +3961,24 @@ class LlamaConfig:
         one to move it), so a stop that knew only self.server_process stopped
         nothing, and the start that followed adopted the old server: a restart
         into another mode changed nothing (projector_offload.md, found
-        2026-12-02).  With no process of its own it stops the llama-server
-        listening on the main port (_stop_caption_listener), never on the
-        caption server's."""
+        2026-12-02).  With no process of its own it stops the server Nunba
+        started on the main port: the PID its spawn wrote to server_status.json
+        (_write_server_status, started_by 'Nunba'), through
+        _stop_caption_listener, never on the caption server's port.  Any other
+        server there is left alone: start_server adopts another product's
+        llama-server on purpose (trueflow), and a restart, a step down or an
+        admin unload must never kill it (rv_proj); HARTOS's _restart_llm then
+        says the move was not made."""
         if not self.server_process:
             port = int(self.config.get('server_port') or 0)
             if not port or port == self._caption_server_port():
                 return
-            if self._stop_caption_listener(port):
+            pid = self._pid_nunba_started(port)
+            if not pid:
+                logger.info(f"Server on port {port} not stopped: Nunba's record names no "
+                            f"server it started there")
+                return
+            if self._stop_caption_listener(port, pid=pid):
                 self._write_server_status(False)
                 vm = self._get_vram_manager()
                 if vm:
