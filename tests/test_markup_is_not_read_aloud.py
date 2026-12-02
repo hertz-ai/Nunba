@@ -30,6 +30,14 @@ import routes.chatbot_routes as cr  # noqa: E402
 def _own_cache_and_no_model(tmp_path, monkeypatch):
     monkeypatch.setenv('HEVOLVE_CACHE_DIR', str(tmp_path / 'norm'))
     monkeypatch.setattr(tn, '_llm_normalize', lambda *a, **k: None)
+    # No engine has set a voice aside.  /tts/synthesize answers a missing
+    # file with 503 "No voice available" when the engine says voices were
+    # kept out (why_no_voice reads tts.tts_engine._engine), and with 500
+    # "Synthesis failed" otherwise.  An engine left by an earlier test file
+    # turned this file's 500 into 503 in the full run on CI (all three OSes,
+    # the #92 run), while the file alone passed.
+    import tts.tts_engine as te
+    monkeypatch.setattr(te, '_engine', None)
 
 
 @pytest.fixture
