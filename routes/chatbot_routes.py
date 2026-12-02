@@ -2231,9 +2231,12 @@ def voice_diarize():
 # two surfaces describe the same agent the same way.  ORIGIN_PEER is reserved,
 # not dead: /prompts has no peer fan-out yet (see task #457), and when it gains
 # one the label is already defined rather than invented at that call site.
-ORIGIN_LOCAL = 'local'   # runs on this machine (built-in or HARTOS-created)
+# The label is where the agent's RECORD comes from, not where its turn runs: a
+# central agent listed through HARTOS's merge is 'hive' though its turn may run
+# here (its `type` decides that, not this label).
+ORIGIN_LOCAL = 'local'   # made on this machine (built-in or HARTOS-created)
 ORIGIN_PEER = 'peer'     # reserved: another node in the hive, not yet a source
-ORIGIN_HIVE = 'hive'     # cloud / hosted, not on this machine
+ORIGIN_HIVE = 'hive'     # central's list (cloud / hosted), not made on this machine
 
 LOCAL_AGENTS = [
     {

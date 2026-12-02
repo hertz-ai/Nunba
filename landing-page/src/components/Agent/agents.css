@@ -429,7 +429,7 @@
   color: rgba(148, 163, 184, 0.8);
 }
 
-/* Provenance badge — where the agent actually runs.  Absent origin renders no
+/* Provenance badge — where the agent's record comes from.  Absent origin renders no
    element at all (see OriginBadge), so there is no "unknown" style. */
 .agent-card__origin {
   display: inline-block;
