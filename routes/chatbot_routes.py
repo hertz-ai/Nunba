@@ -3109,7 +3109,11 @@ def _run_chat_turn(data):
                     if _starting:
                         from core.ai_sensing import allowed as _sense_allowed
                         _starting = bool(_sense_allowed('camera'))
-                except Exception:
+                except Exception as _consent_err:
+                    # No wait then, as before; said, so a consent store that
+                    # cannot be read is seen (plan_1202 B5, F-D6-7).
+                    logger.warning(f"video turn: camera consent unreadable, not waiting "
+                                   f"for a first frame: {_consent_err!r}")
                     _starting = False
                 for _ in range(10 if _starting else 0):
                     time.sleep(0.15)
