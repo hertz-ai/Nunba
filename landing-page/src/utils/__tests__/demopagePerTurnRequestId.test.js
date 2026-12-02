@@ -1,13 +1,14 @@
 /**
  * Source guard: Demopage sends every chat turn through the tested helpers.
  *
- * The behaviour lives in two pure helpers with their own tests:
+ * The behaviour lives in three pure helpers with their own tests:
  *   - chatRetry.startTurn mints the turn's id (its message id, which is also
  *     its request_id, as NunbaChatProvider sends it) and makes it the current
  *     turn: __tests__/utils/chatRetry.test.js;
- *   - ttsGuards.shouldPlayPushedClip decides whether a server-pushed clip is
- *     this turn's: __tests__/utils/ttsGuards.test.js;
- *   - chatBubble.isOtherTurnEnvelope is the one rule under both:
+ *   - ttsGuards.shouldPlayPushedClip decides whether a server-pushed clip
+ *     plays (a turn this device sent, D5): __tests__/utils/ttsGuards.test.js;
+ *   - chatBubble.isOtherTurnEnvelope tells the current turn's thinking steps
+ *     and status lines from another turn's:
  *     __tests__/constants/chatBubble.test.js.
  * Demopage is too large to render in a unit test, so this guard reads the
  * source and pins the wiring only: that each send (handleSend first) starts

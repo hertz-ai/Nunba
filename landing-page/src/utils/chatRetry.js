@@ -133,8 +133,11 @@ function takeTurn(currentTurnRef, id) {
 
 /**
  * Mint the id of an open-mic final without taking the current turn.  It is
- * this window's turn (rememberOwnTurn last: false), not the desktop's last
- * one, so the floating companion's quick prompt keeps its voice (B6).
+ * recorded in this window only (rememberOwnTurn last: false), so its clips
+ * play here, and it joins the desktop's list of turns sent when it takes the
+ * turn (promoteHeardTurn).  B6 kept it off that list so it never became the
+ * desktop's last turn, which the voice rule then read; since D5 (c90f8593)
+ * every turn in the list speaks.
  */
 export function mintHeardTurn() {
   const id = mintTurn();

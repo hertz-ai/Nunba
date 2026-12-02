@@ -292,7 +292,8 @@ export default function NunbaChatProvider({children}) {
 
   const conversationIdRef = useRef(uuidv4());
   const currentAgentRef = useRef(null); // race-condition guard
-  const latestRequestIdRef = useRef(null); // stale-audio guard (Android parity)
+  // The last reply's request id: its clips play (ttsGuards.isTurnVoicedHere).
+  const latestRequestIdRef = useRef(null);
 
   // Admin-controlled restore policy (J207). Defaults match backend
   // defaults so the very first paint (before fetch resolves) renders
@@ -906,8 +907,10 @@ export default function NunbaChatProvider({children}) {
           ]);
 
           // TTS: backend synthesizes async, pushes audio via SSE/WAMP.
-          // Track request_id so we only play audio for the latest request
-          // (same pattern as Android AbstractChatActivity.latestRequestId).
+          // The reply's request id: a clip of it plays here
+          // (ttsGuards.isTurnVoicedHere), also when the server's id is one
+          // this panel never recorded (msgId is recorded at the send).  A
+          // clip of an earlier turn this device sent plays too (D5).
           latestRequestIdRef.current = data.request_id || msgId;
 
           setIsLoading(false);
@@ -961,7 +964,7 @@ export default function NunbaChatProvider({children}) {
   // Listen for backend-pushed TTS audio via SSE/WAMP (com.hertzai.pupit.{userId}).
   // Same pattern as Android's onEventPupitVideo → settingVideoResponse → play.
   // Whether a clip plays at all is ttsGuards.shouldPlayPushedClip (speaker on,
-  // a url, this turn's: the same decision Demopage's player asks), and it is
+  // a url, a turn this device sent: the same decision Demopage's player asks), and it is
   // loaded through services/ttsClipPlayer on the shared element, so a clip
   // delivered twice (SSE + WAMP, or to a second mounted surface) is loaded
   // once instead of aborting its own play().
