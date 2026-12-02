@@ -13,6 +13,18 @@ Every reviewer agent (reviewer, pr-reviewer, accessibility-reviewer) applies thi
 2. Has the failure been seen live, or reproduced on the real code path? If it is only "could happen", REJECT it.
 3. Never return a nit or follow-up that adds a rule, check, measurement or audit. Return only defects in what was proposed and breaks of operator rules: no over-engineering, and no new tasks for another lane.
 
+### Every REJECT and every finding points at the canonical fix (operator, 2026-12-02)
+The operator: "a followup forward fix shd be reviewer's job to point at correct canonical placement minimal fix or pointing at where the similar pattern lies or a mechanism that exists in place to do exactly what the code tries to do understanding the framework".
+
+So a verdict is incomplete until each finding names where the forward fix goes. Read the owning subsystem (the framework, not just the diff) to find it:
+- **The mechanism that already does exactly this.** Name the function, class, typed field, registry, hook or route, with file:line, and say how the code should call or read it instead.
+- **Or the nearest similar pattern.** Name the place in the codebase that already solves the same shape of problem (file:line), so the fix copies that shape instead of inventing one.
+- **Or the producer that lacks the field.** When a consumer reads text because the producer has no typed field or state, name the producer (file:line) and the field or state it should carry. For a Nunba page re-checking a HARTOS rule, name the HARTOS function.
+- **Then the minimal fix:** what to delete, what to call instead, and in which file. Keep it the smallest change on the existing seam.
+- If you find no canonical home, say so after searching, and name in one line the layer where it belongs.
+
+This is pointing, not designing. Gate 0 point 3 still holds: no new rules, measurements, audits or redesigns.
+
 ### Why parallel paths still got written (measured 2026-12-01 over 278 commits since 1 Nov)
 Each of these is a check on every commit:
 - **The author usually knew the mechanism.** In 26 of 29 redundant commits, the existing mechanism's name was already in the writing session's transcript. So "I didn't find it" is not an excuse. Search the producer for a typed field, a state or an existing function that answers the same question, and name it in the verdict.

@@ -87,4 +87,4 @@ Every review you produce MUST explicitly state whether the change satisfies each
 
 ## Output
 
-Classify each finding. End with a Verdict: what to fix before commit vs what can be deferred.
+Classify each finding, and give each one its canonical fix: the existing mechanism or similar pattern (file:line) and the minimal change (`_house_rules.md` §0, "Every REJECT and every finding points at the canonical fix"). End with a Verdict: what to fix before commit vs what can be deferred.
