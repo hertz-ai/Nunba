@@ -1,0 +1,492 @@
+"""The main model stays the one chosen (#323).
+
+Owner, 12-02, verbatim:
+  * "llama config shd have the model it last started"
+  * "if nunba bringsup 2b for some new vram reason then it is a regression for main model"
+  * "we cannot compromise on main mod3l startup , so priority shd have given 4b it full share isnt"
+
+Live 12-02 19:43 IST: a Qwen3-VL-2B llama-server that a test process had started on :8080 (not
+Nunba's) was adopted by _do_start_server's port scan as the main model.  server_port became 8080 and
+selected_model_index became 2.  auto_setup's reuse path judged "ours" the same way, by the port
+alone, and its VRAM coexistence switch picked a smaller model whenever the 4B's room was short.
+
+Design: F:/claude_scratch/66e67cad/design_1202/main_model_keeps_its_choice.md, approved by
+avatar-lowvram with A1 and B1 and a recommendation on the open question:
+  A   a server is kept on a main port only when server_status.json records it as Nunba's own start
+      (the PID the OS socket table shows listening there) and it serves the chosen model's file.
+      Nunba's own start serving another model is stopped and the chosen one started.  Anything
+      else is left running, its port is not taken, and Nunba starts its own on a free port.  A
+      server found running never writes the choice.
+  A1  readers follow our port (the propagated LLM URL and the port registry's 'llm' entry), and
+      the person is told on the chat's setup card.
+  B   a saved choice gets its full share: room is made through the lifecycle's request_swap, else
+      the same model starts lower on the run-mode ladder; never another model, never a download.
+  B1  the 0.8B is a language model, which request_swap never evicts: it stays loaded.
+  Open question: with the chosen file missing, a model found on disk answers for this run only,
+      is never saved as the choice, and the person is told which model is answering.
+
+Nothing is started, downloaded or read from the real home.  subprocess.Popen, the socket table,
+/v1/models, the llama-server stop, the setup card and the start's benchmark call are doubles, and
+tests/hermetic_run.py (conftest) gives the run a private home.
+"""
+import importlib
+import json
+import ntpath
+import socket
+import sys
+import time
+import types
+import urllib.request
+from urllib.parse import urlsplit
+
+import pytest
+import requests
+
+import llama.llama_config as lc
+from llama.llama_config import LlamaConfig, ServerType
+from llama.llama_installer import MODEL_PRESETS
+
+vmod = importlib.import_module('integrations.service_tools.vram_manager')
+ml = importlib.import_module('integrations.service_tools.model_lifecycle')
+
+CHOSEN = 0                                     # the 4B, the owner's choice
+MAIN_4B = MODEL_PRESETS[CHOSEN]
+LEAKED = next(i for i, p in enumerate(MODEL_PRESETS)          # the 12-02 leak: Qwen3-VL-2B
+              if p.file_name.startswith('Qwen3-VL-2B'))
+ON_DISK_OTHER = next(i for i, p in enumerate(MODEL_PRESETS)   # Qwen3.5-2B: on disk, not chosen
+                     if p.file_name.startswith('Qwen3.5-2B'))
+CAPTION_PORT = 8081
+REGISTRY_PORT = 8080                           # the port registry's 'llm' default, where the leak listened
+OURS_PID, FOREIGN_PID = 4242, 9999
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _served_path(preset):
+    """llama-server names its model by the path it was started with."""
+    return r'C:\Users\someone\.trueflow\models' + '\\' + preset.file_name
+
+
+class _Models:
+    """A /v1/models answer naming ``model_id``."""
+    status_code = 200
+
+    def __init__(self, model_id):
+        self._id = model_id
+
+    def json(self):
+        return {'object': 'list', 'data': [{'id': self._id, 'object': 'model'}]}
+
+
+class _Installer:
+    """The installer as a start reads it.  ``on_disk``: the preset indexes whose weights are here;
+    ``projectors``: those whose image projector is (by default the same presets)."""
+    gpu_available = 'cuda'
+    binary_supports_gpu = True
+    models_dir = 'C:/stand-in/models'
+
+    def __init__(self, on_disk, projectors=None):
+        self.on_disk = {MODEL_PRESETS[i].file_name for i in on_disk}
+        self.projectors = {MODEL_PRESETS[i].mmproj_file
+                           for i in (on_disk if projectors is None else projectors)}
+        self.downloads = []
+
+    def get_model_path(self, preset):
+        return _served_path(preset) if preset.file_name in self.on_disk else None
+
+    def get_mmproj_path(self, preset):
+        if preset.mmproj_file in self.projectors:
+            return r'C:\Users\someone\.trueflow\models' + '\\' + preset.mmproj_file
+        return None
+
+    def find_llama_server(self, check_system_first=True, min_build=None):
+        return 'C:/stand-in/llama-server.exe'
+
+    def is_system_installation(self, path):
+        return False
+
+    def check_version_for_model(self, preset, llama_server_path=None):
+        return True, 12858, 1
+
+    def note_serving_binary(self, path):
+        return None
+
+    def is_installed(self):
+        return True
+
+    def download_model(self, preset, progress_callback=None):
+        self.downloads.append(preset.display_name)
+        return False
+
+
+class _Box:
+    """One machine: the llama-servers listening on its ports (``servers``: port -> pid and the
+    preset it serves), Nunba's record of its own start (server_status.json), and what each double
+    saw: the starts (``spawned``), the stops (``stopped``) and the setup-card lines (``card``)."""
+
+    def __init__(self, tmp_path, monkeypatch, on_disk=(CHOSEN,), projectors=None):
+        self.main_port = _free_port()
+        self.servers = {}
+        self.spawned = []
+        self.stopped = []
+        self.card = []
+        cfg = LlamaConfig(config_dir=str(tmp_path))
+        cfg.config.update(first_run=False, selected_model_index=CHOSEN,
+                          server_port=self.main_port, use_gpu=True)
+        assert cfg._save_config()
+        cfg.installer = _Installer(on_disk, projectors)
+        cfg._derive_ctx_size = lambda preset, model_path=None: 8192
+        cfg._moe_args = lambda model_path: []
+        cfg._caption_server_port = lambda: CAPTION_PORT
+        cfg._get_vram_manager = lambda: None
+        cfg.check_server_type = self._server_type
+        cfg._stop_caption_listener = self._stop
+        self.cfg = cfg
+        # The catalog a kept server is synced into (the adoption's notify_loaded).
+        self.catalog = []
+        orchestrator = types.ModuleType('models.orchestrator')
+        orchestrator.get_orchestrator = lambda: types.SimpleNamespace(
+            notify_loaded=lambda *a, **k: self.catalog.append(a))
+        monkeypatch.setitem(sys.modules, 'models.orchestrator', orchestrator)
+        monkeypatch.setattr(lc, '_llm_measured', {'file': None, 'gb': None})
+        monkeypatch.setattr(lc, 'publish_geometry', None)
+        monkeypatch.setattr(lc, 'publish_setup_progress', self.card.append)
+        monkeypatch.setattr(lc.subprocess, 'Popen', self._popen)
+        monkeypatch.setattr(lc.requests, 'get', self._get)
+        monkeypatch.setattr('core.resource_governor._listen_rows', self._listen_rows)
+        monkeypatch.setattr(urllib.request, 'urlopen', self._no_benchmark)
+        monkeypatch.setattr(lc.time, 'sleep', lambda s: None)
+        # What the URL readers read lives in this process's environment: restored after the test.
+        monkeypatch.setenv('HEVOLVE_LOCAL_LLM_URL', 'http://127.0.0.1:9/v1')
+        monkeypatch.setenv('HART_LLM_PORT', str(REGISTRY_PORT))
+        monkeypatch.delenv('HART_LLM_PORT')
+
+    # ── the machine ──────────────────────────────────────────────────────────────────────────────
+    def foreign(self, port, preset_index, pid=FOREIGN_PID):
+        """A llama-server Nunba did not start: server_status.json does not name it."""
+        self.servers[port] = {'pid': pid, 'preset': MODEL_PRESETS[preset_index]}
+
+    def ours(self, port, preset_index, pid=OURS_PID):
+        """A llama-server Nunba's own spawn started and recorded (_write_server_status's shape)."""
+        self.servers[port] = {'pid': pid, 'preset': MODEL_PRESETS[preset_index]}
+        self.cfg.server_status_file.write_text(json.dumps({
+            'running': True, 'pid': pid, 'port': port, 'started_by': 'Nunba',
+            'model': MODEL_PRESETS[preset_index].display_name}), encoding='utf-8')
+
+    def saved(self):
+        return json.loads(self.cfg.config_file.read_text(encoding='utf-8'))
+
+    def spawn(self, i=-1):
+        """(port, preset) of a start."""
+        cmd = self.spawned[i]
+        name = ntpath.basename(cmd[cmd.index('--model') + 1])
+        return (int(cmd[cmd.index('--port') + 1]),
+                next(p for p in MODEL_PRESETS if p.file_name == name))
+
+    def diag(self, **over):
+        d = {'action': 'start', 'actions': ['start'], 'run_mode': 'gpu', 'gpu_type': 'cuda',
+             'gpu_detected': True, 'compute_budget_mb': 8000, 'best_model_index': CHOSEN,
+             'binary_mismatch': None, 'gpu_occupied': False, 'binary_current_build': 12858,
+             'gpu_free_gb': 8.0, 'gpu_total_gb': 8.0, 'vram_allocations': {}}
+        d.update(over)
+        return d
+
+    def auto_setup(self, monkeypatch, found=None, diag=None):
+        """auto_setup with the endpoint scan answering ``found`` and the diagnosis ``diag``."""
+        monkeypatch.setattr(lc, 'scan_existing_llm_endpoints', lambda: found)
+        monkeypatch.setattr(lc, 'scan_openai_compatible_ports', lambda *a, **k: None)
+        self.cfg.diagnose = lambda: diag or self.diag()
+        return self.cfg.auto_setup()
+
+    def record_starts(self):
+        """start_server as a recorder: the preset asked for and the mode the start would read.
+        What it starts serves on the main port, as Nunba's own."""
+        starts = []
+
+        def start(model_preset=None, force_new_port=False):
+            starts.append({'preset': model_preset,
+                           'run_mode': self.cfg.config.get('run_mode'),
+                           'use_gpu': self.cfg.config.get('use_gpu')})
+            self.servers[self.main_port] = {'pid': OURS_PID, 'preset': model_preset}
+            return True
+        self.cfg.start_server = start
+        return starts
+
+    # ── the doubles ──────────────────────────────────────────────────────────────────────────────
+    def _server_type(self, port):
+        if port in self.servers:
+            return ServerType.EXTERNAL_LLAMA, {'status': 'ok'}
+        return ServerType.NOT_RUNNING, None
+
+    def _get(self, url, *a, **kw):
+        port = urlsplit(url).port
+        if url.endswith('/v1/models') and port in self.servers:
+            return _Models(_served_path(self.servers[port]['preset']))
+        raise requests.exceptions.ConnectionError(f'nothing answers {url} in this test')
+
+    def _listen_rows(self, ports):
+        wanted = set(ports() if callable(ports) else ports)
+        return [types.SimpleNamespace(pid=s['pid'], status='LISTEN',
+                                      laddr=types.SimpleNamespace(port=p))
+                for p, s in self.servers.items() if p in wanted]
+
+    def _stop(self, port, pid=None):
+        s = self.servers.get(port)
+        if s is None or (pid is not None and s['pid'] != pid):
+            return []
+        self.stopped.append((port, s['pid']))
+        del self.servers[port]
+        return [s['pid']]
+
+    def _popen(self, cmd, *a, **kw):
+        cmd = [str(c) for c in cmd]
+        if '--port' not in cmd or '--model' not in cmd:
+            raise OSError(f'no program is started in a test: {cmd[:2]}')
+        self.spawned.append(cmd)
+        port, preset = self.spawn()
+        pid = 7000 + len(self.spawned)
+        self.servers[port] = {'pid': pid, 'preset': preset}
+        return types.SimpleNamespace(pid=pid, poll=lambda: None)
+
+    @staticmethod
+    def _no_benchmark(*a, **kw):
+        raise OSError('no benchmark request in a test')
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    return _Box(tmp_path, monkeypatch)
+
+
+def _registry_llm_port():
+    from core.port_registry import get_port
+    return get_port('llm')
+
+
+def _told(box):
+    return [e.get('message', '') for e in box.card]
+
+
+# ── Red test 1: a foreign 2B ─────────────────────────────────────────────────────────────────────
+
+def test_a_foreign_2b_on_8080_is_left_alone_and_the_chosen_model_starts(box):
+    """The 19:43 restart: the main port (here a free one, the live box's 8082) is empty, a 2B that
+    server_status.json does not name serves on :8080.  Before: the scan adopted it, wrote
+    server_port=8080 and selected_model_index=2, and started nothing."""
+    box.foreign(REGISTRY_PORT, LEAKED)
+    assert box.cfg.start_server() is True
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+    assert box.saved()['selected_model_index'] == CHOSEN
+    assert box.cfg.config['server_port'] == box.main_port
+    assert box.saved()['server_port'] == box.main_port
+    assert box.spawned, 'no model was started: the foreign 2B was adopted'
+    assert box.spawn() == (box.main_port, MAIN_4B)
+    assert box.stopped == [] and REGISTRY_PORT in box.servers      # not ours: never stopped
+    # A1: every reader follows OUR port, not the registry default the 2B sits on.
+    assert lc.os.environ['HEVOLVE_LOCAL_LLM_URL'] == f'http://127.0.0.1:{box.main_port}/v1'
+    assert _registry_llm_port() == box.main_port
+    # ... and the person is told, once, on the setup card.
+    told = [m for m in _told(box) if str(REGISTRY_PORT) in m and str(box.main_port) in m]
+    assert len(told) == 1, _told(box)
+
+
+def test_auto_setup_does_not_reuse_a_foreign_2b_on_8080(box, monkeypatch):
+    """auto_setup's scan finds the 2B (the canonical resolver dials the registry's 8080, and
+    KNOWN_LLM_ENDPOINTS lists :8080).  Before: it reused it as the LLM and started nothing."""
+    box.foreign(REGISTRY_PORT, LEAKED)
+    result = box.auto_setup(monkeypatch, found={
+        'name': 'llama.cpp', 'base_url': f'http://127.0.0.1:{REGISTRY_PORT}'})
+    assert result['success'] is True
+    assert result['diagnosis'].get('action') != 'reuse_existing'
+    assert box.spawned and box.spawn() == (box.main_port, MAIN_4B)
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+    assert box.saved()['selected_model_index'] == CHOSEN
+    assert box.saved()['server_port'] == box.main_port
+    assert box.stopped == [] and REGISTRY_PORT in box.servers
+    assert lc.os.environ['HEVOLVE_LOCAL_LLM_URL'] == f'http://127.0.0.1:{box.main_port}/v1'
+    assert _registry_llm_port() == box.main_port
+    assert [m for m in _told(box) if str(REGISTRY_PORT) in m], _told(box)
+
+
+def test_a_foreign_server_on_the_main_port_itself_keeps_its_port_and_ours_moves(box):
+    """The foreign 2B holds the main port: its port is not taken and it is not stopped; ours
+    starts on a free port, and the readers and the person follow it there (A1)."""
+    box.foreign(box.main_port, LEAKED)
+    assert box.cfg.start_server() is True
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+    assert box.stopped == [] and box.servers[box.main_port]['pid'] == FOREIGN_PID
+    assert box.spawned, 'no model was started: the foreign 2B was adopted'
+    ours, preset = box.spawn()
+    assert preset is MAIN_4B
+    assert ours not in (box.main_port, REGISTRY_PORT, CAPTION_PORT)
+    assert box.saved()['server_port'] == ours
+    assert box.saved()['selected_model_index'] == CHOSEN
+    assert lc.os.environ['HEVOLVE_LOCAL_LLM_URL'] == f'http://127.0.0.1:{ours}/v1'
+    assert _registry_llm_port() == ours
+    assert [m for m in _told(box) if str(box.main_port) in m and str(ours) in m], _told(box)
+
+
+# ── Red test 2: our own stale start ──────────────────────────────────────────────────────────────
+
+def test_our_own_start_serving_another_model_is_stopped_and_the_choice_started(box):
+    """server_status.json names Nunba's PID on the main port, but that start serves the 2B and the
+    4B is chosen (a start from before the choice changed).  Before: adopted, choice set to 2."""
+    box.ours(box.main_port, LEAKED)
+    assert box.cfg.start_server() is True
+    assert box.stopped == [(box.main_port, OURS_PID)]
+    assert box.spawn() == (box.main_port, MAIN_4B)
+    assert box.saved()['selected_model_index'] == CHOSEN
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+
+
+# ── Red test 3: our own, the right model ─────────────────────────────────────────────────────────
+
+def test_our_own_start_serving_the_choice_is_kept_as_it_is(box):
+    box.ours(box.main_port, CHOSEN)
+    before = box.saved()
+    assert box.cfg.start_server() is True
+    assert box.spawned == [] and box.stopped == []
+    assert box.saved() == before
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+
+
+def test_auto_setup_reuses_our_own_start_serving_the_choice(box, monkeypatch):
+    box.ours(box.main_port, CHOSEN)
+    result = box.auto_setup(monkeypatch, found={
+        'name': 'llama.cpp', 'base_url': f'http://127.0.0.1:{box.main_port}'})
+    assert result['diagnosis'].get('action') == 'reuse_existing'
+    assert box.spawned == [] and box.stopped == []
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+# ── Red tests 4 and 5: the chosen model's full share (B, B1) ─────────────────────────────────────
+
+def _card(monkeypatch, tmp_path, total, desktop, rows):
+    """A real VRAMManager on a card of ``total`` GB: nvidia-smi's free is the total less the
+    desktop and each loaded row (``rows``, name -> GB, emptied as rows are evicted)."""
+    monkeypatch.chdir(tmp_path)
+    vm = vmod.VRAMManager()
+    loaded = dict(rows)
+
+    def free():
+        return total - desktop - sum(loaded.values())
+    vm.get_free_vram = free
+    vm.detect_gpu = lambda: {'cuda_available': True, 'metal_available': False,
+                             'total_gb': total, 'free_gb': free(), 'name': 'stand-in'}
+    vm.refresh_gpu_info = lambda force=False: vm.detect_gpu()
+    return vm, loaded
+
+
+def _lifecycle(monkeypatch, tmp_path, loaded, states):
+    """A real ModelLifecycleManager holding ``states``; its unload is the only double: it records
+    the name, marks the row unloaded (as _on_tool_stopped does) and frees its GB on the card."""
+    monkeypatch.setattr(ml, 'LIFECYCLE_STATE_FILE', tmp_path / 'lifecycle_state.json')
+    mgr = ml.ModelLifecycleManager()
+    mgr._emit_event = lambda *a, **k: None
+    evicted = []
+
+    def unload(name):
+        evicted.append(name)
+        mgr._models[name].device = ml.ModelDevice.UNLOADED
+        loaded.pop(name, None)
+        return True
+    mgr._do_unload = unload
+    mgr._models.update({s.name: s for s in states})
+    monkeypatch.setattr(ml, 'get_model_lifecycle_manager', lambda: mgr)
+    return mgr, evicted
+
+
+def _state(name, model_type, priority, idle_s, in_use=0):
+    return ml.ModelState(name=name, model_type=model_type, device=ml.ModelDevice.GPU,
+                         priority=priority, last_access_time=time.time() - idle_s,
+                         active_inference_count=in_use)
+
+
+def test_the_chosen_4b_gets_its_full_share_on_an_8gb_card(box, tmp_path, monkeypatch):
+    """The face, a voice and the 0.8B leave the 4B short of room.  Before: the coexistence switch
+    picked a smaller model.  Now room is made through request_swap, in the lifecycle's own order,
+    and the 4B starts on the GPU.  B1: the 0.8B is a language model and stays, although by its
+    priority and idle time it is the most evictable row here."""
+    need = MAIN_4B.size_mb / 1024
+    rows = {'face': 0.3, 'tts': 1.5, 'llm-qwen3.5-0.8b': 1.2}
+    short_by = 0.6                       # still short after the face, room after the voice
+    desktop = 8.0 - (need - short_by) - sum(rows.values())
+    vm, loaded = _card(monkeypatch, tmp_path, 8.0, desktop, rows)
+    states = [_state('face', 'video_gen', ml.ModelPriority.EVICTABLE, 30),
+              _state('tts', 'tts', ml.ModelPriority.IDLE, 900),
+              _state('llm-qwen3.5-0.8b', 'llm', ml.ModelPriority.EVICTABLE, 3600)]
+    mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded, states)
+    expected = [s.name for s in ml._eviction_order(
+        [s for s in states if not ml._is_language_model(s)])]
+    box.cfg._get_vram_manager = lambda: vm
+    starts = box.record_starts()
+    free_mb = int(vm.get_free_vram() * 1024)
+    box.auto_setup(monkeypatch, diag=box.diag(
+        actions=['downgrade_model'], action='downgrade_model', compute_budget_mb=free_mb,
+        gpu_free_gb=vm.get_free_vram()))
+    assert [s['preset'] for s in starts] == [MAIN_4B], 'another model was started'
+    assert starts[0]['run_mode'] == 'gpu' and starts[0]['use_gpu'] is True
+    assert evicted == expected == ['face', 'tts']
+    assert mgr._models['llm-qwen3.5-0.8b'].device == ml.ModelDevice.GPU      # B1
+    assert 'llm-qwen3.5-0.8b' in loaded
+    assert box.saved()['selected_model_index'] == CHOSEN
+    assert box.cfg.installer.downloads == []
+
+
+def test_a_card_that_can_never_hold_the_4b_starts_it_lower_on_the_ladder(box, tmp_path, monkeypatch):
+    """A 4 GB card, a saved 4B choice, a voice in the middle of a reply (never cut).  Before: a
+    smaller model.  Now the same 4B starts in the ladder's mode for the room there is."""
+    need = MAIN_4B.size_mb / 1024
+    vm, loaded = _card(monkeypatch, tmp_path, 4.0, 4.0 - 0.3 - (need - 0.4), {'tts': 0.3})
+    mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded,
+                              [_state('tts', 'tts', ml.ModelPriority.IDLE, 600, in_use=1)])
+    box.cfg._get_vram_manager = lambda: vm
+    starts = box.record_starts()
+    free_mb = int(vm.get_free_vram() * 1024)
+    box.auto_setup(monkeypatch, diag=box.diag(
+        actions=['downgrade_model'], action='downgrade_model', compute_budget_mb=free_mb,
+        gpu_free_gb=vm.get_free_vram(), gpu_total_gb=4.0))
+    assert [s['preset'] for s in starts] == [MAIN_4B], 'another model was started'
+    mode = starts[0]['run_mode']
+    assert mode in vmod.MODE_LADDER['llm_main'] and mode != 'gpu', mode
+    # Nothing on this card holds the 4B's weights beside the voice: the ladder's last rung.
+    assert mode == 'cpu_only' and starts[0]['use_gpu'] is False
+    assert evicted == [] and 'tts' in loaded                    # a row in use is never cut
+    assert box.saved()['selected_model_index'] == CHOSEN
+    assert box.cfg.installer.downloads == []
+
+
+# ── The open question: the chosen file is missing ────────────────────────────────────────────────
+
+def test_with_the_chosen_file_missing_a_model_on_disk_answers_for_this_run_only(tmp_path, monkeypatch):
+    """Before: start_server started the first downloaded model and saved it as the choice."""
+    box = _Box(tmp_path, monkeypatch, on_disk=(ON_DISK_OTHER,))
+    assert box.cfg.start_server() is True
+    assert box.spawn() == (box.main_port, MODEL_PRESETS[ON_DISK_OTHER])
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+    assert box.saved()['selected_model_index'] == CHOSEN
+    told = [m for m in _told(box)
+            if MODEL_PRESETS[ON_DISK_OTHER].display_name in m and MAIN_4B.display_name in m]
+    assert len(told) == 1, _told(box)
+    assert box.cfg.installer.downloads == []
+
+
+def test_auto_setup_keeps_the_choice_while_a_model_on_disk_answers(tmp_path, monkeypatch):
+    """Before: step 2 took the downloaded model and step 7b saved it as the choice."""
+    box = _Box(tmp_path, monkeypatch, on_disk=(ON_DISK_OTHER,))
+    starts = box.record_starts()
+    result = box.auto_setup(monkeypatch)
+    assert result['success'] is True
+    assert [s['preset'] for s in starts] == [MODEL_PRESETS[ON_DISK_OTHER]]
+    assert box.cfg.config['selected_model_index'] == CHOSEN
+    assert box.saved()['selected_model_index'] == CHOSEN
+    told = [m for m in _told(box)
+            if MODEL_PRESETS[ON_DISK_OTHER].display_name in m and MAIN_4B.display_name in m]
+    assert len(told) == 1, _told(box)
+    assert box.cfg.installer.downloads == []

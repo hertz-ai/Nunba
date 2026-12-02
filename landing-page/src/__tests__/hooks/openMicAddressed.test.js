@@ -408,8 +408,8 @@ describe('an open-mic final is a turn like a typed one (owner 2026-11-30 / 12-01
   });
 
   // rv_36c0 F2 on 524b01f7: a final heard while the person's own turn runs is
-  // answered at once with an acknowledgement (kept) or "please say it again"
-  // (held).  Neither is HARTOS taking the final up, so neither takes the turn:
+  // answered at once with an acknowledgement (kept) or a held reply (held).
+  // Neither is HARTOS taking the final up, so neither takes the turn:
   // the running answer stays current, keeps its voice, traces and clip.
   test('a kept reply (kept, no words) neither takes the turn nor fails the bubble', () => {
     const open = reply(true, { text: '', kept: true, reason: 'heard while answering; answered next' });
@@ -418,9 +418,11 @@ describe('an open-mic final is a turn like a typed one (owner 2026-11-30 / 12-01
       status: 'sent', error: null }]);
   });
 
-  test('a held reply ("say it again") shows its words but does not take the turn', () => {
-    const words = 'This conversation is still answering an earlier message, so I could not '
-      + 'take what you just said. Please say it again once that answer arrives.';
+  // HARTOS 9d6c50485 (owner 12-02): a person's final is never held at the
+  // door any more; the held line left is the inner hold's typed one.
+  test('a held reply shows its words but does not take the turn', () => {
+    const words = 'This conversation is still answering an earlier message, so this '
+      + 'message was not read. Please send the same message again once that answer arrives.';
     const open = reply(true, { text: words, held: true });
     expect(open.taken).toEqual([]);
     expect(open.rows.map((m) => [m.type, m.content])).toEqual([

@@ -30,7 +30,7 @@
  * half: whether a clip the server pushed (SSE 'tts' or WAMP) plays at all.
  */
 
-import {isBackgroundRequest, isOtherTurnEnvelope, turnIdOf} from '../constants/chatBubble';
+import {isBackgroundRequest, turnIdOf} from '../constants/chatBubble';
 import {lastTurnStartedHere, turnsStartedHere} from './chatRetry';
 
 
@@ -52,11 +52,13 @@ export function hasServerAudioPayload(resultData) {
 
 /**
  * Whether a server-pushed clip plays: only while the speaker toggle is on,
- * only a clip with a url, and only the current turn's.  Each turn carries its
- * own request id (chatRetry.startTurn), so an earlier turn's clip that lands
- * after the next send is not spoken over it, and a background agent's clip
- * never plays.  The one rule for whose turn an envelope is lives in
- * constants/chatBubble.isOtherTurnEnvelope.
+ * only a clip with a url, and only a turn this device sent (below), or no
+ * person's turn.  A background agent's clip never plays unless it is that
+ * agent's own push and its chat is in front (#20-D).  An earlier turn's clip
+ * that lands after the next send plays too (owner 2026-12-02, D5: the page's
+ * "only the current turn speaks" rule is removed); the clip player
+ * (services/ttsClipPlayer) lets another turn's clip take over from what is
+ * playing, as it always did.
  *
  * `ttsEnabled` is required, not defaulted: the server synthesises every
  * reply and pushes it whatever the toggle says, so this is the only place the
@@ -74,13 +76,11 @@ export function hasServerAudioPayload(resultData) {
  * (no id, or one naming nothing: '', None, null, undefined) plays as before.
  * Only the voice: the reply's words show on every device.
  *
- * The device is the desktop, not one window of it.  The last turn the
- * desktop sent (`lastHere`, chatRetry.lastTurnStartedHere, written by
- * whichever window sent it) is its current turn too: a quick prompt typed in
- * the floating companion, which plays no audio, is spoken by this window
- * even while this page is on an earlier turn of its own.  A turn this page
- * sends after it moves both on, so the companion's late clip is then an
- * earlier turn's.
+ * The device is the desktop, not one window of it.  The turns the desktop
+ * sent (`sentHere`) and the last of them (`lastHere`,
+ * chatRetry.lastTurnStartedHere) are written by whichever window sent them:
+ * a quick prompt typed in the floating companion, which plays no audio, is
+ * spoken by this window.
  */
 export function shouldPlayPushedClip(data, currentRequestId, ttsEnabled,
   sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere(), front = null) {
@@ -138,10 +138,14 @@ function namesAgent(promptId) {
 export function isTurnVoicedHere(requestId, currentRequestId,
   sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere()) {
   const turn = clipTurnOf(requestId);
-  if (turn && turn === lastHere && !isBackgroundRequest(turn)) return true;
-  if (isOtherTurnEnvelope(turn, currentRequestId)) return false;
   if (!turn) return true;
-  return turn === currentRequestId || Boolean(sentHere && sentHere.has(turn));
+  if (isBackgroundRequest(turn)) return false;
+  // Any turn this device sent speaks, not only the page's current one.
+  // Owner 2026-12-02 (D5): the "only the page's current turn speaks" check
+  // that stood here is removed ("remove things that breaks things"); it
+  // skipped all 15 clips the desktop skipped that day, among them the joined
+  // answer HARTOS published under the first message's id.
+  return turn === currentRequestId || turn === lastHere || Boolean(sentHere && sentHere.has(turn));
 }
 
 /**

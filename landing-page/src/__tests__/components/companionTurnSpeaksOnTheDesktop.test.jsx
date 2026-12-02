@@ -198,7 +198,9 @@ describe('the companion\'s quick prompt is a turn of this desktop', () => {
     expect(a).not.toBe(b);
   });
 
-  test('a turn typed in the main window after the companion\'s: the companion\'s late clip does not speak over it (case 3)', async () => {
+  // Owner 2026-12-02 (D5): "only the page's current turn speaks" is removed,
+  // so a late clip of a turn this desktop sent plays, as the next one does.
+  test('a turn typed in the main window after the companion\'s: the companion\'s late clip still plays (case 3)', async () => {
     const sentIds = companionBridge();
     const desktop = desktopWindow();
     render(<VoiceOrbPage />);
@@ -207,7 +209,7 @@ describe('the companion\'s quick prompt is a turn of this desktop', () => {
     const pageTurn = desktop.send();
     desktop.playPushedTts(clip(companionTurn, '/tts/audio/late.wav'));
     desktop.playPushedTts(clip(pageTurn, '/tts/audio/now.wav'));
-    expect(desktop.played()).toBe(1);
+    expect(desktop.played()).toBe(2);
   });
 
   test('control: another device\'s turn still does not play on the desktop after a companion turn', async () => {

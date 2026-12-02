@@ -2282,18 +2282,17 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // A send's clip names its turn with a send mark after it (the helper
     // cuts it), so a heard turn's first SEND promotes it too.
     if (data) takeHeardTurnRef.current(data.request_id);
-    // Only the current turn's clip plays (utils/ttsGuards.shouldPlayPushedClip):
-    // an earlier turn of this page (each turn carries its own id, so a reply
-    // that lands after the next send is not spoken over it) or a background
-    // agent's is skipped, unless it is that agent's own push and its chat is in
-    // front (#20-D).
+    // A clip of any turn this device sent plays (utils/ttsGuards.shouldPlayPushedClip;
+    // owner 2026-12-02, D5: no "current turn only" rule).  Another device's
+    // turn, or a background agent's, is skipped, unless it is that agent's own
+    // push and its chat is in front (#20-D).
     if (!shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current,
       undefined, undefined, agentInFront())) {
       if (data && data.generated_audio_url) {
         if (!ttsEnabledRef.current) {
           console.log('[TTS] Speaker off: skipped clip', data.request_id);
         } else {
-          console.log('[TTS] Skipped another turn\'s clip:', data.request_id, 'current:', requestIdRef.current);
+          console.log('[TTS] Skipped a clip of another device\'s or a background turn:', data.request_id);
         }
       }
       return;
@@ -5188,7 +5187,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // Its reply is HARTOS taking it up, so it takes the current turn:
             // except a final heard while the person's own turn runs, answered
             // at once with an acknowledgement (kept: the agent answers it when
-            // that turn is done) or "please say it again" (held).  Neither is
+            // that turn is done) or a held reply (held).  Neither is
             // the final being taken up, so the running answer stays current
             // and keeps its voice, traces and clip (rv_36c0 F2 on 524b01f7).
             if (openMic && !resultData.kept && !resultData.held) takeHeardTurnRef.current(msgId);

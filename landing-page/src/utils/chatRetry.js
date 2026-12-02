@@ -102,11 +102,12 @@ export function startTurn(currentTurnRef) {
 // promoteHeardTurn.  Every final is a turn (owner 2026-11-30 / 12-01: no "is
 // this for me?" judge), but one heard while a turn runs is kept and runs when
 // that turn is done.  Until then the turn the person is in stays current, so
-// its reply keeps playing and is not skipped as "another turn's clip".  Live 2026-11-27/28: 515 clips reached the page,
-// 27 played, 276 were skipped that way (audit K6; review rv_gaps B).  Every
-// minted id carries a sequence number, and a final is promoted only when it
-// was minted after the turn that is current then, so a late answer to an
-// older kept final never takes the turn from a newer typed send (B3).
+// its thinking steps keep showing.  Whose clip plays no longer depends on the
+// current turn (owner 2026-12-02, D5: every turn this device sent speaks;
+// utils/ttsGuards.isTurnVoicedHere).  Every minted id carries a sequence
+// number, and a final is promoted only when it was minted after the turn that
+// is current then, so a late answer to an older kept final never takes the
+// turn from a newer typed send (B3).
 let turnSeq = 0;
 const TURN_SEQ_KEPT = 200;
 const turnSeqOf = new Map();
