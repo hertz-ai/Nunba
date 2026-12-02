@@ -2140,11 +2140,12 @@ def voice_stt_stream_port():
 def voice_diarize():
     """
     POST /voice/diarize
-    Speaker diarization — REST batch wrapper that proxies to the
-    WebSocket diarization sidecar (port 8004).
-
-    For real-time use, connect directly to ws://localhost:8004.
-    This REST endpoint is for one-shot / pre-recorded audio analysis.
+    How many voices a clip holds, for one-shot / pre-recorded audio.
+    Counted by HARTOS's speech worker (speaker_turns.speaker_count, C3
+    12-02): Nemotron's offline call on the worker the open mic's speech
+    gate uses.  Until 12-02 this proxied to the pyannote sidecar's socket
+    (port 8004), which needs whisperx; the installed app does not ship it,
+    so every call answered 503.
 
     Expects multipart form upload with 'audio' file (WAV).
 
@@ -2165,8 +2166,6 @@ def voice_diarize():
         audio_file.save(tmp.name)
         tmp.close()
 
-        import asyncio
-
         import numpy as np
 
         # Read audio file
@@ -2181,7 +2180,7 @@ def voice_diarize():
                 frames = wf.readframes(wf.getnframes())
                 audio_data = np.frombuffer(frames, dtype=np.int16)
 
-        # Resample to 16kHz if needed (diarization server expects 16kHz mono)
+        # Resample to 16kHz if needed (the speech worker takes 16kHz mono)
         if sr != 16000:
             try:
                 from scipy.signal import resample
@@ -2193,19 +2192,13 @@ def voice_diarize():
                 if ratio > 1:
                     audio_data = audio_data[::ratio]
 
-        port = int(os.environ.get('HEVOLVE_DIARIZATION_PORT', 8004))
-
-        async def _diarize():
-            import websockets
-            async with websockets.connect(f'ws://localhost:{port}') as ws:
-                await ws.send(json.dumps({
-                    'user_id': 'rest_api_batch',
-                    'chunk': audio_data.tobytes().hex(),
-                }))
-                resp = await asyncio.wait_for(ws.recv(), timeout=30)
-                return json.loads(resp)
-
-        result = asyncio.run(_diarize())
+        from integrations.audio import speaker_turns
+        voices = speaker_turns.speaker_count(audio_data.tobytes())
+        if voices is None:
+            # No mode of the worker runs here, or it gave no answer.
+            return jsonify({"success": False,
+                            "error": "the speech worker gave no answer"}), 503
+        result = {'no_of_speaker': voices, 'stop_mic': voices > 1}
 
         # Emit speaker diarization event
         try:
