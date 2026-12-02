@@ -113,6 +113,12 @@ const HOSTED_URL = 'https://hevolve.hertzai.com';
 // engineReady gate; the hook is realtime-reconciled, NOT sticky-true).
 const ENGINE_BOOT_GRACE_MS = 20000;
 
+// How long a send to the default assistant (no agent id, so no running turn
+// to join) waits after the last send while that answer is still coming; the
+// stuck-queue flush below uses the same bound.  Owner 2026-12-02: "make it
+// 2.5 seconds" (was 10 s).
+const DEFAULT_ASSISTANT_SEND_HOLD_MS = 2500;
+
 // How long a send whose reply is pushed later (the cloud path, or a local
 // `no_content`) stays open waiting for that push before the message says no
 // reply came.  The same 2 minutes the cloud branch waited before.
@@ -1291,7 +1297,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   useEffect(() => {
     if (messageQueue.length === 0) return;
     if (!loading && engineReady) return; // normal drain handles this
-    const delay = !engineReady ? ENGINE_BOOT_GRACE_MS + 1000 : 10000;
+    const delay = !engineReady ? ENGINE_BOOT_GRACE_MS + 1000 : DEFAULT_ASSISTANT_SEND_HOLD_MS;
     const timer = setTimeout(() => {
       setMessageQueue((prev) => {
         if (prev.length === 0) return prev;
@@ -4777,9 +4783,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // turns one at a time only when they carry an agent id
     // (hart_intelligence_entry._admit_chat_turn).  A send to the default
     // assistant carries none (promptIdForBackend: 0, an orphan ghost's too),
-    // so it keeps the old hold, up to 10 s after the earlier send while that
-    // answer is coming; without it two turns would run side by side (review
-    // rv_4c0b F2).  Only after a real send (lastMessageSentAtRef > 0): the
+    // so it keeps a short hold, up to DEFAULT_ASSISTANT_SEND_HOLD_MS (2.5 s)
+    // after the earlier send while that answer is coming; without it two
+    // turns would run side by side (review rv_4c0b F2).  Only after a real send (lastMessageSentAtRef > 0): the
     // page's first `loading` covers onboarding and auth, not a chat in flight,
     // and must not trap the first click.
     //
@@ -4787,7 +4793,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // sticky-true: on a box whose llama.cpp needs a GPU-binary upgrade,
     // /api/llm/status reports available:false indefinitely even though chat
     // works.  Gating sends on it UNBOUNDED queued every message forever (the
-    // 10s safety-flush below only armed while `loading`).  So the engine gate
+    // stuck-queue flush above only armed while `loading`).  So the engine gate
     // only holds for ENGINE_BOOT_GRACE_MS — long enough to auto-flush a real
     // cold boot, after which we trust the backend's own readiness handling.
     //
@@ -4806,7 +4812,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const noTurnToJoin = !promptIdForBackend(currentAgent);
     if (
       (noTurnToJoin && loading && lastMessageSentAtRef.current > 0 &&
-        Date.now() - lastMessageSentAtRef.current < 10000) ||
+        Date.now() - lastMessageSentAtRef.current < DEFAULT_ASSISTANT_SEND_HOLD_MS) ||
       (!engineReady && withinEngineBootGrace) ||
       agentsLoading
     ) {

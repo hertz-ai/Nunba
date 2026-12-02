@@ -19,8 +19,10 @@
  * turn, one at a time, only when it carries an agent id
  * (hart_intelligence_entry._admit_chat_turn).  The default assistant's sends
  * carry none (0, as does an orphan ghost's), so a second one would run beside
- * the first.  There the page keeps its old hold: up to 10 s after the last
- * send while that answer is coming (review rv_4c0b F2).
+ * the first.  There the page keeps a short hold: up to 2.5 s after the last
+ * send while that answer is coming (review rv_4c0b F2; owner 2026-12-02
+ * "make it 2.5 seconds", was 10 s).  The value is read from the page's own
+ * declaration (DEFAULT_ASSISTANT_SEND_HOLD_MS), not restated here.
  *
  * handleSend's lines up to the routing are cut out of Demopage.js and run as
  * written, with the page's state stubbed (the pattern of
@@ -42,6 +44,10 @@ function cut(start, end) {
 
 const HEAD = '  const handleSend = async (how) => {';
 const UNTIL_ROUTING = cut(HEAD, '    // The agent this turn goes to.').replace(HEAD, '');
+// The page's own declaration of the default assistant's hold, run as written.
+const HOLD_DECL = cut('const DEFAULT_ASSISTANT_SEND_HOLD_MS =', ';');
+// eslint-disable-next-line no-new-func
+const DEFAULT_ASSISTANT_SEND_HOLD_MS = new Function(`${HOLD_DECL}; return DEFAULT_ASSISTANT_SEND_HOLD_MS;`)();
 
 // An agent's conversation, the default local assistant (no agent id), and an
 // orphan ghost (an agent whose prompt is gone: it sends as the default).
@@ -61,6 +67,7 @@ function send(text, state) {
     currentAgent: AGENT,
     lastMessageSentAtRef: {current: 0}, chatMountAtRef: {current: 0},
     ENGINE_BOOT_GRACE_MS: 20000,
+    DEFAULT_ASSISTANT_SEND_HOLD_MS,
     window: {location: {origin: 'http://localhost:5000', pathname: '/local'}},
     getTtsAudioElement: () => null,
     cutEarlierSpeechRef: {current: () => {}},
@@ -97,9 +104,21 @@ describe('a message sent while the agent is busy', () => {
     expect(page.queued.map((m) => m.text)).toEqual(['and a cat']);
   });
 
-  test('to the default assistant goes at once more than 10 s after the last send, as before', () => {
+  test('the default assistant holds for 2.5 s (owner 2026-12-02)', () => {
+    expect(DEFAULT_ASSISTANT_SEND_HOLD_MS).toBe(2500);
+  });
+
+  test('to the default assistant waits 2 s after the last send, while that answer is coming', () => {
     const page = send('and a cat', {loading: true, currentAgent: DEFAULT_ASSISTANT,
-                                    lastMessageSentAtRef: {current: Date.now() - 11000}});
+                                    lastMessageSentAtRef: {current: Date.now() - 2000}});
+
+    expect(page.goesOn).toBe(false);
+    expect(page.queued.map((m) => m.text)).toEqual(['and a cat']);
+  });
+
+  test('to the default assistant goes at once 3 s after the last send, past the 2.5 s hold', () => {
+    const page = send('and a cat', {loading: true, currentAgent: DEFAULT_ASSISTANT,
+                                    lastMessageSentAtRef: {current: Date.now() - 3000}});
 
     expect(page.queued).toEqual([]);
     expect(page.goesOn).toBe(true);
