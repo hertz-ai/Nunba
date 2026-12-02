@@ -69,7 +69,7 @@ def test_the_places_looked_at_are_named(monkeypatch):
 # Source guard
 # ---------------------------------------------------------------------------
 # What it enforces, and no more:
-#   1. the three test files that were moved onto tests/hartos_root.py locate
+#   1. the test files that were moved onto tests/hartos_root.py locate
 #      HARTOS nowhere else;
 #   2. no OTHER test file starts locating HARTOS for itself.  The files that
 #      already do are listed in _NOT_MOVED and left as they are: each puts the
@@ -82,6 +82,10 @@ def test_the_places_looked_at_are_named(monkeypatch):
 # passed (review rv_n7).  The source is now read as a syntax tree.
 
 _MOVED_ONTO_THE_RULE = (
+    # Added 2026-11-29/30 with their own sibling lookup, which this guard
+    # caught on main e4a40d8a; they ask the rule now.
+    'test_caption_row_is_the_caption_server.py',
+    'test_caption_server_stop_by_port.py',
     'test_embed_has_the_mx_lookup_dep.py',
     'test_source_guard_one_ctx_size_authority.py',
     'test_vlm_stop_route_reachable.py',
