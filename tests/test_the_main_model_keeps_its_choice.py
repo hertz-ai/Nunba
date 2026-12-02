@@ -104,6 +104,7 @@ class _Installer:
     gpu_available = 'cuda'
     binary_supports_gpu = True
     models_dir = 'C:/stand-in/models'
+    os_name = 'windows'
 
     def __init__(self, on_disk, projectors=None):
         self.on_disk = {MODEL_PRESETS[i].file_name for i in on_disk}
@@ -452,6 +453,15 @@ def _lifecycle(monkeypatch, tmp_path, loaded, states):
     return mgr, evicted
 
 
+def _rerouting_notices(monkeypatch):
+    """The 'Rerouting compute' line to the person (ModelOrchestrator._tell_rerouted), recorded."""
+    mo_h = importlib.import_module('integrations.service_tools.model_orchestrator')
+    told = []
+    monkeypatch.setattr(mo_h.ModelOrchestrator, '_tell_rerouted', staticmethod(
+        lambda entry, moved, message=None: told.append(message)))
+    return told
+
+
 def _state(name, model_type, priority, idle_s, in_use=0):
     return ml.ModelState(name=name, model_type=model_type, device=ml.ModelDevice.GPU,
                          priority=priority, last_access_time=time.time() - idle_s,
@@ -474,6 +484,7 @@ def test_the_chosen_4b_gets_its_full_share_on_an_8gb_card(box, tmp_path, monkeyp
     mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded, states)
     expected = [s.name for s in ml._eviction_order(
         [s for s in states if not ml._is_language_model(s)])]
+    rerouted = _rerouting_notices(monkeypatch)
     box.cfg._get_vram_manager = lambda: vm
     starts = box.record_starts()
     free_mb = int(vm.get_free_vram() * 1024)
@@ -487,6 +498,9 @@ def test_the_chosen_4b_gets_its_full_share_on_an_8gb_card(box, tmp_path, monkeyp
     assert 'llm-qwen3.5-0.8b' in loaded
     assert box.saved()['selected_model_index'] == CHOSEN
     assert box.cfg.installer.downloads == []
+    # rv_323n F3 (owner 11-29: tell the person compute is rerouted): one line, naming them.
+    assert len(rerouted) == 1, rerouted
+    assert all(n in rerouted[0] for n in ('face', 'tts', MAIN_4B.display_name)), rerouted
 
 
 def test_a_card_that_can_never_hold_the_4b_starts_it_lower_on_the_ladder(box, tmp_path, monkeypatch):
@@ -754,3 +768,114 @@ def test_the_model_pages_download_is_held_to_the_room(tmp_path, monkeypatch, roo
     assert LlamaLoader().download(entry) is False
     assert asked == []
     assert fetched == ([MAIN_4B.display_name] if room else [])
+
+
+# ── rv_323n's forward fix of c90f8593 ─────────────────────────────────────────────────────────────
+
+def _calls(node, names):
+    """The calls under ``node`` to a function or method named in ``names``; for auto_load and
+    ensure_loaded_async, only those asked for 'llm'."""
+    import ast
+    found = []
+    for n in ast.walk(node):
+        if not isinstance(n, ast.Call):
+            continue
+        name = getattr(n.func, 'attr', None) or getattr(n.func, 'id', None)
+        if name not in names:
+            continue
+        if name in ('auto_load', 'ensure_loaded_async') and not (
+                n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == 'llm'):
+            continue
+        found.append((name, n.lineno))
+    return found
+
+
+def test_the_cold_boot_and_the_chat_start_the_saved_choice():
+    """The owner's exact case (rv_323n, the open path).  With nothing serving, app.py's cold boot
+    and chatbot_routes' first chat and down-server fall-through called
+    orchestrator.auto_load('llm') / ensure_loaded_async('llm'): select_best picks by free VRAM (the
+    probe got the 2B at 2.5 and 2.0 GB free) and LlamaLoader.load saves that pick as the choice and
+    starts it.  They now start the saved choice the way main.py's boot does,
+    LlamaConfig().start_server(): one place decides the main model.  Only app.py's first-run path,
+    with no choice yet, still asks the orchestrator."""
+    import ast
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(lc.__file__)))
+
+    def tree(path):
+        with open(os.path.join(root, path), encoding='utf-8') as f:
+            return ast.parse(f.read())
+    picks = ('auto_load', 'ensure_loaded_async')
+    app = tree('app.py')
+    cold = next(n for n in ast.walk(app)
+                if isinstance(n, ast.FunctionDef) and n.name == 'server_start_thread')
+    assert _calls(cold, picks) == [], 'the cold boot still picks the main model by free memory'
+    assert _calls(cold, ('start_server',))
+    assert len(_calls(app, picks)) == 1                     # the first-run path, no choice yet
+    chat = tree('routes/chatbot_routes.py')
+    assert _calls(chat, picks) == [], 'a chat still picks the main model by free memory'
+    assert len(_calls(chat, ('start_server',))) >= 2
+
+
+def test_our_own_start_is_kept_when_the_socket_table_cannot_be_read(box, monkeypatch):
+    """rv_323n F1 (macOS: psutil.net_connections needs root, so the listeners cannot be read).
+    Our own start of the chosen model is kept on its record and its served file, as before
+    c90f8593; "cannot tell" is never "another program's".  A server no record names stays
+    another program's."""
+    box.ours(box.main_port, CHOSEN)
+
+    def unreadable(ports):
+        raise PermissionError('AccessDenied: the socket table needs root here')
+    monkeypatch.setattr('core.resource_governor._listen_rows', unreadable)
+    assert box.cfg.start_server() is True
+    assert box.spawned == [] and box.stopped == []
+    assert not [m for m in _told(box) if 'Another program' in m]
+
+
+def test_a_foreign_server_stays_foreign_when_the_socket_table_cannot_be_read(box, monkeypatch):
+    box.foreign(REGISTRY_PORT, LEAKED)
+    monkeypatch.setattr('core.resource_governor._listen_rows',
+                        lambda ports: (_ for _ in ()).throw(PermissionError('needs root')))
+    assert box.cfg.start_server() is True
+    assert box.spawn() == (box.main_port, MAIN_4B)
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+def test_diagnose_names_the_saved_choice_not_a_smaller_model(box, tmp_path, monkeypatch):
+    """rv_323n F4: diagnose took its 'best' from select_best('llm') and said 'downgrade_model',
+    "Selecting a smaller model" (shown by Demopage.js), while auto_setup now starts the chosen 4B.
+    A saved choice is what diagnose names."""
+    need = MAIN_4B.size_mb / 1024
+    vm, _ = _card(monkeypatch, tmp_path, 8.0, 8.0 - (need - 0.6), {})
+    box.cfg._get_vram_manager = lambda: vm
+    monkeypatch.setattr(vmod, 'vram_manager', vm)
+    import models.orchestrator as mo
+    smaller = types.SimpleNamespace(name=MODEL_PRESETS[ON_DISK_OTHER].display_name,
+                                    files={'model': MODEL_PRESETS[ON_DISK_OTHER].file_name})
+    monkeypatch.setattr(mo, 'get_orchestrator',
+                        lambda: types.SimpleNamespace(select_best=lambda model_type: smaller))
+    diag = box.cfg.diagnose()
+    assert diag['best_model_index'] == CHOSEN
+    assert 'downgrade_model' not in diag['actions']
+    assert 'smaller model' not in diag['message']
+
+
+def test_a_start_that_fails_after_room_was_made_gives_the_room_back(box, tmp_path, monkeypatch):
+    """rv_323n F3: the rows evicted for the 4B come back when its start fails (the lifecycle's
+    undo_swap, as ModelOrchestrator.load does on every exit that did not take the GPU), and
+    nobody is told of a rerouting that did not happen."""
+    need = MAIN_4B.size_mb / 1024
+    rows = {'face': 1.0}
+    vm, loaded = _card(monkeypatch, tmp_path, 8.0, 8.0 - (need - 0.5) - 1.0, rows)
+    mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded,
+                              [_state('face', 'video_gen', ml.ModelPriority.EVICTABLE, 30)])
+    undone = []
+    mgr.undo_swap = lambda evicted_for: undone.append(evicted_for) or []
+    rerouted = _rerouting_notices(monkeypatch)
+    box.cfg._get_vram_manager = lambda: vm
+    box.cfg.start_server = lambda model_preset=None, force_new_port=False: False
+    result = box.auto_setup(monkeypatch)
+    assert result['success'] is False
+    assert evicted == ['face']
+    assert undone == ['llm']
+    assert rerouted == []

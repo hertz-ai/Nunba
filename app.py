@@ -10430,14 +10430,17 @@ if __name__ == "__main__":
                                     llama_config.start_server()
                                     return
 
-                                # Cold path: no server detected — start via orchestrator
-                                logger.info("Auto-start enabled, loading LLM via orchestrator...")
-                                from models.orchestrator import get_orchestrator
-                                entry = get_orchestrator().auto_load('llm')
-                                if entry:
-                                    logger.info(f"LLM loaded via orchestrator: {entry.id} on {entry.device}")
+                                # Cold path: no server detected — start the saved choice,
+                                # as main.py's boot does (LlamaConfig.start_server: one place
+                                # decides the main model).  orchestrator.auto_load('llm')
+                                # picked by free VRAM and saved that pick as the choice: a 2B
+                                # at 2.5 GB free (#323, rv_323n).
+                                logger.info("Auto-start enabled, starting the chosen main model...")
+                                if llama_config.start_server():
+                                    logger.info("Main model started")
                                 else:
-                                    logger.warning("Orchestrator: no LLM fits current compute")
+                                    logger.warning("Main model did not start; the first chat "
+                                                   "starts it again")
                             except Exception as e:
                                 logger.error(f"Failed to start server: {e}")
                                 logger.error(traceback.format_exc())

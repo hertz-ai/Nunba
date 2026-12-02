@@ -1452,10 +1452,18 @@ class LlamaConfig:
                 diag['binary_mismatch'] = 'gpu_build_no_gpu'
 
         # ── Best model selection via orchestrator catalog ──────
-        best_idx = self.config.get('selected_model_index', 0)
+        # A saved choice is the model, and what this names: auto_setup starts
+        # it with its full share, never "a smaller model" (#323; rv_323n F4,
+        # the card said "Selecting a smaller model" while the 4B started).
+        # At first run, no choice yet, the orchestrator picks.
+        _choice = self._model_choice()
+        best_idx = (_choice if _choice is not None
+                    else self.config.get('selected_model_index', 0))
         try:
-            from models.orchestrator import get_orchestrator
-            entry = get_orchestrator().select_best('llm')
+            entry = None
+            if _choice is None:
+                from models.orchestrator import get_orchestrator
+                entry = get_orchestrator().select_best('llm')
             if entry:
                 # Match catalog entry back to MODEL_PRESETS index
                 for i, p in enumerate(MODEL_PRESETS):
@@ -1551,8 +1559,9 @@ class LlamaConfig:
 
         # If best model is downloaded, check if it actually fits
         if diag['best_model_downloaded']:
-            if not diag['best_model_fits_compute']:
+            if not diag['best_model_fits_compute'] and _choice is None:
                 # Model on disk but too big for current compute — find one that fits
+                # (first run only: a saved choice keeps its model, #323)
                 actions.append('downgrade_model')
             elif diag['mmproj_needed'] and not diag['mmproj_available']:
                 actions.append('download_mmproj')
@@ -1736,10 +1745,11 @@ class LlamaConfig:
         # weights missing, a model on disk answers for this run only (``serve``,
         # _model_to_serve).  ``chosen_mode``: the run mode its room gave.
         chosen_mode = None
+        _evicted = []      # the rows evicted for it: told of, or given back, after the start
         if choice is not None:
             preset = serve
             model_idx = next(i for i, p in enumerate(MODEL_PRESETS) if p is serve)
-            chosen_mode = self._make_room_for(preset, _main_serving)
+            chosen_mode, _evicted = self._make_room_for(preset, _main_serving)
         else:
             # First run, no choice yet: the diagnosis picks.  Dynamic
             # VRAM-aware: reserve VRAM for other models (TTS, STT, VLM) that
@@ -1956,6 +1966,31 @@ class LlamaConfig:
                     self.config.pop(k, None)
             self._save_config()
 
+        # The rows evicted to make its room (step 1; rv_323n F3, owner 11-29:
+        # tell the person compute is rerouted): told of once it holds the GPU,
+        # given back when it does not (a failed start, or one lower on the
+        # ladder), as ModelOrchestrator.load does with its own swaps
+        # (_tell_rerouted, the lifecycle's undo_swap).
+        if _evicted:
+            if started and diag['run_mode'] == 'gpu':
+                try:
+                    from integrations.service_tools.model_orchestrator import ModelOrchestrator
+                    one = len(_evicted) == 1
+                    ModelOrchestrator._tell_rerouted(None, [], message=(
+                        f"{', '.join(_evicted)} {'is' if one else 'are'} paused so "
+                        f"{preset.display_name} can use the GPU. {'It comes' if one else 'They come'} "
+                        f"back once that has been idle for a while."))
+                except Exception:
+                    logger.exception("the rerouting notice for the main model was not shown")
+            else:
+                try:
+                    from integrations.service_tools.model_lifecycle import get_model_lifecycle_manager
+                    back = get_model_lifecycle_manager().undo_swap('llm')
+                    logger.info(f"Room made for {preset.display_name} given back "
+                                f"(it does not hold the GPU); restarted: {back or 'none'}")
+                except Exception:
+                    logger.exception("the rows evicted for the main model were not given back")
+
         # ── 7b. Record what the server actually serves ──────────────
         # start_server is also True when another process's start finished
         # first, which need not be serving this preset.  The server itself
@@ -2123,18 +2158,21 @@ class LlamaConfig:
              the CPU, else the CPU); the lifecycle's wake moves it back up
              when room frees.
 
-        Never another model.  None when there is no VRAM manager, or its
-        ladder cannot be asked: the run mode is then decided as before."""
+        Never another model.  Returns (mode, evicted): ``mode`` None when there
+        is no VRAM manager, or its ladder cannot be asked (the run mode is then
+        decided as before); ``evicted``, the names of the rows evicted for it,
+        which auto_setup tells the person of, or gives back (rv_323n F3)."""
+        evicted = []
         vm = self._get_vram_manager()
         if vm is None:
-            return None
+            return None, evicted
 
         def room_mb():
             return int(main_llm_room_gb(vm, serving) * 1024)
 
         room = room_mb()
         if preset.size_mb <= room:
-            return 'gpu'
+            return 'gpu', evicted
         try:
             from integrations.service_tools.model_lifecycle import get_model_lifecycle_manager
             lifecycle = get_model_lifecycle_manager()
@@ -2145,6 +2183,9 @@ class LlamaConfig:
         while lifecycle is not None and preset.size_mb > room:
             if not lifecycle.request_swap('llm', 'gpu'):
                 break
+            # request_swap queues the row it evicted, last, for its restoration.
+            evicted += [e.get('name') for e in list(getattr(lifecycle, '_swap_queue', ()))[-1:]
+                        if e.get('evicted_for') == 'llm']
             try:
                 vm.refresh_gpu_info(force=True)
             except Exception:
@@ -2157,7 +2198,7 @@ class LlamaConfig:
         if preset.size_mb <= room:
             logger.info(f"Room made for {preset.display_name}: {room} MiB for its "
                         f"{preset.size_mb} MiB")
-            return 'gpu'
+            return 'gpu', evicted
         try:
             from integrations.service_tools.vram_manager import LLM_BUDGET_KEY
             mode = vm.suggest_offload_mode(LLM_BUDGET_KEY, need='async', running=serving,
@@ -2165,10 +2206,10 @@ class LlamaConfig:
         except Exception as e:
             logger.info(f"The run-mode ladder could not be asked for "
                         f"{preset.display_name} ({e}); its mode is decided as before")
-            return None
+            return None, evicted
         logger.info(f"{preset.display_name} needs {preset.size_mb} MiB and has {room} MiB "
                     f"on the card: it starts in run mode {mode!r}, never as another model")
-        return mode
+        return mode, evicted
 
     def _download_mmproj_only(self, preset: ModelPreset) -> bool:
         """Download just the vision projector (mmproj) for a model.
@@ -4343,8 +4384,8 @@ class LlamaConfig:
 
           'ours'     kept: server_status.json records it as Nunba's own start
                      (_nunba_started_record), the OS socket table shows that
-                     PID listening on the port (_port_listener_pids), and it
-                     serves ``preset``'s file.  Both checks, because the
+                     PID listening on the port (_port_listener_pids) or cannot
+                     be read, and it serves ``preset``'s file.  Both checks, because the
                      record lives in the home folder and any LlamaConfig in
                      any process writes it for its own start, a test's too:
                      the PID says whose start it is, and the model keeps a
@@ -4364,7 +4405,12 @@ class LlamaConfig:
         record = self._nunba_started_record(port)
         own = record.get('pid') if record else None
         served = self.serving_model_file(port)
-        if own and listeners and own in listeners:
+        # A socket table that cannot be read (macOS without root: psutil's
+        # net_connections needs it) says nothing about whose server it is, so
+        # the record and the served file decide: cannot tell is never "another
+        # program's" (rv_323n F1; HARTOS model_lifecycle._llm_port_released
+        # reads it the same way).
+        if own and (listeners is None or own in listeners):
             if not served:
                 served = next((p.file_name for p in MODEL_PRESETS
                                if p.display_name == record.get('model')), None)

@@ -3535,10 +3535,13 @@ def _run_chat_turn(data):
             llm_missing = any(m['model_type'] == 'llm' for m in missing_models)
 
             if llm_missing:
-                # LLM not loaded — try auto_load before giving up
-                llm_entry_obj = orch.auto_load('llm')
-                if llm_entry_obj and llm_entry_obj.loaded:
-                    logger.info(f'LLM auto-loaded on first chat: {llm_entry_obj.id}')
+                # LLM not loaded — start the saved choice before giving up, as
+                # main.py's boot does (LlamaConfig.start_server: one place decides
+                # the main model; auto_load('llm') picked by free VRAM and saved
+                # that pick as the choice, #323 rv_323n)
+                from llama.llama_config import LlamaConfig
+                if LlamaConfig().start_server():
+                    logger.info('Main model started on first chat')
                     missing_models = [m for m in missing_models if m['model_type'] != 'llm']
                     llm_missing = False
 
@@ -4242,10 +4245,17 @@ def _run_chat_turn(data):
             'Firing ensure_loaded_async + starting-up stub.'
         )
         try:
-            from models.orchestrator import get_orchestrator
-            get_orchestrator().ensure_loaded_async('llm', caller=f'chat:{user_id}')
+            # The saved choice, on its own thread so this answer goes out now,
+            # as main.py's boot starts it (LlamaConfig.start_server: one place
+            # decides the main model; ensure_loaded_async('llm') picked by free
+            # VRAM and saved that pick as the choice, #323 rv_323n).
+            import threading as _threading
+
+            from llama.llama_config import LlamaConfig
+            _threading.Thread(target=lambda: LlamaConfig().start_server(), daemon=True,
+                              name='main-model-start').start()
         except ImportError:
-            logger.warning('Orchestrator unavailable — cannot auto-start LLM')
+            logger.warning('LlamaConfig unavailable — cannot auto-start LLM')
         return jsonify({
             'text': (
                 "Starting the local AI engine for you now. "
