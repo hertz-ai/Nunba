@@ -106,8 +106,8 @@ del _md_safe
 # HARTOS spawns child interpreters two ways:
 #   • supervisors (hevolveai_supervisor, …) run a snippet via
 #     ``subprocess.run([<python>, '-c', <code>])``;
-#   • ToolWorker/gpu_worker (TTS, Whisper STT, MiniCPM VLM),
-#     diarization_service and vision_service run a module via
+#   • ToolWorker/gpu_worker (TTS, Whisper STT, MiniCPM VLM, speaker turns)
+#     and vision_service run a module via
 #     ``[<python>, '-u', '-m', <module>, *args]`` (and ``-m pip`` for
 #     runtime installs).
 #
@@ -4843,7 +4843,7 @@ def _import_main_app():
         import __main__
         __main__.broadcast_sse_event = main_module.broadcast_sse_event
 
-    # Start background services (TTS warm-up, vision, diarization, langchain)
+    # Start background services (TTS warm-up, vision, langchain)
     # main.py's if __name__=='__main__' block doesn't run when imported as module
     if hasattr(main_module, 'start_background_services'):
         threading.Thread(

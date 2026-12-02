@@ -2178,7 +2178,14 @@ def voice_diarize():
             with wave.open(tmp.name, 'rb') as wf:
                 sr = wf.getframerate()
                 frames = wf.readframes(wf.getnframes())
-                audio_data = np.frombuffer(frames, dtype=np.int16)
+                audio_data = np.frombuffer(frames, dtype=np.int16).reshape(
+                    -1, wf.getnchannels())
+
+        # One channel: a stereo clip is read as one column per channel, and
+        # its bytes reached the worker interleaved, as twice the samples of
+        # one track (HARTOS rv_c3 N2).  The channels are mixed down.
+        if audio_data.ndim > 1:
+            audio_data = audio_data.mean(axis=1).astype(np.int16)
 
         # Resample to 16kHz if needed (the speech worker takes 16kHz mono)
         if sr != 16000:

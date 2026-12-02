@@ -6417,7 +6417,6 @@ def _langchain_watchdog():
 
 
 _vision_service = None  # Global VisionService instance (accessed by chatbot_routes)
-_diarization_service = None  # Global DiarizationService instance
 
 
 def _start_vision_service():
@@ -6458,30 +6457,10 @@ def _start_vision_service():
         logging.warning(f"VisionService failed to start: {e}")
 
 
-def _start_diarization_service():
-    """Start the DiarizationService in a daemon thread if whisperx available."""
-    global _diarization_service
-    from core.optional_import import optional_import
-    _amod = optional_import(
-        'integrations.audio',
-        reason='HARTOS speaker diarization (whisperx sidecar)',
-    )
-    if _amod is None:
-        return
-    try:
-        _diarization_service = _amod.DiarizationService(
-            port=int(os.environ.get('HEVOLVE_DIARIZATION_PORT', 8004)),
-        )
-        _diarization_service.start()
-        logging.info("DiarizationService starting (sidecar)")
-    except Exception as e:
-        logging.warning(f"DiarizationService failed to start: {e}")
-
-
 _bg_services_started = False
 
 def start_background_services():
-    """Start all background services: LangChain, vision, diarization, TTS warm-up.
+    """Start all background services: LangChain, vision, TTS warm-up.
 
     Called from both `python main.py` (direct) and `app.py` (frozen exe import).
     Guarded — only runs once per process.
@@ -6627,9 +6606,9 @@ def start_background_services():
     except Exception as e:
         logging.debug(f"Streaming STT server skipped: {e}")
 
-    # Start DiarizationService (speaker diarization sidecar) in daemon thread
-    diarization_thread = threading.Thread(target=_start_diarization_service, daemon=True)
-    diarization_thread.start()
+    # Who spoke when is HARTOS's speaker-turns worker (C3), started on need by
+    # the open mic; the whisperx diarization sidecar started here is deleted
+    # (HARTOS rv_c3 F1: no install shipped whisperx, no client used :8004).
 
     # Warm-up TTS engine in background with user's preferred language
     # so the correct GPU engine (Indic Parler, CosyVoice3, Chatterbox Turbo)

@@ -28,13 +28,13 @@ import routes.chatbot_routes as cr  # noqa: E402
 pytestmark = pytest.mark.timeout(30)
 
 
-def _wav(seconds, rate=16000):
+def _wav(seconds, rate=16000, channels=1):
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as w:
-        w.setnchannels(1)
+        w.setnchannels(channels)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(b'\x00\x10' * int(seconds * rate))
+        w.writeframes(b'\x00\x10' * int(seconds * rate) * channels)
     return buf.getvalue()
 
 
@@ -91,6 +91,14 @@ def test_one_voice_does_not_stop_the_mic(route):
 def test_another_rate_is_heard_at_16_khz(route):
     client, seen, _answer = route
     assert _post(client, _wav(1.0, rate=48000)).status_code == 200
+    assert seen['counted'] == [1 * 2 * 16000]
+
+
+def test_a_stereo_clip_is_counted_as_one_mono_channel(route):
+    """rv_c3 N2.  RED at 6874d5b8: the two channels reached the worker
+    interleaved, as twice the samples of one voice track."""
+    client, seen, _answer = route
+    assert _post(client, _wav(1.0, channels=2)).status_code == 200
     assert seen['counted'] == [1 * 2 * 16000]
 
 
