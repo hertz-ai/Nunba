@@ -22,7 +22,15 @@ Now:
 
 The network is stubbed: check_server_type decides what each port answers and
 requests.get answers /v1/models with the path llama-server reports.
+
+#323 (owner 12-02, "llama config shd have the model it last started"): a
+server on the main port is this machine's own only when server_status.json
+records it as Nunba's start and the OS socket table shows that PID listening
+there (LlamaConfig._keep_main_server).  ``ours=True`` writes that record and
+doubles the socket table; otherwise the table is doubled empty, so no test
+here reads the real one.
 """
+import json
 import time
 import types
 from unittest.mock import MagicMock, patch
@@ -83,13 +91,23 @@ def cfg(tmp_path, monkeypatch):
     return c
 
 
+OURS_PID = 4242
+
+
 def _run(c, *, main_answers, start_returns, served_index=None, scan_after_wait=None,
-         model_index=DOWNGRADE, on_start=None):
+         model_index=DOWNGRADE, on_start=None, ours=False):
     """Run auto_setup.  ``main_answers`` is the sequence the main port gives
     check_server_type (the last repeats); ``served_index`` is the preset
-    /v1/models names (None: no answer)."""
+    /v1/models names (None: no answer); ``ours``: the server on the main port
+    is Nunba's own start of that preset (its record and its listener)."""
     answers = list(main_answers)
     asked_ports = []
+    if ours:
+        c.server_status_file.write_text(json.dumps({
+            'running': True, 'pid': OURS_PID, 'port': MAIN_PORT, 'started_by': 'Nunba',
+            'model': MODEL_PRESETS[served_index].display_name}), encoding='utf-8')
+    listeners = [types.SimpleNamespace(pid=OURS_PID, status='LISTEN',
+                                       laddr=types.SimpleNamespace(port=MAIN_PORT))] if ours else []
 
     def server_type(port):
         asked_ports.append(port)
@@ -108,6 +126,7 @@ def _run(c, *, main_answers, start_returns, served_index=None, scan_after_wait=N
         saves.append(dict(c.config))
 
     with patch.object(c, 'check_server_type', side_effect=server_type), \
+         patch('core.resource_governor._listen_rows', return_value=listeners), \
          patch.object(lc.requests, 'get', side_effect=models), \
          patch.object(lc, 'scan_existing_llm_endpoints',
                       side_effect=lambda *a, **k: scan_after_wait), \
@@ -122,14 +141,15 @@ def _run(c, *, main_answers, start_returns, served_index=None, scan_after_wait=N
 
 
 def test_a_main_port_server_still_loading_is_waited_for_and_reused(cfg):
-    """The 11:55 case: 503 "Loading model" twice, then serving.  Setup waits,
-    the scan finds it, nothing is diagnosed or started, the choice stays."""
+    """The 11:55 case: Nunba's own 4B answers 503 "Loading model" twice, then
+    serves.  Setup waits, the scan finds it, nothing is diagnosed or started,
+    the choice stays."""
     loading = (ServerType.EXTERNAL_LLAMA, {'status': 'loading'})
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     existing = {'name': 'llama.cpp', 'base_url': f'http://127.0.0.1:{MAIN_PORT}'}
     result, _, saves, diagnose, start = _run(
         cfg, main_answers=[loading, loading, serving], start_returns=True,
-        served_index=SAVED, scan_after_wait=existing, model_index=None)
+        served_index=SAVED, scan_after_wait=existing, model_index=None, ours=True)
     assert result['diagnosis']['action'] == 'reuse_existing'
     diagnose.assert_not_called()
     start.assert_not_called()
@@ -244,20 +264,24 @@ def test_a_start_reads_the_run_mode_and_a_served_start_keeps_it(cfg):
     assert saves and saves[-1].get('use_gpu') is False
 
 
-def test_reusing_this_machines_server_keeps_its_model_as_the_choice(cfg):
-    """P2: the saved choice is the 2B (the state ~/.nunba/llama_config.json was
-    left in at 11:55), the main port serves the 4B, setup reuses it.  Before:
-    the early return never recorded the served model, so the next cold start
-    loaded the 2B."""
+def test_a_server_found_serving_never_writes_the_choice(cfg):
+    """P2 (review of 6d332d89) healed the choice from whatever served on the
+    main port.  #323 reverses that (owner 12-02: "llama config shd have the
+    model it last started"; live 12-02 a stray Qwen3-VL-2B on :8080 was saved
+    as the choice this way).  The saved choice is the 2B and the main port
+    serves a 4B Nunba's record does not name: it is not reused, the choice
+    stays the 2B, and the 2B is what starts."""
     cfg.config['selected_model_index'] = DOWNGRADE
+    cfg.config['first_run'] = False
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     existing = {'name': 'llama.cpp', 'base_url': f'http://127.0.0.1:{MAIN_PORT}'}
-    result, _, saves, _, _ = _run(cfg, main_answers=[serving], start_returns=True,
-                                  served_index=SAVED, scan_after_wait=existing,
-                                  model_index=None)
-    assert result['diagnosis']['action'] == 'reuse_existing'
-    assert cfg.config['selected_model_index'] == SAVED
-    assert saves[-1]['selected_model_index'] == SAVED
+    result, _, saves, _, start = _run(cfg, main_answers=[serving], start_returns=True,
+                                      served_index=SAVED, scan_after_wait=existing,
+                                      model_index=None)
+    assert result['diagnosis']['action'] != 'reuse_existing'
+    assert start.call_args.kwargs.get('model_preset') is MODEL_PRESETS[DOWNGRADE]
+    assert cfg.config['selected_model_index'] == DOWNGRADE
+    assert all(s.get('selected_model_index') == DOWNGRADE for s in saves)
 
 
 def test_reusing_another_programs_server_records_no_choice(cfg):
@@ -293,7 +317,7 @@ def test_a_serving_4b_the_scan_missed_keeps_its_own_memory(cfg):
     serving = (ServerType.EXTERNAL_LLAMA, {'status': 'ok'})
     _, _, _, _, start = _run(
         cfg, main_answers=[serving], start_returns=True, served_index=SAVED,
-        scan_after_wait=None, model_index=SAVED)
+        scan_after_wait=None, model_index=SAVED, ours=True)
     asked = start.call_args.kwargs.get('model_preset')
     assert asked is MODEL_PRESETS[SAVED], (
         f'the 4B was swapped for {getattr(asked, "display_name", asked)!r} over '
