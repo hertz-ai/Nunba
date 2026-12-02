@@ -270,9 +270,10 @@ def test_preferred_engine_supports_language(lang):
     prefs = _FALLBACK_LANG_ENGINE_PREFERENCE[lang]
     first = prefs[0]
     caps = _FALLBACK_ENGINE_CAPABILITIES[first]
-    # English is special (en is in multiple engines)
-    if lang == 'en':
-        assert 'en' in caps['languages']
-    else:
-        assert lang in caps['languages'], \
-            f"Engine {first} doesn't support {lang} but is first choice"
+    # An engine lists base codes.  A region-coded row (en-IN: Indian
+    # English, spoken by an engine that lists 'en') is checked by its base
+    # language, as the ladder itself reads it (_normalize_lang).
+    from tts.tts_engine import _normalize_lang
+    assert (lang in caps['languages']
+            or _normalize_lang(lang) in caps['languages']), \
+        f"Engine {first} doesn't support {lang} but is first choice"

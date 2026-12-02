@@ -175,9 +175,14 @@ def test_load_neutts_air_spawns_its_worker():
     spec = ENGINE_REGISTRY['neutts_air']
     fake_mod = SimpleNamespace(**{spec.tool_worker_attr: worker})
     entry = _entry('tts-neutts-air')
+    # The weights patch first: patch() finds its target through
+    # importlib.import_module, which the next line replaces.
     with patch('tts.tts_engine.TTSEngine', return_value=engine), \
+            patch('tts.package_installer._download_model_weights',
+                  return_value=(True, 'Already downloaded')) as weights, \
             patch('importlib.import_module', return_value=fake_mod):
         assert TTSLoader().load(entry, 'gpu') is True
+    weights.assert_called_once_with(_te.BACKEND_NEUTTS_AIR)
     worker._get_or_start.assert_called_once()
     assert entry.loaded is True
     assert entry.device == 'cuda'

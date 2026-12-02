@@ -297,6 +297,29 @@ describe('the live player', () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
+  it('a face cut short of its reply says how far it got, so the rest is heard (critic review 29 Nov)', async () => {
+    // The model evicted or failed mid-reply: 3 s of a 10 s reply arrived and played out.
+    fetchWith(streamOf([new Uint8Array(30)], {failAfter: 1}));
+    const onEnd = jest.fn();
+    const {v} = start({onEnd}, 10);
+    await flush(30);
+    v.dispatchEvent(new Event('playing'));
+    v.currentTime = 3;
+    v.dispatchEvent(new Event('ended'));
+    expect(onEnd).toHaveBeenCalledWith({natural: true, playedS: 3, cut: true});
+  });
+
+  it('a face that played to its own length is not cut', async () => {
+    fetchWith(streamOf([new Uint8Array(30)]));
+    const onEnd = jest.fn();
+    const {v} = start({onEnd}, 4);
+    await flush(30);
+    v.dispatchEvent(new Event('playing'));
+    v.currentTime = 3.8; // within CUT_SLACK_S of 4 s: the last block's rounding
+    v.dispatchEvent(new Event('ended'));
+    expect(onEnd).toHaveBeenCalledWith({natural: true, playedS: 3.8, cut: false});
+  });
+
   it('a stream that ends with nothing playable is heard instead', async () => {
     fetchWith(streamOf([]));
     const onFail = jest.fn();

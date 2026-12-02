@@ -28,6 +28,9 @@ const TYPES = [
 const RATE_KEY = 'nunba_avatar_rate';
 export const NO_DATA_S = 8;
 export const MAX_START_WAIT_S = 6;
+/** A face that stops this far or more before its reply's own length was cut (the model
+ * evicted or failed mid-reply); less is the stream's last block rounding. */
+export const CUT_SLACK_S = 0.5;
 
 let current = null; // the one live reply
 
@@ -75,8 +78,10 @@ export function stopLiveAvatar() {
  * goes into the video element's src (React state), then attach() feeds the stream and runs
  * playback. Exactly one callback runs once attached: onEnd when the reply played to its end
  * (or as far as it arrived), onFail when nothing of it could be played (the caller plays the
- * reply's audio instead), onStop when stop() ended it first. onEnd gets {natural}: true when
- * the element reached its 'ended' (its own onEnded handler runs too).
+ * reply's audio instead), onStop when stop() ended it first. onEnd gets {natural, playedS,
+ * cut}: natural is true when the element reached its 'ended' (its own onEnded handler runs
+ * too); playedS is how far the reply was seen; cut is true when the stream ended CUT_SLACK_S
+ * or more before the reply's own length (the caller then says the rest from playedS).
  */
 export function startLiveAvatar({streamUrl, seconds}) {
   if (!streamUrl || !window.MediaSource) return null;
@@ -109,6 +114,10 @@ export function startLiveAvatar({streamUrl, seconds}) {
     player.active = false;
     if (timer) clearInterval(timer);
     timer = null;
+    // How far the reply was seen; `cut` when its stream ended well short of the reply's own
+    // length (the model evicted or failed mid-reply): the caller then says the rest.
+    const playedS = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const cut = played && totalS > 0 && playedS < totalS - CUT_SLACK_S;
     if (video) {
       video.pause();
       video.muted = true; // the element goes back to the (silent) idle video
@@ -120,7 +129,7 @@ export function startLiveAvatar({streamUrl, seconds}) {
     URL.revokeObjectURL(url);
     if (current === player) current = null;
     const cb = callbacks[which] || (which === 'onStop' && !player.attached ? player.onEarlyStop : null);
-    if (cb) cb({natural: endedNaturally});
+    if (cb) cb({natural: endedNaturally, playedS, cut});
   };
 
   const player = {
