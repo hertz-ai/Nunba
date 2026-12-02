@@ -1330,7 +1330,7 @@ def tts_synthesize():
         # Support both 'voice' and 'voice_id' for backwards compatibility
         voice = data.get("voice") or data.get("voice_id")
         speed = float(data.get("speed", 1.0))
-        language = data.get("language")  # Auto-routes to correct TTS engine
+        language = _named_language(data.get("language"))  # routes to the engine for it
 
         if not text:
             return jsonify({"error": "No text provided"}), 400
@@ -1377,6 +1377,48 @@ def tts_synthesize():
                 download_name="speech.wav"
             )
         else:
+            # No audio.  When the ladder knows why (voices demoted, out of
+            # GPU memory, failed on this line) that is "no voice available
+            # right now", which the caller can show and retry later, not a
+            # server fault.  Live 28 Nov 2026: Japanese answered a bare 500
+            # "Synthesis failed" while the log held the whole reason.
+            lang = language or detect_language(text)
+            set_aside = []
+            reason = ''
+            try:
+                from tts.tts_engine import why_no_voice
+                set_aside, reason = why_no_voice(lang)
+            except Exception:
+                logger.debug("tts_synthesize: no set-aside reason",
+                             exc_info=True)
+            # Only voices kept out beforehand (demoted, no GPU memory) make
+            # this "no voice available".  A voice that was tried on this
+            # very line and failed is a fault, and stays a 500: a bug in
+            # the one ready voice must not read as "nothing installed"
+            # (review of 83e0259e).
+            # A language no voice on this machine can speak at all (its own
+            # empty row: Serbian, Kashmiri, Sinhala) has nothing set aside
+            # either, and is "no voice available" too, not a fault (review
+            # of 873fee00: it answered 500 "Synthesis failed").
+            try:
+                from tts.tts_engine import _capable_backends_for
+                if not _capable_backends_for(lang):
+                    return jsonify({"error": "No voice available",
+                                    "language": lang,
+                                    "reason": ("no voice on this device "
+                                               f"speaks '{lang}'"),
+                                    "set_aside": [],
+                                    "spoken_text": spoken}), 503
+            except Exception:
+                logger.debug("tts_synthesize: capable lookup failed",
+                             exc_info=True)
+            if set_aside and all(
+                    e.get('why') in ('demoted', 'vram') for e in set_aside):
+                return jsonify({"error": "No voice available",
+                                "language": lang,
+                                "reason": reason,
+                                "set_aside": set_aside,
+                                "spoken_text": spoken}), 503
             return jsonify({"error": "Synthesis failed",
                             "spoken_text": spoken}), 500
 
@@ -1729,6 +1771,15 @@ KIDS_VOICE_MAP = {
 }
 
 
+def _named_language(value):
+    """The language a caller named, or None.  Only a non-blank string names
+    one: a number or a blank reached the engine as a language, raised in
+    the segmenter, and was then kept as the shared engine's language."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def tts_kids_quick():
     """
     POST /api/social/tts/quick
@@ -1744,6 +1795,9 @@ def tts_kids_quick():
         data = request.get_json() or {}
         text = data.get("text", "").strip()
         voice = data.get("voice", "kids-friendly")
+        # The language the caller names picks the voice, as on /tts/synthesize;
+        # left out, the engine's own choice stands.
+        language = _named_language(data.get("language"))
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1773,7 +1827,7 @@ def tts_kids_quick():
         def _kids_worker():
             try:
                 _kids_box['path'] = synthesize_text(
-                    text, voice=mapped_voice, speed=speed)
+                    text, voice=mapped_voice, speed=speed, language=language)
             except Exception as _e:
                 _kids_box['err'] = str(_e)
             finally:
@@ -1797,8 +1851,15 @@ def tts_kids_quick():
             def _piper_worker():
                 try:
                     from tts.piper_tts import synthesize_text as _piper_synth
+                    from tts.piper_tts import voice_for_lang as _piper_voice
+                    # The named language picks Piper's voice too.  Piper has
+                    # none for some languages (Tamil): voice_for_lang
+                    # raises, and the card gets the "warming up" answer below
+                    # instead of the words read in an English voice.
                     _kids_box2['path'] = _piper_synth(
-                        text, voice_id=None, speed=speed)
+                        text,
+                        voice_id=_piper_voice(language) if language else None,
+                        speed=speed)
                 except Exception as _pe:
                     _kids_box2['err'] = str(_pe)
                 finally:
@@ -1857,6 +1918,9 @@ def tts_kids_submit():
         data = request.get_json() or {}
         text = data.get("text", "").strip()
         voice = data.get("voice", "kids-friendly")
+        # The language the caller names picks the voice, as on /tts/synthesize;
+        # left out, the engine's own choice stands.
+        language = _named_language(data.get("language"))
         try:
             speed = max(0.25, min(4.0, float(data.get("speed", 1.0))))
         except (ValueError, TypeError):
@@ -1878,7 +1942,8 @@ def tts_kids_submit():
 
         def _bg_synthesize():
             try:
-                audio_path = synthesize_text(text, voice=mapped_voice, speed=speed)
+                audio_path = synthesize_text(text, voice=mapped_voice, speed=speed,
+                                             language=language)
                 if audio_path and os.path.exists(audio_path):
                     import base64 as b64mod
                     with open(audio_path, 'rb') as f:
@@ -1965,10 +2030,7 @@ def voice_transcribe():
         audio_file.save(tmp.name)
         tmp.close()
 
-        from integrations.service_tools.whisper_tool import (
-            _faster_whisper_transcribe,
-            whisper_transcribe,
-        )
+        from integrations.service_tools.whisper_tool import whisper_transcribe
         # STT language resolution (fix for 2026-04-15 Romanised-Tamil
         # regression, caused by prior fix 07da0fb):
         #
@@ -1989,31 +2051,37 @@ def voice_transcribe():
         # while not forcing English on opportunistic multilingual use.
         _pref_lang = request.form.get('preferred_lang') or request.args.get('preferred_lang')
         _should_hint = bool(_pref_lang) and _pref_lang.split('-')[0].lower() not in ('', 'en', 'auto')
-        # Preferred path: in-process faster-whisper call.  Avoids the
-        # ToolWorker subprocess, which can't start under cx_Freeze on macOS
-        # (frozen binary has no `-m module` entry — single-instance guard
-        # re-fires and the worker exits 0 before the model loads).
-        _in_proc = None
-        try:
-            _in_proc = _faster_whisper_transcribe(
-                tmp.name, language=_pref_lang if _should_hint else None
-            )
-        except Exception as _fw_err:
-            logger.warning(f"In-process faster-whisper failed, falling back: {_fw_err}")
-        if _in_proc:
-            result = json.loads(_in_proc)
-        else:
-            result = json.loads(
-                whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
-                else whisper_transcribe(tmp.name)
-            )
-
-        # Sync STT model state with catalog on first successful transcribe
-        try:
-            from models.orchestrator import get_orchestrator
-            get_orchestrator().notify_loaded(ModelType.STT, 'Whisper Base (faster-whisper)', device='cpu')
-        except Exception:
-            pass
+        # ONE Whisper: the STT worker, the copy every other caller uses.
+        # This route used to decode in this process first and always, so
+        # on Windows the GPU held two 'small' models, one in Nunba.exe and
+        # one in the worker (measured 2026-11-29: 795 MiB each), and a mic
+        # turn from the page skipped the worker's post-filter and its
+        # audit-trail line.
+        #
+        # Where a build's worker cannot start at all (cx_Freeze on macOS),
+        # whisper_transcribe itself decodes in this process: that rule is
+        # HARTOS's, at the one STT entry, so every caller has it and this
+        # route keeps no second decoder.
+        result = json.loads(
+            whisper_transcribe(tmp.name, language=_pref_lang) if _should_hint
+            else whisper_transcribe(tmp.name)
+        )
+        # A decode that failed is said as a failure.  This answered 200
+        # {"success": true} with no text for a crashed worker, a timeout, a
+        # held-back start and "No STT engine available" alike (review of
+        # 713d4658, rv_stt1, R5b); a caller read that as "nothing was said".
+        if result.get('error') and not result.get('text'):
+            _failed = {'success': False, 'error': result['error']}
+            for _k in ('cause', 'transient', 'held_back', 'retry_at',
+                       'needs_key', 'key_refused'):
+                if _k in result:
+                    _failed[_k] = result[_k]
+            return jsonify(_failed), 503
+        # The catalog is told which model is loaded, and where, by the load
+        # itself (whisper_tool._get_faster_whisper_model).  This route used
+        # to add "Whisper Base, cpu" after every call, whatever had loaded
+        # (live 2026-11-29 10:58:45: stt-faster-whisper-base registered on
+        # CPU while 'small' ran on the GPU).
 
         # Emit present-tense audio perception event + evaluate audio watchers
         # A phone the owner allowed is heard as its token's user, named or
@@ -2716,9 +2784,17 @@ def chat_route():
 
 
 #: The turns running now, by (user_id, request_id), each with the outcome its
-#: run ends with: an arrival whose turn is here waits for it (_chat_turn).
+#: run ends with, the ONE copy of it that waits for that outcome, and whether
+#: a later copy was answered at once (_chat_turn).
 _RUNNING_TURNS = {}
 _RUNNING_TURNS_LOCK = threading.Lock()
+#: Turns that have answered, by (user_id, request_id): their reply, for a copy
+#: the page sends after the run ended, and until when it is kept.
+_FINISHED_TURNS = {}
+#: How long a finished reply answers a late copy of its request: the chat
+#: page's give-up on a silent chat (landing-page socialApi.js
+#: CHAT_DEADLINE_MS, 180 s), after which its retry loop sends the same id.
+_PAGE_GIVE_UP_S = 180.0
 
 
 def _chat_turn(data):
@@ -2739,19 +2815,52 @@ def _chat_turn(data):
     the id before they hand the turn here, and an id minted from the clock
     is the same for two different turns sent within one tick.  A turn with
     another id, with no id, or with an id the node does not take from a
-    client runs as before; nothing is kept once the run has answered.  The
-    turn itself is _run_chat_turn.
+    client runs as before.  The turn itself is _run_chat_turn.
+
+    At most ONE copy of a running turn waits for it; every later copy is
+    answered at once with the hold's kept line, and the run's reply then also
+    goes to the person as the agent's message (core.peer_link.crossbar_
+    publish.publish_agent_message), since by then the page has given up on
+    every earlier copy.  Measured 2026-11-26 12:14-12:17 IST: :5000 stopped
+    answering every route, health included, with 118 CLOSE_WAIT sockets,
+    each a copy waiting here after the page had gone.  And a copy that comes
+    after its run answered (the page's give-up window, _PAGE_GIVE_UP_S) gets
+    that reply at once instead of a second run: 12:12-12:17 msa3sk, v07kbv,
+    v70pq8, zt1897 and gs4kgc were re-sent after their runs ended and ran
+    again, and an open-mic final the agent had judged not for it was judged
+    again and answered.
     """
     request_id = _turn_request_id(data, str(int(time.time())))
     data = {**data, 'request_id': request_id}
     if not (has_request_context() and g.get('turn_id_from_client')):
         return _run_chat_turn(data)
     key = (str(data.get('user_id', 'guest')), request_id)
+    now = time.monotonic()
     with _RUNNING_TURNS_LOCK:
+        for old in [k for k, f in _FINISHED_TURNS.items() if f['until'] <= now]:
+            del _FINISHED_TURNS[old]
+        finished = _FINISHED_TURNS.get(key)
         running = _RUNNING_TURNS.get(key)
-        mine = running is None
+        mine = running is None and finished is None
+        waits = False
         if mine:
-            running = _RUNNING_TURNS[key] = {'done': threading.Event()}
+            running = _RUNNING_TURNS[key] = {'done': threading.Event(), 'waiting': 0,
+                                             'answered_early': False}
+        elif running is not None:
+            waits = running['waiting'] < 1
+            if waits:
+                running['waiting'] += 1
+            else:
+                running['answered_early'] = True
+    if finished is not None:
+        logger.info("[CHAT] turn received again after it answered: user_id=%s "
+                    "request_id=%s; this arrival gets that reply", *key)
+        return _reply_copy(finished['result'])
+    if not mine and not waits:
+        logger.info("[CHAT] turn received again while it runs and a copy already "
+                    "waits: user_id=%s request_id=%s; answered at once, the run's "
+                    "reply goes as the agent's message", *key)
+        return _a_copy_answered_at_once(request_id)
     if not mine:
         logger.info("[CHAT] turn received again while it runs: user_id=%s "
                     "request_id=%s; this arrival waits for that run's reply",
@@ -2773,7 +2882,45 @@ def _chat_turn(data):
     finally:
         with _RUNNING_TURNS_LOCK:
             _RUNNING_TURNS.pop(key, None)
+            if 'result' in running:
+                _FINISHED_TURNS[key] = {'result': running['result'],
+                                        'until': time.monotonic() + _PAGE_GIVE_UP_S}
+            early = running['answered_early']
         running['done'].set()
+        if early and 'result' in running:
+            _publish_the_runs_reply(running['result'], data, request_id)
+
+
+def _a_copy_answered_at_once(request_id):
+    """The answer of a copy of a running turn that does not wait for it (the
+    one copy that may wait already does): the hold's kept line, as the person
+    reads it, so the page shows it and stops sending the turn again."""
+    from core.agent_tools import held_for_another_turn_reply, held_reply_as_the_person_reads_it
+    line = held_reply_as_the_person_reads_it(held_for_another_turn_reply(kept=True))
+    return jsonify({'text': line, 'response': line, 'request_id': request_id,
+                    'agent_type': 'local', 'source': 'langchain_local',
+                    'success': True})
+
+
+def _publish_the_runs_reply(result, data, request_id):
+    """A run's reply, as the agent's message to the person: once a copy of
+    its turn was answered at once, no copy is left that the page waits on.
+    Never raises."""
+    try:
+        response, _status = _reply_and_status(result)
+        body = response.get_json(silent=True) if isinstance(response, Response) else None
+        text = (body or {}).get('text') or (body or {}).get('response')
+        if not isinstance(text, str) or not text.strip():
+            return
+        from core.peer_link.crossbar_publish import publish_agent_message
+        if not publish_agent_message(text=text, user_id=str(data.get('user_id', 'guest')),
+                                     request_id=request_id,
+                                     prompt_id=data.get('prompt_id') or data.get('agent_id')):
+            logger.warning("[CHAT] the reply of request_id %s could not be published",
+                           request_id)
+    except Exception:
+        logger.warning("[CHAT] the reply of request_id %s was not published", request_id,
+                       exc_info=True)
 
 
 def _reply_and_status(result):
@@ -2818,6 +2965,9 @@ def _run_chat_turn(data):
     # A19).  The cloud leg never has them.
     attachments = data.get('attachments')
     goal_tags = data.get('goal_tags')
+    # The create form's public/private choice, named on each creation turn
+    # like the hint above; HARTOS keeps it on the agent's record.
+    is_public = data.get('is_public')
     conversation_id = data.get('conversation_id')
     video_req = data.get('video_req', False)
     # The body's id names the turn only when a client may name one (the rule
@@ -2929,32 +3079,59 @@ def _run_chat_turn(data):
             media_mode = 'text'   # Cloud/web default
     audio_mode = media_mode in ('audio', 'video')
 
-    # ── Video mode: synchronous inline camera-frame caption ──
-    # When media_mode='video', poll the per-user frame store for the
-    # latest JPEG and prepend a "live observation" line to the user's
-    # prompt before the LLM call.  Closes the first-turn race window
-    # where VisionService's async `_description_loop` hasn't run yet
-    # and the LLM otherwise responds "I can't see anything."
+    # ── Synchronous inline camera-frame caption ──
+    # When the person's camera is live, read the per-user frame store's latest JPEG and prepend a
+    # "live observation" line to the user's prompt before the LLM call.  Closes the first-turn race
+    # where VisionService's async `_description_loop` hasn't run yet and the LLM otherwise answers
+    # "I can't see anything."  Failure non-fatal: falls through to the plain LLM call.
     #
-    # Polls up to ~1.5s (10 × 150ms) ONLY when frame store is empty;
-    # exits on iter 1 once a frame arrives.  Failure non-fatal — falls
-    # through to vanilla LLM call.
+    # The camera is the person's input in ANY mode (owner 2026-11-27, asked whether voice-mode turns
+    # with the camera on should also auto-describe it: "yes when the camera is on all the existing
+    # vision services and features shd work"; "media mode is primaryly for output and not input").
+    # media_mode chooses only how the agent answers, and the wording of the prepend.
     #
-    # Cross-OS: same flow on Windows / macOS / Linux.  Windows/Linux
-    # feed frames via existing WebSocket; macOS feeds via the new
-    # /api/vision/frame HTTP transport (commit 4f1c56ab).  Both write
-    # to the same `svc.store.put_frame()` consumed here.
-    if media_mode == 'video' and not image_url:
+    # A live camera is one with a frame younger than the store's age limit (FrameStore frame_ttl,
+    # 10 s); the store holds none while the camera is cut or refused (core.ai_sensing, which stores
+    # a No, never a Yes).  Frames reach the store from the page's WebSocket, Nunba's
+    # /api/vision/frame (the macOS page; a phone through the device link) and the ROS bridge.  No
+    # live camera: no caption and no wait.  The one wait (up to 1.5 s, 10 x 150 ms) is a VIDEO turn
+    # with no frame yet from a person who said yes to the camera (the granted consent row) and has
+    # not cut it: a stream starting (a page that opened straight into video; consent just given).
+    if not image_url:
         try:
             _svc = _get_vision_service()
             _store = getattr(_svc, 'store', None) if _svc is not None else None
-            _frame_bytes = None
-            if _store is not None:
-                for _ in range(10):
+            _frame_bytes = _store.get_frame(str(user_id)) if _store is not None else None
+            if not _frame_bytes and _store is not None and media_mode == 'video':
+                # A stream can be starting only for a person who said YES to the camera: the granted
+                # 'camera_capture' row the page's useCameraConsent reads (ConsentService), and not
+                # cut since (core.ai_sensing).  ai_sensing alone is not that: it stores only a No, so
+                # a person who never answered reads allowed and every camera-off video turn waited
+                # 1.5 s (review rv_page).
+                # This turn's agent is passed, so a grant for this agent counts as well as a
+                # blanket one (check_consent: exact, the agent's '*', then the blanket unless the
+                # person said no to this agent since), as the page's own camera state does.  The
+                # grant is filed under the same id the page sends as /chat's user_id (live 27 Nov:
+                # user 10202's blanket 'camera_capture' row).  A pure read: commit=False.
+                try:
+                    from integrations.social.consent_service import ConsentService, known_agent_id
+                    from integrations.social.models import db_session
+                    # The one agent-id normaliser every consent ask files under (rv_page DRY nit).
+                    _consent_agent = known_agent_id(prompt_id) or known_agent_id(
+                        agent_id if agent_id != 'local_assistant' else None)
+                    with db_session(commit=False) as _db:
+                        _starting = bool(ConsentService.check_consent(
+                            _db, str(user_id), 'camera_capture', agent_id=_consent_agent))
+                    if _starting:
+                        from core.ai_sensing import allowed as _sense_allowed
+                        _starting = bool(_sense_allowed('camera'))
+                except Exception:
+                    _starting = False
+                for _ in range(10 if _starting else 0):
+                    time.sleep(0.15)
                     _frame_bytes = _store.get_frame(str(user_id))
                     if _frame_bytes:
                         break
-                    time.sleep(0.15)
             if _frame_bytes:
                 import tempfile
                 with tempfile.NamedTemporaryFile(suffix='.jpg',
@@ -2982,8 +3159,11 @@ def _run_chat_turn(data):
                         # turns.  Imperative instruction + labelled
                         # OBSERVATION / USER QUESTION separator overrides
                         # that baseline.
+                        # A video turn is a video call; a voice or text turn is the same camera
+                        # but no call (review rv_page /chat: the call wording assumed one).
                         text = (
-                            "You are on a live video call with the user. "
+                            ("You are on a live video call with the user. "
+                             if media_mode == 'video' else "The user's camera is on. ") +
                             "You CAN see them through the camera right now. "
                             "Use the visual observation below to answer "
                             "their question. Do not say you cannot see.\n"
@@ -3006,9 +3186,8 @@ def _run_chat_turn(data):
                     except Exception:
                         pass
             else:
-                logger.info(
-                    f"Video mode: no frame in store for user {user_id}"
-                )
+                # Every turn with the camera off lands here: not worth an INFO line each.
+                logger.debug(f"camera caption: no live frame for user {user_id}")
         except Exception as _ve:
             logger.warning(f"Video-mode inline describe skipped: {_ve}")
 
@@ -3534,6 +3713,7 @@ def _run_chat_turn(data):
                     attachments=attachments,
                     goal_tags=goal_tags,
                     open_mic=open_mic,
+                    is_public=is_public,
                 )
                 # Surface explicit LangChain errors (guardrails, prompt injection, etc.)
                 if result.get('error') and not (result.get('text') or result.get('response')):
@@ -3802,17 +3982,16 @@ def _run_chat_turn(data):
                 logger.warning(f'LangChain pipeline unavailable, falling back to raw llama: {e}')
 
         # --- Tier 2: Fallback to raw llama-server (HARTOS Tier-1 unavailable) ---
-        # Try the 0.8B draft first, then the 4B.  The 0.8B is frequently NOT
-        # running: should_boot_draft() returning enabled is only a DECISION —
-        # the separate draft server (start_caption_server on :8081) actually
-        # comes up only when its 0.8B preset + the llama-server binary + spare
-        # VRAM are all present.  On a single-model box (e.g. 8 GB already
-        # holding the 4B + mmproj + KV + TTS) it does NOT, so :8081 isn't
-        # listening and this probe instant-fails (connection-refused, ~ms, not
-        # the 5 s timeout) straight through to the 4B.  In that state the 4B is
-        # the ONLY model — it serves chat draft+main passes AND vision caption —
-        # so a daemon mid-turn here means both tiers fail and we surface the
-        # "busy" stub below.
+        # The main model answers.  It used to try the 0.8B on :8081 first, but
+        # :8081 is the CAPTION server (start_caption_server): under 10 GB of
+        # VRAM the draft IS the main model and the 0.8B only captions (owner
+        # design, restated 2026-11-29), and on an 8 GB box the caption server
+        # IS listening there (build #15: "Caption server ready on port 8081"),
+        # so a chat would have gone to the captioning model.  HARTOS resolves
+        # the draft the same way (core.port_registry.get_local_draft_url: the
+        # main URL unless HEVOLVE_DRAFT_LLM_URL names a separate draft).  A
+        # daemon mid-turn on the main model means this tier fails too and we
+        # surface the "busy" stub below.
         # #591: keep WHY the tier failed.  It used to be logged and dropped,
         # so every failure on a live server became "busy" regardless of cause.
         _tier_error = None
@@ -3823,24 +4002,9 @@ def _run_chat_turn(data):
                 messages.insert(0, {"role": "system", "content": system_prompt})
             _payload = {"model": "local", "messages": messages, "stream": False}
 
-            # Try 0.8B draft first (port 8081) — 5s timeout, fast fallback
             response_text = ''
-            try:
-                _draft_resp = requests.post(
-                    "http://127.0.0.1:8081/v1/chat/completions",
-                    json={**_payload, "max_tokens": 200},
-                    timeout=5,
-                )
-                if _draft_resp.status_code == 200:
-                    _dr = _draft_resp.json()
-                    if 'choices' in _dr:
-                        response_text = _dr["choices"][0]["message"]["content"]
-                        logger.info(f"Tier-2 draft 0.8B responded: {response_text[:60]}...")
-            except Exception:
-                pass
-
-            # If draft didn't respond, try 4B (may be slow/stuck)
-            if not response_text and check_llama_health():
+            # The main model (may be slow/stuck)
+            if check_llama_health():
                 endpoint = get_llama_endpoint()
                 # This is a COMPLETION, so it carries the canonical LLM budget
                 # from core.http_pool rather than a local literal.  The 30s
@@ -3853,8 +4017,6 @@ def _run_chat_turn(data):
                 # shape as the HARTOS-side 15s bug fixed in 600c7301.
                 # Same constant as agentic_router / self_chat / worker_loop /
                 # mcp_server (all 120s) — no new number, no second budget.
-                # The 8081 draft probe above keeps its 5s: that one is a
-                # deliberate fast-fallback, not a completion we wait on.
                 from core.http_pool import LLM_COMPLETION_TIMEOUT
                 response = requests.post(
                     f"{endpoint}/v1/chat/completions",
@@ -5212,31 +5374,30 @@ def register_routes(app):
     app.route("/agents/<prompt_id>/post", methods=["POST"])(agent_post)
 
     # TTS audio serving — for async push playback (pupit topic)
-    # Cache the search_dirs list (perf-engineer: glob on every request is ~2ms)
-    _tts_search_dirs = None
-    _tts_search_dirs_ts = 0
 
     def tts_serve_audio(filename):
-        """Serve a TTS audio file by filename. Used by frontend after WAMP/SSE push."""
-        nonlocal _tts_search_dirs, _tts_search_dirs_ts
+        """Serve a reply's stored voice by file name. Used by frontend after WAMP/SSE push.
+
+        The folders, the name rule and the type are HARTOS core.spoken_media's: the one reader the
+        stored face is replayed through too (/avatar/live), and the one list its pruner keeps within
+        a share of the free disk.  It follows HEVOLVE_MODEL_DIR (model_storage.get_base_dir) where
+        this route's own list did not, and caches the list 30 s as this route did."""
         from pathlib import Path
 
         from flask import abort, send_file
         # Security: only serve from known dirs, no path traversal
         if '..' in filename or '/' in filename or '\\' in filename:
             abort(400)
-        # Cache search dirs for 30s — engine dirs don't change often
+        try:
+            from core.spoken_media import find_spoken_media, media_type
+            path = find_spoken_media(filename, kind='audio')
+            if path is not None:
+                return send_file(str(path), mimetype=media_type(path), conditional=True)
+        except ImportError as e:
+            logger.warning(f"tts audio: the spoken media store is not importable ({e})")
         import tempfile as _tempfile
-        import time as _t
-        now = _t.time()
-        if _tts_search_dirs is None or now - _tts_search_dirs_ts > 30:
-            _home = Path.home()
-            _tts_search_dirs = list((_home / '.hevolve' / 'models').glob('*/output'))
-            _tts_search_dirs += [
-                _home / '.nunba' / 'piper' / 'cache',
-                _home / '.nunba' / 'vibevoice' / 'cache',
-                _home / '.nunba' / 'tts_cache' / 'presynth',
-                _home / '.nunba' / 'tts_cache',
+        if filename.lower().endswith('.wav'):
+            search_dirs = [
                 # _fire_nunba_tts's synthesize_text() call can land here
                 # depending on which backend/fallback path handled the
                 # request — some write via bare tempfile.NamedTemporaryFile
@@ -5246,12 +5407,10 @@ def register_routes(app):
                 # to decode the JSON error body as audio.
                 Path(_tempfile.gettempdir()),
             ]
-            _tts_search_dirs_ts = now
-        search_dirs = _tts_search_dirs
-        for d in search_dirs:
-            path = d / filename
-            if path.is_file():
-                return send_file(str(path), mimetype='audio/wav')
+            for d in search_dirs:
+                path = d / filename
+                if path.is_file():
+                    return send_file(str(path), mimetype='audio/wav')
         abort(404)
     app.route("/tts/audio/<filename>", methods=["GET"])(tts_serve_audio)
 

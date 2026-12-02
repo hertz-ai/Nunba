@@ -646,7 +646,7 @@ def _deferred_platform_init():
     except Exception as e:
         logging.warning(f"Local subscribers bootstrap skipped: {e}")
 
-    # Subscribe to HARTOS caption server events (lazy start/stop 0.8B VLM)
+    # Subscribe to HARTOS caption server events (lazy start of the 0.8B VLM)
     try:
         from core.platform.registry import get_registry
         bus = get_registry().get('events')
@@ -659,12 +659,11 @@ def _deferred_platform_init():
                 except Exception as e:
                     logging.warning(f"Caption server start failed: {e}")
 
-            def _on_caption_stop(data):
-                try:
-                    from llama.llama_config import LlamaConfig
-                    LlamaConfig().stop_caption_server()
-                except Exception as e:
-                    logging.debug(f"Caption server stop: {e}")
+            # No 'vlm_caption.stop' subscriber: HARTOS no longer emits it.  The
+            # camera going off must not stop the shared caption server (it
+            # serves page reads and reels too); only its catalog row's unload
+            # stops it (models/orchestrator.py VLMLoader).  This handler
+            # stopped nothing anyway: a fresh LlamaConfig() has no process.
 
             def _on_consent_granted(data):
                 # The owner's yes on the consent card to setting the small
@@ -683,7 +682,6 @@ def _deferred_platform_init():
                     logging.warning(f"Caption model setup after the owner's yes failed: {e}")
 
             bus.on('vlm_caption.requested', lambda topic, data: _on_caption_requested(data))
-            bus.on('vlm_caption.stop', lambda topic, data: _on_caption_stop(data))
             bus.on('consent.granted', lambda topic, data: _on_consent_granted(data))
             logging.info("Caption server event subscribers registered")
     except Exception as e:
@@ -694,15 +692,18 @@ def _deferred_platform_init():
     # request doesn't cold-start either model.
     #
     # Why both, and why parallel:
-    #   - The draft 0.8B (port 8081) services HARTOS's draft-first
-    #     dispatcher, which expects an immediate ~300ms classifier reply
-    #     on every /chat. Without it, draft-first silently falls through
-    #     to the 4B and the user eats the full 4B latency on every "hi".
+    #   - The 0.8B (port 8081) is the low-latency vision CAPTION model, and
+    #     the smallest model, so it is up early.  It is never the chat draft.
+    #     Owner design (2026-11-29): a separate draft is 2B to half the main
+    #     model and only at >= 10 GB VRAM; under that the main model is the
+    #     draft.  Today nothing starts a separate draft: HARTOS
+    #     core.port_registry.get_local_draft_url answers the main URL unless
+    #     HEVOLVE_DRAFT_LLM_URL is set.
     #   - The main 4B (port 8080) services the full agentic path
     #     (LangChain + autogen tool calls). Lazy-starting it on first
     #     chat adds ~8-15s of cold-start on top of LangChain setup.
     #   - Each model has its OWN mmproj file — mmproj-Qwen3.5-0.8B-F16.gguf
-    #     for the draft and mmproj-Qwen3.5-4B-F16.gguf for the main.
+    #     for the caption model and mmproj-Qwen3.5-4B-F16.gguf for the main.
     #     The installer.get_mmproj_path(preset) resolver inside
     #     start_server / start_caption_server handles the preset-specific
     #     download + path independently, so booting both in parallel
@@ -712,7 +713,10 @@ def _deferred_platform_init():
     #     blocks the Flask app thread.
     #
     # Env var overrides; otherwise LlamaConfig.should_boot_draft() decides
-    # based on VRAMManager (≥8GB → dual, 4-6GB → main only, ≤2GB → single 0.8B).
+    # (LlamaConfig._decide_draft_boot: CUDA and >= 1 GB free, and either
+    # >= 10 GB total or 8–10 GB English with a Kokoro/Piper voice → also
+    # pre-start the 0.8B caption server).  The gate is unchanged; only the
+    # labels say what it starts.
     _draft_env = os.environ.get('HEVOLVE_DRAFT_FIRST', '').strip()
     # Accept BOTH env var names so pytest fixtures using either spelling
     # toggle eager-LLM-boot correctly.  Historically the flag migrated
@@ -738,27 +742,54 @@ def _deferred_platform_init():
             _boot_draft = True  # safe default if detection fails
 
     _boot_main = _main_env != '0' if _main_env else True
+    if not _boot_main:
+        # Said before this thread started, and no boot follows: closed here.
+        _close_chat_model_boot(False)
 
-    if _boot_draft:
-        def _boot_draft_server():
+    def _boot_caption_server():
+        """Start the 0.8B caption server through the orchestrator: its catalog row
+        (vlm-qwen08b) and that row's loader, so the row's fit check decides and the
+        catalog knows the server is up.  Only when no orchestrator answers is the
+        raw start used, as before."""
+        port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
+        try:
             try:
-                from llama.llama_config import LlamaConfig
-                port = int(os.environ.get('HEVOLVE_VLM_CAPTION_PORT', 8081))
-                ok = LlamaConfig().start_caption_server(port=port)
-                if ok:
-                    logging.info(f"Draft server (0.8B) ready on port {port}")
-                else:
-                    logging.warning(
-                        "Draft server failed to start — chat draft-first will "
-                        "fall through to the 4B main model")
+                from integrations.service_tools.model_orchestrator import get_orchestrator
+                orch = get_orchestrator()
             except Exception as e:
-                logging.warning(f"Draft server boot failed: {e}")
+                logging.warning(f"Caption server (0.8B): no orchestrator ({e}); raw start")
+                orch = None
+            if orch is not None:
+                entry = orch.load('vlm-qwen08b')
+                ok = bool(entry is not None and entry.loaded)
+            else:
+                from llama.llama_config import LlamaConfig
+                ok = LlamaConfig().start_caption_server(port=port)
+            if ok:
+                logging.info(f"Caption server (0.8B) pre-started at boot on port {port}")
+            else:
+                logging.warning(
+                    "Caption server (0.8B) pre-start at boot did not start it (no "
+                    "room, or it failed) — it is tried again on the vision "
+                    "service's first request")
+        except Exception as e:
+            logging.warning(f"Caption server (0.8B) pre-start at boot failed: {e}")
 
-        threading.Thread(target=_boot_draft_server, daemon=True,
-                         name='draft-server-boot').start()
+    # The 0.8B is the vision caption model and the smallest model, up early (owner
+    # 2026-11-29: "the smallest model we start early for even having any intelligence at
+    # all").  Where the draft gate above says yes, it starts beside the main model, as
+    # before.  Where it says no - its language and voice rules were for the 0.8B as a
+    # speculative draft, which it no longer is - it starts right after the main model is up
+    # (the main boot thread below), when the fit check sees the main model's real use and
+    # so never squeezes it off the GPU.  HEVOLVE_DRAFT_FIRST=0 still turns it off.
+    _caption_after_main = (not _boot_draft) and _draft_env != '0'
+    if _boot_draft:
+        threading.Thread(target=_boot_caption_server, daemon=True,
+                         name='caption-server-boot').start()
 
     if _boot_main:
         def _boot_main_server():
+            _served = False
             try:
                 from llama.llama_config import LlamaConfig
                 cfg = LlamaConfig()
@@ -790,8 +821,11 @@ def _deferred_platform_init():
                     except Exception:
                         pass
                 if _already_running:
+                    # The server is up: measured free VRAM already shows it.
+                    _served = True
                     return
                 ok = cfg.start_server()
+                _served = bool(ok)
                 if ok:
                     logging.info(
                         f"Main LLM server ready on port {main_port} "
@@ -802,12 +836,91 @@ def _deferred_platform_init():
                         "first /chat request will cold-start it")
             except Exception as e:
                 logging.warning(f"Main LLM boot failed: {e}")
+            finally:
+                # Whatever happened above, what boot said is closed once.
+                _close_chat_model_boot(_served)
+                if _served and _caption_after_main:
+                    threading.Thread(target=_boot_caption_server, daemon=True,
+                                     name='caption-server-boot').start()
 
         threading.Thread(target=_boot_main_server, daemon=True,
                          name='main-llm-boot').start()
+        # From here the boot thread closes it (its finally).
+        _chat_model_boot['handed_over'] = True
 
-threading.Thread(target=_deferred_platform_init, daemon=True,
-                 name='platform-init').start()
+
+
+def _say_chat_model_boot() -> bool:
+    """Tell the VRAM manager a chat model start is coming, on this thread,
+    before any boot thread exists: the voice warm-up and the face ask for
+    GPU room seconds before the chat model's server is up (28 Nov 2026
+    19:51 IST: a 3.8 GB voice took the room six seconds ahead of it).
+    True when it was said, and then _close_chat_model_boot is owed once."""
+    eager = (os.environ.get('HEVOLVE_EAGER_LLM', '').strip()
+             or ('0' if os.environ.get('NUNBA_DISABLE_LLAMA_AUTOSTART') == '1'
+                 else ''))
+    if eager == '0':
+        return False
+    try:
+        from llama.llama_config import LlamaConfig
+        cfg = LlamaConfig()
+        said = bool(cfg.say_where_the_chat_model_goes())
+        if said:
+            # The close uses the config that said it: it never has to build
+            # one, so a build that fails later cannot lose the close.
+            _chat_model_boot['config'] = cfg
+        return said
+    except Exception:
+        logging.warning("chat model placement not said at boot: no GPU room "
+                        "is held for it until its own start says so",
+                        exc_info=True)
+        return False
+
+
+def _close_chat_model_boot(served: bool) -> None:
+    """Close what _say_chat_model_boot said, once: the first caller closes
+    it, every later call does nothing."""
+    with _chat_model_boot_lock:
+        owed, _chat_model_boot['owed'] = _chat_model_boot['owed'], False
+    if not owed:
+        return
+    try:
+        _chat_model_boot['config']._chat_model_start_ended(served)
+    except Exception:
+        logging.warning("chat model boot hold not closed by its config; "
+                        "telling the manager directly", exc_info=True)
+        # The count of starts under way must come back down whatever failed
+        # above, or the room stays held for the session (rv_stt3 on
+        # 888b61c0).  Told as not started: nothing is known of where it
+        # landed, and measured free VRAM shows a model that did load.
+        try:
+            from integrations.service_tools.vram_manager import vram_manager
+            vram_manager.llm_start_ended(False)
+        except Exception:
+            logging.warning("chat model boot hold not closed", exc_info=True)
+
+
+def _platform_init_then_close_boot():
+    """_deferred_platform_init, and if it ends without having handed the
+    boot say to the chat model's boot thread (it raised first, or does not
+    boot one), the say is closed here: no hold outlives its start."""
+    try:
+        _deferred_platform_init()
+    finally:
+        if not _chat_model_boot['handed_over']:
+            _close_chat_model_boot(False)
+
+
+_chat_model_boot_lock = threading.Lock()
+_chat_model_boot = {'owed': False, 'handed_over': False, 'config': None}
+_chat_model_boot['owed'] = _say_chat_model_boot()
+
+try:
+    threading.Thread(target=_platform_init_then_close_boot, daemon=True,
+                     name='platform-init').start()
+except Exception:
+    _close_chat_model_boot(False)
+    raise
 
 # CORS is handled manually via the after_request handler and handle_preflight
 # below. This avoids duplicate/conflicting headers from flask-cors CORS() init.
@@ -2305,6 +2418,42 @@ def harthash():
     return jsonify(build_identity())
 
 
+@app.route('/avatar/idle/<prompt_id>.mp4', methods=["GET"])
+@require_local_token_or_device
+def avatar_idle_face(prompt_id):
+    """An agent's idle face: 60 s of silence spoken by its portrait, made by the live face's own
+    model (HARTOS integrations/service_tools/avatarforcing_idle; owner 27 Nov "60 seconds of idle
+    video using the same no volume audio that is used in central").  The agent list carries this
+    link as the agent's idle filler.  Keyed by AGENT (review hartos-17 I1): this machine and the
+    local token see any agent's; an allowed phone only an agent the list shows its user (the
+    listing's own rule, core.prompt_files.agent_account); anything else is answered as a clip
+    that does not exist.  The file name is built here from the agent's avatar, never from the
+    caller's text."""
+    if not _re.fullmatch(r'\d{1,20}', prompt_id or ''):
+        return jsonify({'error': 'no idle face'}), 404
+    path = None
+    try:
+        from core.platform_paths import get_recipe_prompts_dir
+        from core.prompt_files import agent_account
+        from integrations.service_tools.avatarforcing_idle import stored_clip
+
+        from routes.auth import admitted_device_user
+        record_path = os.path.join(get_recipe_prompts_dir(), f'{prompt_id}.json')
+        with open(record_path, encoding='utf-8') as f:
+            record = json.load(f)
+        phone_user = admitted_device_user()
+        account = agent_account(record)
+        if phone_user is None or not account or account == phone_user:
+            path = stored_clip(record.get('teacher_avatar_id'))
+    except Exception as e:
+        logging.debug(f"idle face {prompt_id}: none ({type(e).__name__}: {e})")
+        path = None
+    if path is None:
+        return jsonify({'error': 'no idle face'}), 404
+    from flask import send_file
+    return send_file(str(path), mimetype='video/mp4', conditional=True)
+
+
 @app.route('/avatar/live/<sid>.mp4', methods=["GET", "DELETE"])
 @require_local_token_or_device
 def avatar_live_stream(sid):
@@ -2327,17 +2476,44 @@ def avatar_live_stream(sid):
     """
     if not _re.fullmatch(r'[0-9a-f]{12}', sid or ''):  # main's module-level import
         return jsonify({'error': 'no such stream'}), 404
+    owner_checked = False
     try:
         from integrations.service_tools.avatarforcing_tool import sidecar_port, stream_owner
+
         from routes.auth import admitted_device_user
         phone_user = admitted_device_user()  # None for this machine and the local token
         if phone_user is not None and phone_user != stream_owner(sid):
             return jsonify({'error': 'no such stream'}), 404
+        owner_checked = True
         port = sidecar_port()
     except Exception as e:
         logging.warning(f"avatar stream {sid}: model lookup failed: {e}")
+        if not owner_checked:
+            # A check that did not complete clears nothing: answered like a stream that does not
+            # exist, and the stored face is never reached (review rv_lowvram P1: a phone of user 42
+            # got user 43's kept face when the owner lookup raised).
+            return jsonify({'error': 'no such stream'}), 404
         port = None
+    def stored_face():
+        """This reply's face as kept after its live session (HARTOS core.spoken_media, the one
+        reader of a node's spoken media, as /tts/audio is for its voice): its replay, with no GPU.
+        Served after the same owner check as the live stream, above."""
+        try:
+            from core.spoken_media import find_spoken_media
+            path = find_spoken_media(f'{sid}.mp4', kind='video')
+        except Exception as e:
+            logging.debug(f"avatar stream {sid}: stored face not looked up: {e}")
+            path = None
+        if path is None:
+            return None
+        from flask import send_file
+        return send_file(str(path), mimetype='video/mp4', conditional=True)
+
     if not port:
+        if request.method == 'GET':  # the model is gone (evicted, restarted): its replay may not be
+            stored = stored_face()
+            if stored is not None:
+                return stored
         return jsonify({'error': 'the talking-avatar model is not running'}), 503
     sidecar = f'http://127.0.0.1:{port}/live.mp4'
     if request.method == 'DELETE':
@@ -2354,6 +2530,10 @@ def avatar_live_stream(sid):
         return jsonify({'error': 'the talking-avatar model did not answer'}), 502
     if upstream.status_code != 200:
         upstream.close()
+        if upstream.status_code == 404:  # its live session ended: play what was kept of it
+            stored = stored_face()
+            if stored is not None:
+                return stored
         return jsonify({'error': 'no such stream'}), upstream.status_code
 
     def relay():
@@ -2826,7 +3006,7 @@ def admin_models_swap():
             return jsonify({
                 "success": False,
                 "needed_model": needed,
-                "error": "no evictable model found",
+                "error": "no evictable model found, or it could not be stopped",
             }), 409
 
         # 2. Load new model (eagerly spawns the new worker subprocess)
@@ -3046,6 +3226,7 @@ def _gguf_install_files(repo_files, requested_file: str = '',
             from pathlib import Path
 
             from core.platform_paths import free_bytes
+
             from llama.llama_installer import LlamaInstaller
             target_storage = Path(target_dir).expanduser().resolve() if target_dir else LlamaInstaller().models_dir
             # free_bytes measures the folder's nearest existing parent: the
@@ -5769,8 +5950,7 @@ def admin_mcp_token_get():
         # Use the PUBLIC HARTOS API — was reaching into the private
         # underscore-prefix `_ensure_mcp_token` which coupled Nunba's
         # release cadence to HARTOS internal naming.
-        from integrations.coding_agent.claude_code_backend import (
-            copilot_enabled, reconcile_copilot_switch)
+        from integrations.coding_agent.claude_code_backend import copilot_enabled, reconcile_copilot_switch
         from integrations.mcp import get_mcp_token
         token = get_mcp_token()
         # The switch is shown as it is in force: an off marker that went
@@ -6824,6 +7004,7 @@ def start_background_services():
                            if _lg not in _order[_i + 1:]]
             if _can_preload:
                 import tempfile as _tf
+
                 from tts.tts_engine import _runs_on_cpu
                 from tts.verified_synth import _pick_test_phrase
                 _test_path = os.path.join(_tf.gettempdir(), '_nunba_tts_warmup.wav')

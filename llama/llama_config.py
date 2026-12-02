@@ -480,6 +480,12 @@ def scan_openai_compatible_ports(ports: list[int] = None) -> dict | None:
 #: must not keep their own, or the field stops having a single answer again.
 _PREF_CACHE = None
 
+#: How long a model load is waited for: a llama-server answering 503
+#: "Loading model" past this is treated as failed.  ONE value for every wait
+#: on a load (the post-spawn VRAM measurement and auto-setup's wait for a
+#: server already loading on the main port), so they cannot drift apart.
+MODEL_LOAD_WAIT_S = 90
+
 
 class LlamaConfig:
     """Manages Llama.cpp configuration and server lifecycle"""
@@ -761,6 +767,71 @@ class LlamaConfig:
         except ImportError:
             return None
 
+    def _chat_model_goes_to_gpu(self) -> bool:
+        """Whether a start of the chat model lands on the GPU: the rule the
+        start itself applies (it turns use_gpu on when the binary and the
+        hardware both support it, then offloads).  The start does not read
+        the chat model's mode, and boot starts it whatever the mode, so this
+        does not read it either: a node set to cloud with a local model on
+        disk spawns it on the GPU like any other (review of 479c110b).  The
+        installer learns what its binary supports only
+        when it looks for it (is_installed -> find_llama_server), so it is
+        asked to look first: on a fresh LlamaConfig the flag is False on
+        every machine (review of 66aa8fd2: the hold never came on at boot)."""
+        try:
+            self.installer.is_installed()
+            return bool(self.installer.binary_supports_gpu
+                        and self.installer.gpu_available != "none")
+        except Exception:
+            logger.debug("chat model placement not read", exc_info=True)
+            return False
+
+    def say_where_the_chat_model_goes(self) -> bool:
+        """Tell the shared VRAM manager a start of the chat model is under
+        way and whether it lands on the GPU.  On the GPU, room is held for
+        it until the start ends, so a voice or a face that asks first does
+        not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a 3.8 GB voice
+        was placed on the GPU six seconds before the two llama-servers).
+        True when it was said: _chat_model_start_ended is then owed once."""
+        vm = self._get_vram_manager()
+        if vm is None or not hasattr(vm, 'llm_start_began'):
+            return False
+        try:
+            vm.llm_start_began(self._chat_model_goes_to_gpu())
+            return True
+        except Exception:
+            logger.debug("chat model placement not said", exc_info=True)
+            return False
+
+    def _chat_model_start_ended(self, started: bool) -> None:
+        """Close one say_where_the_chat_model_goes.  The manager ends the
+        hold when the last start under way has ended, whatever the ledger
+        row says."""
+        vm = self._get_vram_manager()
+        if vm is None or not hasattr(vm, 'llm_start_ended'):
+            return
+        # Where it landed is read first and apart: a failure to read it must
+        # never keep the close from reaching the manager, or the count of
+        # starts under way never returns to 0 and the room stays held for
+        # the whole session (review of 479c110b).
+        on_gpu = False
+        try:
+            on_gpu = bool(started) and self._chat_model_goes_to_gpu()
+        except Exception:
+            # An ordinary failure to read the placement ends here, so the
+            # manager is told once, below, and no caller's fallback tells it
+            # a second time and ends another start's hold (rv_stt3 on
+            # 5e843c95).  Only an interrupt goes on past the finally.
+            logger.warning("chat model placement not read at its end",
+                           exc_info=True)
+        finally:
+            # Whatever the read did, the manager is told the start ended.
+            try:
+                vm.llm_start_ended(bool(started), on_gpu=on_gpu)
+            except Exception:
+                logger.warning("chat model placement not closed",
+                               exc_info=True)
+
     def _moe_args(self, model_path) -> list:
         """llama.cpp flags placing a mixture of experts' experts in RAM.
 
@@ -915,22 +986,31 @@ class LlamaConfig:
 
     @staticmethod
     def _decide_draft_boot() -> bool:
-        """Whether the system has enough VRAM to run a separate draft model.
+        """Whether boot pre-starts the 0.8B as a second llama-server beside the
+        main model (main.py's caption-server pre-start).
 
-        Cohort-aware gate (post-2acf21a rework):
+        NOTE on the name: despite "draft", what this gates is the 0.8B CAPTION
+        server's pre-start (start_caption_server on :8081).  The 0.8B is the
+        low-latency vision caption model and never the chat draft: a draft is
+        2B to half the main model and only at >= 10 GB VRAM; under that the
+        main model is the draft (owner design, 2026-11-29; HARTOS
+        core.port_registry.get_local_draft_url answers the main URL unless
+        HEVOLVE_DRAFT_LLM_URL names a separate draft).  The rule below is
+        unchanged:
 
-            VRAM >= 10 GB                    → draft (any lang, any TTS)
+            VRAM >= 10 GB                    → pre-start (any lang, any TTS)
             VRAM in [8,10) GB AND lang=='en' AND active_tts in {kokoro, piper}
-                                             → draft (small-TTS English cohort)
-            otherwise                        → main-only
+                                             → pre-start (small-TTS English cohort)
+            otherwise                        → main only at boot (the caption
+                                               server starts on its first request)
 
-        Budget math for dual (main + draft + TTS):
+        Budget math for main + 0.8B + TTS:
             main LLM (Qwen3-4B, Q4)        ~3.0 GB
-            draft LLM (Qwen3.5-0.8B, Q4)   ~1.0 GB
+            0.8B (Qwen3.5-0.8B, Q4)        ~1.0 GB
             mmproj (vision projector)       ~0.3 GB
             llama buffers + KV              ~1.5 GB
             TTS headroom:
-                kokoro / piper              ~0.5–1.0 GB   (fits on 8 GB w/ draft)
+                kokoro / piper              ~0.5–1.0 GB   (fits on 8 GB beside the 0.8B)
                 indic_parler                ~2.0 GB       (needs 10 GB total)
                 cosyvoice                   ~4.0 GB       (needs 10 GB total)
                 chatterbox                  ~5.6 GB       (needs 16 GB, no draft anyway)
@@ -988,11 +1068,11 @@ class LlamaConfig:
 
             # Everyone else: main-only.
             #
-            # Draft skip-gate: non-Latin-script langs (all Indic, CJK,
-            # Arabic, etc.) skip the draft model entirely.  The 0.8B
-            # draft is English-dominant and produces garbled speculative
-            # tokens for those scripts, forcing main-model rejection on
-            # every turn and wiping out the latency win.  Constant lives
+            # Skip-gate: non-Latin-script langs (all Indic, CJK, Arabic,
+            # etc.) skip the 0.8B pre-start entirely.  (Written when the
+            # 0.8B was used as a speculative draft: English-dominant, it
+            # produced garbled tokens for those scripts.  It is now the
+            # caption model only; the rule is unchanged.)  Constant lives
             # in core.constants.NON_LATIN_SCRIPT_LANGS per the DRY fix
             # from an earlier session.
             _skip_draft_langs = None
@@ -1323,6 +1403,27 @@ class LlamaConfig:
         if progress_callback:
             progress_callback('scanning', 0.02)
 
+        # A server on the main LLM's own port that answers 503 "Loading model"
+        # is the model this machine already runs, not "no LLM": wait for it
+        # (the same ceiling every load wait uses) so the scan below finds it
+        # serving.  Past the deadline it counts as failed and setup goes on.
+        # Live 27 Nov 2026 11:55 IST: Nunba restarted, this scan ran while
+        # the 4B was still loading ("No existing LLM endpoints found"), the
+        # diagnosis downgraded to the 2B and the 2B was saved as the choice
+        # while the 4B kept serving (D20).  Only the main port: the caption
+        # server on its own port is never taken for the main LLM.
+        _main_port = self.config.get('server_port')
+        if _main_port:
+            _main_type, _main_info = self.check_server_type(_main_port)
+            if (_main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
+                    and (_main_info or {}).get('status') == 'loading'):
+                logger.info(f"Auto-setup: the LLM on :{_main_port} is still loading "
+                            f"its model; waiting up to {MODEL_LOAD_WAIT_S}s before "
+                            f"choosing anything")
+                if not self._wait_until_serving(_main_port, timeout=MODEL_LOAD_WAIT_S):
+                    logger.warning(f"Auto-setup: the LLM on :{_main_port} did not finish "
+                                   f"loading in {MODEL_LOAD_WAIT_S}s; treating it as failed")
+
         existing = scan_existing_llm_endpoints()
         if not existing:
             existing = scan_openai_compatible_ports()
@@ -1332,6 +1433,16 @@ class LlamaConfig:
             self.api_base = existing['base_url'] + '/v1'
             self.config['llm_mode'] = 'local'
             self.config['custom_api_base'] = existing['base_url']
+            # This machine's own LLM, found serving on its main port: the model it
+            # serves is the choice, so a wrong saved choice heals here instead of
+            # loading at the next cold start (review of 6d332d89, P2: the 2B stayed
+            # saved while the 4B served).  Another program's server is not ours to
+            # record, and a model not identified leaves the choice as it was.
+            from urllib.parse import urlsplit
+            if _main_port and urlsplit(existing['base_url']).port == int(_main_port):
+                _served_idx = self._served_preset_index(_main_port)
+                if _served_idx is not None:
+                    self.config['selected_model_index'] = _served_idx
             self._save_config()
             if progress_callback:
                 progress_callback('ready', 1.0)
@@ -1492,17 +1603,68 @@ class LlamaConfig:
             logger.info(f"Model {preset.size_mb}MB > budget {diag['compute_budget_mb']}MB — CPU mode")
 
         # ── 6. Apply run_mode to config ────────────────────────────
-        self.config['selected_model_index'] = model_idx
+        # The model CHOICE (selected_model_index) is not written here: it is
+        # saved below only once a server is serving it.  Written before the
+        # start, a start that then failed (or that reused a server already on
+        # the port, which _do_start_server saves the config for) left a model
+        # nothing runs as the next launch's model: live 27 Nov 2026 11:55-
+        # 11:56 IST, the 2B was saved, its start timed out ("Server start by
+        # another process timed out"), and the 4B kept serving (D20).
+        # The run mode is set for the start to read (start_server takes the GPU or
+        # CPU path from config['use_gpu']) and is kept only when a server serves:
+        # a start that fails puts these back as they were, and saves that, since
+        # the start path saves the config on its own along the way (a port
+        # change, a fallback model, the GPU auto-enable).  Saved before the
+        # start, a failed CPU-mode start left use_gpu=False for the next launch
+        # although nothing ever served on the CPU (review of 6d332d89, P1).
+        _kept_keys = ('first_run', 'llm_mode', 'use_gpu', 'selected_model_index')
+        _before_start = {k: self.config[k] for k in _kept_keys if k in self.config}
         self.config['first_run'] = False
         self.config['llm_mode'] = 'local'
         self.config['use_gpu'] = (diag['run_mode'] == 'gpu')
-        self._save_config()
 
         # ── 7. Start server ────────────────────────────────────────
         if progress_callback:
             progress_callback('starting', 0.85)
 
         started = self.start_server(model_preset=preset)
+        if started:
+            self._save_config()
+        else:
+            for k in _kept_keys:
+                if k in _before_start:
+                    self.config[k] = _before_start[k]
+                else:
+                    self.config.pop(k, None)
+            self._save_config()
+
+        # ── 7b. Keep as the choice what the server actually serves ──
+        # start_server is also True when it reused a server already on the
+        # port, or when another process's start finished first; neither need
+        # be serving this preset.  The server itself says what it serves, so
+        # that model (when it is a known preset) becomes the choice and is
+        # what step 8 books.  Not identified: the saved choice is left as it
+        # was, never set to a preset nothing was seen serving.
+        if started:
+            _serve_port = self.config.get('server_port')
+            _served_idx = None
+            if _serve_port and self._wait_until_serving(_serve_port,
+                                                        timeout=MODEL_LOAD_WAIT_S):
+                _served_idx = self._served_preset_index(_serve_port)
+            if _served_idx is not None:
+                if _served_idx != model_idx:
+                    logger.info(f"Auto-setup: :{_serve_port} serves "
+                                f"{MODEL_PRESETS[_served_idx].display_name}, not "
+                                f"{preset.display_name}; keeping the served model "
+                                f"as the choice")
+                model_idx = _served_idx
+                preset = MODEL_PRESETS[model_idx]
+                self.config['selected_model_index'] = model_idx
+                self._save_config()
+            else:
+                logger.info(f"Auto-setup: the model served on :{_serve_port} was not "
+                            f"identified as a known model; the saved model "
+                            f"choice is left unchanged")
 
         # ── 8. Register VRAM allocation (so TTS/vision see the LLM's reservation) ──
         # Canonical key 'llm' — idempotent, same key used by ModelOrchestrator
@@ -1892,6 +2054,20 @@ class LlamaConfig:
                 logger.debug(f"Failed to write status to {status_path}: {e}")
 
     def start_server(self, model_preset: ModelPreset | None = None, force_new_port: bool = False) -> bool:
+        """Start the llama.cpp server (_start_server_once), saying to the
+        VRAM manager that a start is under way for as long as it is: every
+        way out of the start, the wait on another starter included, closes
+        what was said."""
+        said = self.say_where_the_chat_model_goes()
+        started = False
+        try:
+            started = bool(self._start_server_once(model_preset, force_new_port))
+            return started
+        finally:
+            if said:
+                self._chat_model_start_ended(started)
+
+    def _start_server_once(self, model_preset: ModelPreset | None = None, force_new_port: bool = False) -> bool:
         """
         Start the llama.cpp server with automatic port conflict resolution
 
@@ -2901,7 +3077,7 @@ class LlamaConfig:
                                 # the weights; measure once they are in.
                                 if _vram_before is not None:
                                     if self._wait_until_serving(
-                                            desired_port, timeout=90):
+                                            desired_port, timeout=MODEL_LOAD_WAIT_S):
                                         _measured_gb = spawn_vram_delta_gb(
                                             _vram_before,
                                             fresh_free_vram_gb(vm))
@@ -3048,35 +3224,58 @@ class LlamaConfig:
                          f"caption start-lock rule is not importable ({e})")
             return False
         lock_file = Path(Qwen08BBackend.start_lock_path(port, self.config_dir))
-        if lock_file.exists():
+        # The lock is TAKEN in one step (O_CREAT|O_EXCL), not checked and then
+        # written: with the boot start, the camera's start and an admin load
+        # arriving together, check-then-write let two or three callers all see
+        # no lock and all spawn (review rv_capro F2: 2-3 servers in 5 of 5
+        # trials).  A caller that finds the lock held waits, as before, for that
+        # start's server or for the lock to go, and then reuses or takes it.
+        held = False
+        for _ in range(3):
             try:
-                lock_age = time.time() - lock_file.stat().st_mtime
-                if lock_age < Qwen08BBackend.START_LOCK_STALE_S:
-                    logger.info(f"Caption server start on port {port} already in "
-                                f"progress (lock age: {lock_age:.0f}s) — waiting...")
-                    for _ in range(120):
-                        time.sleep(0.5)
-                        if self.check_server_running(port):
-                            logger.info("Caption server started by another "
-                                        "process — reusing")
-                            return True
-                        if not lock_file.exists():
-                            break
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(lock_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, 'w') as fh:
+                    fh.write(str(os.getpid()))
+                held = True
+                break
+            except FileExistsError:
+                try:
+                    lock_age = time.time() - lock_file.stat().st_mtime
+                except FileNotFoundError:
+                    continue            # released between the two calls: take it
+                if lock_age >= Qwen08BBackend.START_LOCK_STALE_S:
+                    logger.warning(f"Stale caption server lock ({lock_age:.0f}s old) "
+                                   "— removing")
+                    lock_file.unlink(missing_ok=True)
+                    continue
+                logger.info(f"Caption server start on port {port} already in "
+                            f"progress (lock age: {lock_age:.0f}s) — waiting...")
+                for _ in range(120):
+                    time.sleep(0.5)
                     if self.check_server_running(port):
+                        logger.info("Caption server started by another "
+                                    "process — reusing")
                         return True
+                    if not lock_file.exists():
+                        break
+                if self.check_server_running(port):
+                    return True
+                if lock_file.exists():
                     logger.warning("Caption server start by another process "
                                    "timed out")
                     return False
-                logger.warning(f"Stale caption server lock ({lock_age:.0f}s old) "
-                               "— removing")
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
-        try:
-            lock_file.parent.mkdir(parents=True, exist_ok=True)
-            lock_file.write_text(str(os.getpid()))
-        except Exception:
-            pass
+                # The other start ended without a server: try to take the lock.
+            except Exception as e:
+                # The lock cannot be made at all (a read-only config dir): start
+                # without it, as this did before (logged, not silent).
+                logger.warning(f"Caption server start lock not taken ({e}); "
+                               f"starting without it")
+                break
+        else:
+            logger.warning(f"Caption server on port {port}: the start lock could "
+                           f"not be taken after 3 tries")
+            return False
         try:
             # The other process may have finished between our probe and
             # our lock; ask again now that nobody else can be spawning.
@@ -3086,10 +3285,11 @@ class LlamaConfig:
                 return True
             return self._do_start_caption_server(port)
         finally:
-            try:
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if held:        # only the lock this call took
+                try:
+                    lock_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     @staticmethod
     def _caption_preset():
@@ -3127,7 +3327,7 @@ class LlamaConfig:
         # draft-first dispatcher silently fell through to the 4B main model for
         # every request. Use the same resolver the main start_server calls.
         # Version-aware, same as the main start_server path (which the comment
-        # above promises).  Resolving preset-blind here spawned the draft on a
+        # above promises).  Resolving preset-blind here spawned the 0.8B on a
         # first-existing binary while the main model ran on a version-aware
         # pick — two different llama.cpp builds serving in one app.
         binary_path = self.installer.find_llama_server(
@@ -3136,7 +3336,7 @@ class LlamaConfig:
         if not binary_path:
             logger.error(
                 "llama-server binary not found by installer.find_llama_server() — "
-                "draft caption server cannot start. Run the main LLM setup first "
+                "0.8B caption server cannot start. Run the main LLM setup first "
                 "or call installer.install_llama_cpp() to provision the binary."
             )
             return False
@@ -3463,9 +3663,28 @@ class LlamaConfig:
             return True
         return self.start_caption_server(port=port)
 
-    def stop_caption_server(self):
-        """Stop the caption server and free GPU memory."""
+    def stop_caption_server(self, port: int | None = None):
+        """Stop the caption server and free GPU memory.
+
+        The server is the PORT's, not this instance's: every caller builds its
+        own LlamaConfig() (the boot thread, the event subscriber, the loader),
+        so a stop that knew only self._caption_process stopped nothing when
+        another instance had started the server (2026-11-29 15:57 IST: an
+        unload of vlm-qwen08b, "VisionService stopped", :8081 still serving;
+        review rv_facecap item 2).  With no process of its own it stops the
+        llama-server listening on the caption port (_stop_caption_listener).
+        """
         proc = getattr(self, '_caption_process', None)
+        if not proc:
+            port = int(port or self._caption_server_port())
+            if port == self.config.get('server_port'):
+                logger.error(f"Caption server not stopped: port {port} is the "
+                             f"main model's")
+                return
+            if self._stop_caption_listener(port):
+                self._write_caption_status(False)
+                self._release_caption_vram()
+            return
         if proc:
             try:
                 proc.terminate()
@@ -3486,12 +3705,55 @@ class LlamaConfig:
                     pass
                 self._caption_log_fh = None
             self._write_caption_status(False)
-            # Release VRAM
-            vm = self._get_vram_manager()
-            if vm:
-                freed = vm._allocations.pop('vlm_caption', 0)
-                if freed:
-                    logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
+            self._release_caption_vram()
+
+    def _release_caption_vram(self):
+        vm = self._get_vram_manager()
+        if vm:
+            freed = vm._allocations.pop('vlm_caption', 0)
+            if freed:
+                logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
+
+    @staticmethod
+    def _stop_caption_listener(port: int) -> list:
+        """Stop the llama-server(s) listening on ``port``; the PIDs stopped.
+
+        Read from the OS socket table through HARTOS
+        core.resource_governor._listen_rows (the one reader of it, which
+        Qwen08BBackend._port_listener also uses), not from /health: a server
+        that is still loading answers 503 and must be stopped all the same.
+        Only a llama-server is stopped; anything else on the port is left and
+        logged.  A table that cannot be read stops nothing."""
+        try:
+            import psutil
+            from core.resource_governor import _listen_rows
+            rows = _listen_rows((int(port),))
+        except Exception as e:
+            logger.warning(f"Caption server on port {port} not stopped: "
+                           f"the socket table could not be read ({e})")
+            return []
+        stopped = []
+        for pid in sorted({r.pid for r in rows if r.pid}):
+            try:
+                p = psutil.Process(pid)
+                name = (p.name() or '').lower()
+                if 'llama-server' not in name:
+                    logger.warning(f"Port {port} is held by {name} (PID={pid}), "
+                                   f"not a llama-server: left running")
+                    continue
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    p.kill()
+                stopped.append(pid)
+                logger.info(f"Caption server stopped (PID={pid}, port {port})")
+            except psutil.NoSuchProcess:
+                stopped.append(pid)
+            except Exception as e:
+                logger.warning(f"Caption server PID={pid} on port {port} "
+                               f"could not be stopped: {e}")
+        return stopped
 
     def _write_caption_status(self, running: bool, pid: int | None = None,
                               model: str | None = None, port: int = 8081):
@@ -3687,6 +3949,17 @@ class LlamaConfig:
         except Exception as exc:
             logger.debug("serving_model_file: no answer on %s (%r)", port, exc)
             return None
+
+    def _served_preset_index(self, port) -> int | None:
+        """The MODEL_PRESETS index of the model the server on ``port`` serves,
+        or None when it does not answer or serves no known preset.  The one
+        "served model -> choice" reading auto_setup uses, after a start and
+        when it finds this machine's own server already serving."""
+        served = self.serving_model_file(port)
+        if not served:
+            return None
+        return next((i for i, p in enumerate(MODEL_PRESETS)
+                     if p.file_name == served), None)
 
     def get_current_model_name(self) -> str:
         """Get the display name of the currently selected model."""
