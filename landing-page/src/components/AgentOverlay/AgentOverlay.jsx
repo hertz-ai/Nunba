@@ -451,11 +451,6 @@ function settledHere(askId) {
   });
 }
 
-/** Whether ask `askId` was answered or dismissed from this window. */
-export function askAnsweredHere(askId) {
-  return answeredHere.has(askId);
-}
-
 async function answerAsk(askId, answer) {
   // Answered in this window: what HARTOS voices for it is this device's
   // (utils/ttsGuards.shouldPlayPushedClip: only the device used speaks).
@@ -624,11 +619,11 @@ export function askChatMessage(card) {
 /**
  * The chat's messages after one onChatAsk event (Demopage's handleChatAsk
  * applies it with setMessages): an ask now 'open' in the chat gets its
- * message once; a closed one (ASK_CLOSED_STATES) records how it closed, and
- * its reason when the drop gave one, once (the list is unchanged when it
- * already says so); any other state leaves the messages as they are.
+ * message once; a closed one (ASK_CLOSED_STATES) records how it closed, once
+ * (the list is unchanged when it already says so); any other state leaves the
+ * messages as they are.
  */
-export function chatMessagesAfterAsk(prev, { askId, state, card, reason } = {}) {
+export function chatMessagesAfterAsk(prev, { askId, state, card } = {}) {
   const list = Array.isArray(prev) ? prev : [];
   if (!askId) return list;
   const isIt = (m) => m && m.type === 'agent_ask' && m.askId === askId;
@@ -637,7 +632,7 @@ export function chatMessagesAfterAsk(prev, { askId, state, card, reason } = {}) 
   }
   if (ASK_CLOSED_STATES.has(state)) {
     if (!list.some((m) => isIt(m) && m.closed !== state)) return list;
-    return list.map((m) => (isIt(m) ? { ...m, closed: state, ...(reason ? { closedReason: reason } : {}) } : m));
+    return list.map((m) => (isIt(m) ? { ...m, closed: state } : m));
   }
   return list;
 }
@@ -665,13 +660,11 @@ export function dismissAskEverywhere(askId) {
 }
 
 /**
- * What a closed ask's bubble says, by how it closed.  `reason`: the drop's
- * own word on why, when it says one.  A drop this window did not make is
- * neutral: the same drop comes for an answer on another device, an expiry
- * and a finished CREATE run (review of a038f23a).
+ * What a closed ask's bubble says, by how it closed.  A drop this window did
+ * not make is neutral: the same drop comes for an answer on another device,
+ * an expiry and a finished CREATE run (review of a038f23a).
  */
-export function askClosedText(state, reason) {
-  if (reason && typeof reason === 'string' && state !== 'here' && state !== 'dismissed') return reason;
+export function askClosedText(state) {
   switch (state) {
     case 'here': return 'Answered here.';
     case 'dismissed': return 'Dismissed here.';
@@ -1992,17 +1985,16 @@ function PostPreviewOverlay({ data, onDismiss }) {
 //   chatAsks {promptId, userId}         the agent chat in front (Demopage):
 //                                       its asks are shown in the chat, not
 //                                       here (askBelongsInChat)
-//   onChatAsk({askId, state, card,      an ask of that chat: 'open' (show it
-//              reason})                 in the chat, with its card), 'moved'
+//   onChatAsk({askId, state, card})     an ask of that chat: 'open' (show it
+//                                       in the chat, with its card), 'moved'
 //                                       (back to a card here), 'later' (put
 //                                       off with the card's Later: no card
 //                                       shows until ASK_LATER_MS ends),
 //                                       'here' (answered on this window),
 //                                       'dismissed' (dismissed on this
 //                                       window), 'elsewhere' (closed by a
-//                                       drop this window did not make; with
-//                                       the drop's reason when it gives
-//                                       one), 'gone' (no longer open, by
+//                                       drop this window did not make),
+//                                       'gone' (no longer open, by
 //                                       HARTOS's read), 'unknown' (could not
 //                                       be read).  'moved' and 'later' only
 //                                       for an ask that has a bubble.
@@ -2191,11 +2183,10 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       laterRef.current.delete(askId);
     }
     // The chat's bubble of the ask (if any) says how it closed: here, or
-    // closed (with the drop's own reason when it gives one).
+    // closed.
     inChatRef.current.delete(askId);
-    const reason = typeof answered.reason === 'string' ? answered.reason : undefined;
     const how = dismissedHere.has(askId) ? 'dismissed' : answeredHere.has(askId) ? 'here' : 'elsewhere';
-    tellChat({ askId, state: how, ...(reason ? { reason } : {}) });
+    tellChat({ askId, state: how });
     setOverlays((prev) => {
       const gone = prev.filter((o) => o.ask_id === askId);
       if (gone.length === 0) return prev;

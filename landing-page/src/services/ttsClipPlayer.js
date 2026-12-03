@@ -316,11 +316,6 @@ export function turnFaceIsPlaying(requestId) {
   return Boolean(facePlaying) && facePlaying.turn === turnIdOf(requestId);
 }
 
-/** Whether a clip has come for the message ``requestId``. */
-export function clipArrivedFor(requestId) {
-  return Boolean(requestId) && arrived.has(requestId);
-}
-
 /**
  * The page takes over saying the message ``requestId`` (its clip never came).
  * False when a clip came for it after all: that clip says it.  True marks
@@ -417,16 +412,6 @@ export function clipsUnreachable(el) {
     queueForTurn(el, id, () => (claimForPage(id) ? sayers.sayAll() : undefined));
   });
   return taken;
-}
-
-/**
- * Whether the turn of ``requestId`` is saying something (a clip, a face, the
- * page's own speech) or has something waiting.
- */
-export function turnIsSpeaking(el, requestId) {
-  const turn = turnIdOf(requestId);
-  return Boolean(turn) && Boolean(el) && turn === lastClip.turn
-    && (speakingNow(el) || waiting.length > 0);
 }
 
 /** Tests only. */

@@ -197,13 +197,6 @@ _backend_cache = {}   # backend_name → bool
 _unfinished = set()
 
 
-def probe_unfinished(backend: str) -> bool:
-    """True when the last probe of ``backend`` did not finish (see
-    _unfinished): the caller treats the voice as not runnable for this call
-    only, and asks again on the next."""
-    return backend in _unfinished
-
-
 #: What a caller waits for the first probe of a voice: the wait this site
 #: always had.  A reply is on that path, so it is not made longer.
 _FIRST_PROBE_WAIT = 20

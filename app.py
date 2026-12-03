@@ -5309,23 +5309,6 @@ def inject_custom_titlebar_with_retry(max_retries=3, delay=1.0):
     logger.error("All title bar injection attempts failed")
     return False
 
-def setup_custom_titlebar_injection():
-    """Set up automatic injection of custom title bar when page loads"""
-    global _window
-
-    def on_loaded():
-        # Add a delay to ensure page is fully loaded, then try injection with retry
-        def delayed_injection():
-            time.sleep(2)  # Wait for page to be fully ready
-            logger.info("Page loaded, attempting to inject custom title bar")
-            inject_custom_titlebar_with_retry(max_retries=3, delay=1.0)
-
-        injection_thread = threading.Thread(target=delayed_injection, daemon=True)
-        injection_thread.start()
-
-    # Add event handler for when page loads
-    _window.events.loaded += on_loaded
-
 def setup_connectivity_monitor(window, port):
     """Inject JS that monitors connectivity and handles offline/online transitions.
 

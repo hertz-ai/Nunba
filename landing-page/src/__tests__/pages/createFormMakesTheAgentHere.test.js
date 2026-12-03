@@ -70,7 +70,7 @@ function chatPage({signedIn = true, guest = false} = {}) {
 }
 
 const SEED = {fromCreateForm: true, name: 'Maxwell', prompt: 'Explains electromagnetism as a story.',
-              is_public: false, media: 'video', voice_clone: false, teacher_avatar_id: 1000000017};
+              is_public: false, teacher_avatar_id: 1000000017};
 
 describe('the create form makes the agent here', () => {
   test('the page mounts the click handler as the form\'s submit', () => {
@@ -124,7 +124,7 @@ describe('the create form makes the agent here', () => {
   test('a seed with no face makes an agent with none', async () => {
     const page = chatPage();
     const {teacher_avatar_id, ...noFace} = SEED;
-    page.run(`${CLICK}\nreturn handleCreateAgentClick;`)({...noFace, media: 'voice'});
+    page.run(`${CLICK}\nreturn handleCreateAgentClick;`)(noFace);
     expect(page.open.create_agent).toBe(true);
     expect(page.open).not.toHaveProperty('teacher_avatar_id');
   });

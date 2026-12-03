@@ -678,7 +678,7 @@ const ChatMessageList = ({
                 <>
                   {question.title && <div style={{fontWeight: 600, marginBottom: 4}}>{question.title}</div>}
                   <div style={{opacity: 0.75}}>
-                    {askClosedText(message.closed || (live && live.state), message.closedReason)}
+                    {askClosedText(message.closed || (live && live.state))}
                   </div>
                 </>
               )}
