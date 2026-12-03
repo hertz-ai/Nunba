@@ -224,11 +224,11 @@ os.environ['NUNBA_BUNDLED'] = '1'
 #                   posts.is_quarantined; legacy posts have no decision
 #                   rows (audit-trail gap, acceptable per Phase 7e plan).
 #
-# DISPATCH_VIA_CHAT — gate reader at agentic_router.py:_dispatch_via_chat
-# (HARTOS commit 567a78b restored the helper after Wave-1 audit).  Social
-# agents now reuse the canonical /chat runtime (autogen + persona + tools
-# + history) instead of raw single-shot llm.invoke; falls back to raw
-# llm.invoke if /chat unreachable, so flag-on is strictly additive.
+# DISPATCH_VIA_CHAT — read by HARTOS integrations/agentic_router.py
+# dispatch_to_agent.  On, a social agent's turn is the same /chat turn a
+# call turn is (_call_turn_reply: the agent's recipe, persona, tools and the
+# person's history) instead of a raw single-shot llm.invoke; when /chat
+# gives no reply, the plain model answers, so flag-on is strictly additive.
 #
 # Skipped — DEAD CONFIG (declared in feature_flags._DEFAULTS but no active
 # reader in code; flipping would be no-op):
