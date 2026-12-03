@@ -161,13 +161,156 @@ describe('a barge-in cuts the message being said', () => {
     expect(calls).toContain('face');
   });
 
-  it("the page hands the clip player each clip's and face's place in its message", () => {
-    const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')
-      .replace(/\r\n/g, '\n');
-    const clip = SRC.slice(SRC.indexOf('const outcome = playTtsClip(el, data.generated_audio_url, {'));
-    expect(clip.slice(0, 600)).toContain('sentenceIndex: data.sentence_index');
-    expect(clip.slice(0, 600)).toContain('sentenceFinal: data.sentence_final');
-    const face = SRC.slice(SRC.indexOf('queueForTurn(getTtsAudioElement(), data.request_id, () => startFace(data, stream)'));
-    expect(face.slice(0, 200)).toContain('sentenceIndex: data.sentence_index');
+  it('a second copy of a cut sentence is never said (the page gets each clip over SSE and WAMP)',
+    () => {
+      // review of aabc143e F1: the final's first copy ended the cut, so its second copy played.
+      const el = element();
+      playTtsClip(el, '/tts/a.wav?s=0', part(TURN, 0));
+      cutSpeakingTurn();
+      el.pause();
+      expect(playTtsClip(el, '/tts/a.wav?s=1', part(TURN, 1))).toBe('cut');
+      expect(playTtsClip(el, '/tts/a.wav?s=1', part(TURN, 1))).not.toBe('played');
+      expect(playTtsClip(el, '/tts/a.wav?s=2', part(TURN, 2, true))).toBe('cut');
+      expect(playTtsClip(el, '/tts/a.wav?s=2', part(TURN, 2, true))).not.toBe('played');
+      expect(playTtsClip(el, '/tts/a.wav?s=0', part(TURN, 0))).not.toBe('played'); // a late copy
+      expect(el.played).toEqual(['/tts/a.wav?s=0']);
+    });
+
+  it("a whole-reply face under a cut id plays and ends the cut; only the page's own hand-off "
+    + '(no place at all) is the cut message\'s', () => {
+    // review of aabc143e F2: a face bundle with no sentence fields was taken for the hand-off.
+    const el = element();
+    playTtsClip(el, '/tts/news1.wav?s=0', part(GOAL, 0));
+    cutSpeakingTurn();
+    el.pause();
+    const handOff = jest.fn();
+    expect(queueForTurn(el, GOAL, handOff)).toBe('cut');
+    const face = jest.fn();
+    expect(queueForTurn(el, GOAL, face, {sentenceIndex: undefined, sentenceFinal: undefined}))
+      .toBe('ran');
+    expect(face).toHaveBeenCalled();
+    expect(handOff).not.toHaveBeenCalled();
+  });
+});
+
+// The page itself: playPushedTts and playReply cut out of Demopage.js and run as written with the
+// real clip player and device guard (the harness of demopageEveryMessageHasItsFace.test.js), so
+// the sentence place the page hands the player is checked by what is played, not by its text.
+describe("the page's barge-in on a reply spoken sentence by sentence", () => {
+  const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const slice = (a, b) => {
+    const i = SRC.indexOf(a);
+    const j = SRC.indexOf(b, i);
+    if (i < 0 || j < 0) throw new Error(`not found in Demopage.js: ${a}`);
+    return SRC.slice(i, j + b.length);
+  };
+  const PUSHED = slice('  const playPushedTts = useCallback((data, {startAt} = {}) => {', '  }, []);');
+  const FACE_AND_REPLY = slice('  const startFace = useCallback((data, stream) => {',
+    '  }, [playPushedTts, startFace]);');
+  const player = require('../../services/ttsClipPlayer');
+  const guards = require('../../utils/ttsGuards');
+  const {rememberOwnTurn} = require('../../utils/chatRetry');
+  const R = 'desk-sentence-turn';
+
+  function page(mode) {
+    const el = element();
+    const faces = [];
+    const scope = {
+      useCallback: (fn) => fn,
+      takeHeardTurnRef: {current: () => {}},
+      shouldPlayPushedClip: guards.shouldPlayPushedClip,
+      requestIdRef: {current: R},
+      ttsEnabledRef: {current: true},
+      agentInFront: () => ({promptId: undefined, visible: true}),
+      console: {log: () => {}, error: () => {}},
+      turnFaceIsPlaying: player.turnFaceIsPlaying,
+      stopLiveAvatar: () => {},
+      getTtsAudioElement: () => el,
+      playTtsClip: player.playTtsClip,
+      audioRef: {current: null},
+      setIsPlayingResponse: () => {},
+      document: {addEventListener() {}, removeEventListener() {}},
+      startLiveAvatar: ({streamUrl}) => {
+        const live = {url: `blob:${streamUrl}`, stream: streamUrl, attached: false, active: true};
+        faces.push(live);
+        return live;
+      },
+      queueForTurn: player.queueForTurn,
+      faceCameFor: player.faceCameFor,
+      faceStarted: player.faceStarted,
+      faceEnded: player.faceEnded,
+      setVideoUrl: () => {},
+      setTimeout: () => 0,
+      mediaModeRef: {current: mode},
+      lastAvatarClipRef: {current: null},
+      liveAvatarRef: {current: null},
+      idleVideoUrlRef: {current: '/idle.mp4'},
+    };
+    const names = Object.keys(scope);
+    // eslint-disable-next-line no-new-func
+    const {playReply} = new Function(...names,
+      `${PUSHED}\n${FACE_AND_REPLY}\nreturn {playPushedTts, startFace, playReply};`)(
+      ...names.map((n) => scope[n]));
+    const say = (i, final, extra = {}) => playReply({request_id: R, action: 'TTS',
+      generated_audio_url: `/tts/audio/r.wav?s=${i}`, sentence_index: i, sentence_final: final,
+      ...extra});
+    return {el, faces, say};
+  }
+
+  beforeEach(() => {
+    try { window.localStorage.clear(); } catch (_) { /* no storage */ }
+    player._resetTtsClipPlayer();
+    rememberOwnTurn(R);
+  });
+
+  it('audio: the rest of the reply is not said after the person cuts in, nor its copies', () => {
+    const p = page('audio');
+    p.say(0, false);
+    expect(p.el.played).toEqual(['/tts/audio/r.wav?s=0']);
+    player.cutSpeakingTurn(); // the page's barge-in (cutEarlierSpeech)
+    p.el.pause();
+    p.say(1, false);
+    p.say(2, true);
+    p.say(2, true); // the other transport's copy
+    expect(p.el.played).toEqual(['/tts/audio/r.wav?s=0']);
+  });
+
+  it("the chat panel's own copy of a clip (NunbaChatProvider) keeps the cut too", () => {
+    // review rv_aabc F4: on /social/agent/:id/chat and /social/coding both surfaces are mounted;
+    // the provider passed no sentence place, so its copy read as a new whole message, ended the
+    // cut, and the cut reply went on talking.
+    const PROVIDER = fs.readFileSync(path.join(__dirname, '..', '..', 'components', 'Social',
+      'shared', 'NunbaChat', 'NunbaChatProvider.jsx'), 'utf8').replace(/\r\n/g, '\n');
+    const a = PROVIDER.indexOf('    const handleTTSPush = (payload) => {');
+    const b = PROVIDER.indexOf('\n    };', a);
+    expect(a).toBeGreaterThan(0);
+    const p = page('audio');
+    // eslint-disable-next-line no-new-func
+    const handleTTSPush = new Function('shouldPlayPushedClip', 'latestRequestIdRef',
+      'ttsEnabledRef', 'getTtsAudioElement', 'playTtsClip', 'console', 'document',
+      `${PROVIDER.slice(a, b + 7)}\nreturn handleTTSPush;`)(
+      () => true, {current: R}, {current: true}, () => p.el, player.playTtsClip,
+      {log: () => {}, error: () => {}}, {addEventListener() {}, removeEventListener() {}});
+    const bundle = (i, final) => ({action: 'TTS', request_id: R, sentence_index: i,
+      sentence_final: final, generated_audio_url: `/tts/audio/r.wav?s=${i}`});
+    p.say(0, false);
+    player.cutSpeakingTurn();
+    p.el.pause();
+    handleTTSPush({data: bundle(1, false)});
+    p.say(1, false);
+    handleTTSPush({data: bundle(2, true)});
+    p.say(2, true);
+    expect(p.el.played).toEqual(['/tts/audio/r.wav?s=0']);
+  });
+
+  it('video: the cut reply shows no more sentence faces', () => {
+    const p = page('video');
+    p.say(0, false, {generated_video_url: '/face/0'});
+    expect(p.faces.map((f) => f.stream)).toEqual(['/face/0']);
+    player.cutSpeakingTurn();
+    p.say(1, false, {generated_video_url: '/face/1'});
+    p.say(2, true, {generated_video_url: '/face/2'});
+    expect(p.faces.map((f) => f.stream)).toEqual(['/face/0']);
   });
 });

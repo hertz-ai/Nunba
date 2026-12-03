@@ -78,13 +78,15 @@ function remember(marks, id, value = true) {
  * of it does (sentence_index > 0), and its final ends the cut.  A new message under the same id
  * -- sentence 0, or a whole bundle with no sentence -- ends the cut and is said: a background
  * agent's fixed daemon_<goal> id speaks again at its next push, and a message whose final never
- * comes (be54d6a25: a silent last sentence sends nothing) cuts nothing later.  ``step``: a face or
- * the page's own saying; one with no sentence of its own is the cut message's own 5 s voiced
- * hand-off, so it is cut too.
+ * comes (be54d6a25: a silent last sentence sends nothing) cuts nothing later.  A call with no
+ * ``place`` at all is the page's own saying of the cut message (its 5 s voiced hand-off), so it is
+ * cut too; a face of a whole bundle carries a place with no sentence, and is a new message
+ * (review of aabc143e F2).
  */
-function isCut(id, place, step = false) {
+function isCut(id, place) {
   if (!id || !cutIds.has(id)) return false;
-  const i = place ? place.sentenceIndex : undefined;
+  if (!place) return true;
+  const i = place.sentenceIndex;
   if (Number.isInteger(i) && i > 0) {
     if (place.sentenceFinal) {
       cutIds.delete(id);
@@ -92,7 +94,6 @@ function isCut(id, place, step = false) {
     }
     return true;
   }
-  if (step && !Number.isInteger(i)) return true;
   cutIds.delete(id);
   return false;
 }
@@ -187,13 +188,19 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
   if (!url) return 'no-url';
   element = el;
   const id = hooks.requestId || '';
-  if (isCut(id, hooks)) return 'cut';
-  if (Number.isInteger(hooks.sentenceIndex)) noteSentence(id, hooks);
-  else openIds.delete(id); // a whole message: nothing of it is left to come
-  if (id && pageSpoke.has(id)) return 'spoken-by-page';
+  // The other transport's copy of a clip already seen -- said, queued or cut -- is a
+  // duplicate before anything else: a second copy must never end or reopen a cut (review
+  // of aabc143e F1: the final's first copy ended the cut and its second copy was said).
   const startedAt = played.get(`${id}\n${url}`);
   if (startedAt !== undefined && now - startedAt < DEDUP_MS) return 'duplicate';
   if (waiting.some((w) => w.url === url && w.id === id)) return 'duplicate';
+  if (isCut(id, hooks)) {
+    remember(played, `${id}\n${url}`, now);
+    return 'cut';
+  }
+  if (Number.isInteger(hooks.sentenceIndex)) noteSentence(id, hooks);
+  else openIds.delete(id); // a whole message: nothing of it is left to come
+  if (id && pageSpoke.has(id)) return 'spoken-by-page';
   remember(arrived, id);
   const turn = turnIdOf(id);
   if (turn && turn === lastClip.turn && speakingNow(el)) {
@@ -224,7 +231,7 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
 export function queueForTurn(el, requestId, run, place) {
   if (!el) return 'no-element';
   element = el;
-  if (isCut(requestId || '', place, true)) return 'cut';
+  if (isCut(requestId || '', place)) return 'cut';
   if (place && Number.isInteger(place.sentenceIndex)) noteSentence(requestId || '', place);
   const turn = turnIdOf(requestId);
   const step = { run, turn, id: requestId || '' };

@@ -985,6 +985,11 @@ export default function NunbaChatProvider({children}) {
       const el = getTtsAudioElement();
       const outcome = playTtsClip(el, data.generated_audio_url, {
         requestId: data.request_id, // one turn's clips play in order
+        // Its place in a message spoken sentence by sentence, as Demopage passes it: this
+        // copy of a clip must not read as a new whole message and end a barge-in's cut
+        // (ttsClipPlayer.cutSpeakingTurn; rv_aabc F4).
+        sentenceIndex: data.sentence_index,
+        sentenceFinal: data.sentence_final,
         onError: (err) => {
           console.error('[TTS] Play FAILED (autoplay blocked or network):',
                         err && err.message);
