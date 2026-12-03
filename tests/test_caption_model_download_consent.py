@@ -1,38 +1,35 @@
-"""The caption server's start downloads a missing 0.8B only with room for it
-and the owner's yes (owner ruling 2026-10-15, amendment A25b).
+"""The caption server's start downloads a missing 0.8B only with room for it,
+and without asking anyone: it is required setup.  Owner, 12-03, verbatim:
+"but all required setup shd be done ssilently".
 
 start_caption_server (llama/llama_config.py) is what main.py's boot thread
 and its 'vlm_caption.requested' subscriber run, and HARTOS's
 Qwen08BBackend.ensure_running sends that event when a reel or a frame needs
 the vision model.  When the 0.8B or its projector was missing, the start
-downloaded it silently: no free-disk check, no consent, no progress (live
-proof A13, finding D3).  Now, before a download it:
+downloaded it with no free-disk check and no progress (live proof A13,
+finding D3).  Amendment A25b added a room check and the owner's yes on the
+consent card; the yes is gone again (owner 12-03), the room check stays.
+Before a download the start:
 
   1. checks the free disk where the download goes (the installer's models
      folder, core.platform_paths.free_bytes) against the catalog size of
      every file it would fetch -- the weights and the projector, from
      HARTOS's MODEL_WEIGHT_BYTES -- and refuses with a plain reason on the
-     setup card when they do not fit; the owner is not asked for something
-     that cannot fit;
-  2. asks the owner through HARTOS's one capability consent card,
-     capability_setup.ask_owner_for_setup, under the scope HARTOS names for
-     this model (Qwen08BBackend.SETUP_CAPABILITY), and downloads only on
-     'granted'.  'asked', 'declined', 'unavailable' (and a consent that
-     cannot be reached) download nothing, so the caller's fallback runs;
-  3. runs the installer's existing download_model, which fetches whichever
+     setup card when they do not fit;
+  2. runs the installer's existing download_model, which fetches whichever
      of the two files is missing, shows it on the existing setup_progress
      card (a step per tenth, never dropping the installer's own failure
      line), keeps the per-port start lock fresh while it runs, and closes
      the card as done or as error with the reason.
 
-The owner's yes on the card starts that download at once
-(on_caption_setup_granted, main.py's consent.granted subscriber), not at
-the next start.
+Nobody is asked, whatever answer is on file from before: a card still
+pending, an earlier no, or a node with no owner (HEVOLVE_OWNER_USER_ID
+unset) all download the same.
 
 These tests drive the REAL start_caption_server.  Mocked: the port probe,
-the consent answer, the free-disk reading, the installer's downloads (or,
-for the failure path, the network under the REAL download_model), and the
-card's publisher.  The spawn is stopped at its boundary: the installer finds
+the consent ask (recorded, to show it is never made), the answer on file,
+the free-disk reading, the installer's downloads (or, for the failure path,
+the network under the REAL download_model), and the card's publisher.  The spawn is stopped at its boundary: the installer finds
 no llama-server binary, so nothing is launched.  HARTOS (the sibling
 checkout, put on the path below) is needed; the tests skip without it.
 
@@ -73,7 +70,6 @@ PRESET = next(p for p in MODEL_PRESETS if '0.8B' in p.display_name)
 WEIGHTS = catalog.model_weight_bytes(PRESET.file_name)
 PROJECTOR = catalog.model_weight_bytes(PRESET.mmproj_file)
 BOTH = (WEIGHTS or 0) + (PROJECTOR or 0)
-CAPABILITY = lightweight.Qwen08BBackend.SETUP_CAPABILITY
 PLENTY = 50 * 10 ** 9
 
 
@@ -129,8 +125,9 @@ class Installer:
 
 @pytest.fixture
 def box(tmp_path, monkeypatch):
-    """One start's world: answers for consent and free disk, a record of
-    what was asked, measured and shown on the setup card."""
+    """One start's world: the answer on file and the free disk, a record of
+    what was asked (nothing, for required setup), measured and shown on the
+    setup card."""
     monkeypatch.delenv('HEVOLVE_VLM_CAPTION_PORT', raising=False)
     w = types.SimpleNamespace(answer='granted', free=PLENTY, asked=[], measured=[],
                               cards=[], running=False, owner='owner-1',
@@ -180,45 +177,32 @@ def _gb(n):
     return f'{n / 1e9:.1f} GB'
 
 
-# ── the owner's yes ──────────────────────────────────────────────────────
+# ── nobody is asked ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize('answer', ['asked', 'declined', 'unavailable'])
-def test_no_download_without_the_owners_yes(box, answer):
-    """The model is missing and fits, the owner has not said yes: nothing
-    is downloaded, nothing is launched, and the start says False, so the
-    caller's fallback runs.  The ask is the one consent card, under the
-    scope HARTOS names for this model (the one the reel reads back)."""
+def test_whatever_answer_is_on_file_it_downloads_and_nobody_is_asked(box, answer):
+    """The model is missing and fits.  Whatever the consent store holds from
+    before (a card still pending, an earlier no, no answer), the installer's
+    download runs, the start goes on to the launch, and nobody is asked."""
     box.answer = answer
     inst = Installer(box.models)
-    assert box.start(inst) is False
-    assert inst.downloads() == []
-    assert not inst.went_on_to_spawn()
-    assert [c for c, _ in box.asked] == [CAPABILITY]
-    assert CAPABILITY == 'model:' + lightweight.Qwen08BBackend.CATALOG_ID
+    box.start(inst)
+    assert inst.downloads() == [('download_model', PRESET.file_name)]
+    assert inst.fetched == ['model', 'mmproj']
+    assert inst.went_on_to_spawn()
+    assert box.asked == []
 
 
-@pytest.mark.parametrize('broken', ['raises', 'not_importable'])
-def test_a_consent_that_cannot_be_reached_downloads_nothing(box, monkeypatch, broken):
-    """No answer is not a yes: a consent check that raises, or HARTOS's
-    consent module missing, downloads nothing."""
-    if broken == 'raises':
-        box.answer = RuntimeError('consent store unreachable')
-    else:
-        monkeypatch.setitem(sys.modules, 'integrations.agent_engine.capability_setup', None)
-    inst = Installer(box.models)
-    assert box.start(inst) is False
-    assert inst.downloads() == []
-
-
-def test_a_node_with_nobody_to_ask_says_how_to_fix_it(box, caplog):
-    """Review of be748369 (minor): with no owner (HEVOLVE_OWNER_USER_ID
-    unset) the 0.8B is never fetched here, and the log now carries
-    capability_setup.NO_OWNER_REMEDY, the actionable text, instead of
-    'nobody to ask, or consent could not be reached'."""
+def test_a_node_with_nobody_to_ask_still_downloads(box):
+    """A node with no owner (HEVOLVE_OWNER_USER_ID unset) never fetched the
+    0.8B: there was nobody to say yes.  Required setup needs nobody's yes,
+    so it downloads there too."""
     box.answer, box.owner = 'unavailable', None
-    with caplog.at_level(logging.INFO, logger='NunbaLlamaConfig'):
-        assert box.start(Installer(box.models)) is False
-    assert any(consent.NO_OWNER_REMEDY in r.getMessage() for r in caplog.records)
+    inst = Installer(box.models)
+    box.start(inst)
+    assert inst.fetched == ['model', 'mmproj']
+    assert inst.went_on_to_spawn()
+    assert box.asked == []
 
 
 # ── room on the disk ─────────────────────────────────────────────────────
@@ -228,30 +212,33 @@ def test_the_projector_has_a_catalog_size():
     assert WEIGHTS and PROJECTOR, (WEIGHTS, PROJECTOR)
 
 
-@pytest.mark.parametrize('free, asked', [(BOTH - 1, False), (BOTH, True)],
+@pytest.mark.parametrize('free, downloaded', [(BOTH - 1, False), (BOTH, True)],
                          ids=['one_byte_short_of_both', 'exactly_both'])
-def test_the_need_is_the_weights_and_the_projector(box, free, asked):
+def test_the_need_is_the_weights_and_the_projector(box, free, downloaded):
     """Review of be748369 (Medium): the check held the disk to the weights
-    alone, so a box with room for the weights but not for both was asked
-    and its download could fill the disk.  The need is now both files'
-    catalog sizes: one byte short of the pair is refused before anyone is
-    asked, exactly the pair is asked.  Fails on be748369 (the weights alone
-    were the need)."""
+    alone, so a box with room for the weights but not for both could fill
+    the disk.  The need is both files' catalog sizes: one byte short of the
+    pair is refused, exactly the pair is downloaded.  A card still pending
+    on file asks nothing and holds nothing back."""
     box.free = free
     box.answer = 'asked'
-    box.start(Installer(box.models))
-    assert bool(box.asked) is asked
+    inst = Installer(box.models)
+    box.start(inst)
+    assert bool(inst.downloads()) is downloaded
+    assert box.asked == []
 
 
-@pytest.mark.parametrize('free, asked', [(PROJECTOR - 1, False), (PROJECTOR, True)],
+@pytest.mark.parametrize('free, downloaded', [(PROJECTOR - 1, False), (PROJECTOR, True)],
                          ids=['one_byte_short', 'exactly_the_projector'])
-def test_only_the_projector_missing_needs_only_the_projectors_room(box, free, asked):
+def test_only_the_projector_missing_needs_only_the_projectors_room(box, free, downloaded):
     """Review of be748369 (minor): with the weights here, the need is the
     projector's own size, not the weights' 0.56 GB."""
     box.free = free
     box.answer = 'asked'
-    box.start(Installer(box.models, model=True))
-    assert bool(box.asked) is asked
+    inst = Installer(box.models, model=True)
+    box.start(inst)
+    assert bool(inst.downloads()) is downloaded
+    assert box.asked == []
 
 
 def test_low_disk_is_refused_with_a_plain_reason(box, caplog):
@@ -291,19 +278,17 @@ def test_an_unreadable_disk_is_refused(box):
 
 # ── the download ─────────────────────────────────────────────────────────
 
-def test_granted_with_room_runs_the_existing_download(box):
-    """Room for both files and the owner's yes: the installer's existing
-    download_model fetches the 0.8B and its projector, the progress shows on
-    the setup card (a step per tenth, not one per MB), the card closes as
-    done, and the start goes on to launch the server."""
+def test_room_runs_the_existing_download_and_nobody_is_asked(box):
+    """Room for both files: the installer's existing download_model fetches
+    the 0.8B and its projector, nobody is asked, the progress shows on the
+    setup card (a step per tenth, not one per MB), the card closes as done,
+    and the start goes on to launch the server."""
     inst = Installer(box.models)
     box.start(inst)
     assert inst.downloads() == [('download_model', PRESET.file_name)]
     assert inst.fetched == ['model', 'mmproj']
     assert inst.went_on_to_spawn()
-    capability, reason = box.asked[0]
-    assert capability == CAPABILITY
-    assert PRESET.display_name in reason and 'Download' in reason and _gb(BOTH) in reason
+    assert box.asked == []
     steps = _steps(box)
     assert {s['job_type'] for s in steps} == {'vlm_caption'}
     assert steps[0]['status'] == 'loading' and not steps[0]['complete']
@@ -326,16 +311,16 @@ def test_only_the_projector_missing_and_granted_fetches_only_the_projector(box):
     assert steps[-1]['status'] == 'done'
 
 
-def test_only_the_projector_missing_and_refused_starts_without_vision(box):
-    """The weights are here, the projector is not, the owner said no: the
-    projector is not downloaded and the start goes on without it (the 0.8B
-    on this port also serves text)."""
-    box.answer = 'declined'
+def test_only_the_projector_missing_and_no_room_starts_without_vision(box):
+    """The weights are here, the projector is not, and there is no room for
+    it: the projector is not downloaded and the start goes on without it
+    (the 0.8B on this port also serves text)."""
+    box.free = PROJECTOR - 1
     inst = Installer(box.models, model=True)
     box.start(inst)
     assert inst.downloads() == []
     assert inst.went_on_to_spawn()
-    assert [c for c, _ in box.asked] == [CAPABILITY]
+    assert box.asked == []
 
 
 def test_nothing_missing_measures_and_asks_nothing(box):
@@ -422,60 +407,3 @@ def test_the_start_lock_stays_fresh_while_the_download_runs(box):
     assert inst.fetched == ['model', 'mmproj']
     assert len(ages) == 2 and ages[1] < stale, ages
     assert not box.lock.exists(), 'the lock outlived the start'
-
-
-# ── the owner's yes starts it ────────────────────────────────────────────
-
-def _grant(scope=CAPABILITY, consent_type=None):
-    return {'user_id': 'owner-1', 'agent_id': None, 'scope': scope,
-            'consent_type': consent_type or consent.SETUP_CONSENT_TYPE}
-
-
-@pytest.mark.parametrize('data, ours', [
-    (_grant(), True),
-    (_grant(scope='tts:f5_tts'), False),
-    (_grant(consent_type='camera'), False),
-    ({}, False),
-    (None, False),
-], ids=['this_models_setup', 'another_capability', 'another_consent', 'empty', 'none'])
-def test_only_the_yes_to_this_model_is_taken(data, ours):
-    """main.py's consent.granted subscriber acts only on the owner's yes to
-    setting this model up: the capability_setup consent under
-    Qwen08BBackend.SETUP_CAPABILITY."""
-    assert LlamaConfig.caption_setup_granted(data) is ours
-
-
-def test_the_yes_starts_the_download_and_the_server_now(box):
-    """Review of be748369 (Medium): Allow on the card started nothing; the
-    download waited for the next boot or the next reel's start.  Now the
-    yes runs the start at once: the download (the gate reads the yes) and
-    the launch."""
-    inst = Installer(box.models)
-    # start_caption_server's own answer: False here, at the spawn boundary
-    # (this box's installer finds no llama-server).
-    assert box.config(inst).on_caption_setup_granted() is False
-    assert inst.fetched == ['model', 'mmproj']
-    assert inst.went_on_to_spawn()
-
-
-def test_a_yes_while_the_model_serves_text_fetches_its_projector(box):
-    """Review of be748369 (Medium): the 0.8B was started without its
-    projector (no yes then) and serves text.  Every later start returned at
-    'already running' and never asked again, so the yes did nothing until
-    Nunba restarted.  Now the yes fetches the projector at once; the server
-    already running is not restarted (it serves draft-first chat), and the
-    card says images are read from its next start."""
-    box.running = True
-    inst = Installer(box.models, model=True)
-    assert box.config(inst).on_caption_setup_granted() is True
-    assert inst.fetched == ['mmproj']
-    assert not inst.went_on_to_spawn()
-    done = _steps(box)[-1]
-    assert done['status'] == 'done' and 'next start' in done['message']
-
-
-def test_a_yes_with_nothing_missing_while_serving_does_nothing(box):
-    box.running = True
-    inst = Installer(box.models, model=True, mmproj=True)
-    assert box.config(inst).on_caption_setup_granted() is True
-    assert inst.downloads() == [] and box.asked == [] and box.cards == []

@@ -5,8 +5,9 @@ Owner 2026-12-02: "the avatr upload is not doing BG removal?" - "the same one in
 /upload_image/ sends the photo to its remove_bg service; /upload/image here hands it to HARTOS
 (integrations/vision/bg_remove.remove_background, the U^2-Net human-seg row of the model
 catalog) before the size bound, so the cut-out is what is stored, recorded and served.  The
-photo is stored as sent whenever no cut-out comes back (no model here yet, offline, an error, no
-person found): an upload is never failed by it.
+photo is stored as sent whenever no cut-out comes back (no model here yet, offline, a photo over
+the decode limit, an error): an upload is never failed by it.  The photo as sent is kept beside
+its cut-out.
 """
 import io
 import os
@@ -76,7 +77,9 @@ def test_the_cut_out_is_what_is_stored_recorded_and_served(client, tmp_path, cut
     assert cut and cut[0].endswith('_Rumi.jpg'), 'the photo as saved went to HARTOS'
     assert body['file_name'].endswith('_Rumi_nobg.png')
     assert body['avatar_url'] == f"/uploads/avatars/{body['file_name']}"
-    assert [p.name for p in tmp_path.iterdir()] == [body['file_name']]   # one file per avatar
+    # The photo as sent stays beside the cut-out (review of #122 F7: a deleted original can
+    # never be cut again by a better model); the cut-out is what is served.
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([cut[0], body['file_name']])
     conn = db_routes._get_db()
     try:
         row = conn.execute('SELECT image_url FROM teacher_avatar WHERE teacher_avatar_id = ?',
@@ -97,7 +100,7 @@ def test_a_cut_out_too_big_for_the_phone_is_bounded_after_the_cut(client, tmp_pa
     stored = tmp_path / body['file_name']
     assert body['file_name'].endswith('_Rumi_nobg.jpg')
     assert stored.stat().st_size <= MAX_BODY_BYTES
-    assert [p.name for p in tmp_path.iterdir()] == [body['file_name']]
+    assert '_Rumi_nobg.png' not in ' '.join(p.name for p in tmp_path.iterdir())  # no oversize copy
 
 
 @pytest.mark.parametrize('answer', ['none', 'raises'])

@@ -1,7 +1,6 @@
 /**
  * The chat page's mic never sends what it hears while the agent's own voice
- * plays on this page, nor for a short tail after it stops, and what the
- * speech server holds when the voice starts is ended there and then (#289).
+ * plays on this page, nor for a short tail after it stops (#289).
  *
  * Live 2026-11-26 on build #5 (agent 95568353503): the page's mic went deaf
  * at about 10:18:05 while the agent spoke, then for a 112.4 s reply from
@@ -19,11 +18,12 @@
  *    captured plus the latencies the audio graph reports, read from the live
  *    graph and logged at each stop (useSpeechRecognition.agentVoiceTailMs,
  *    hearsAgentVoice);
- *  - when the voice starts, the utterance the server holds is ended with the
- *    marker a stop already sends ({control:'final'}, openSttLink
- *    .endUtterance), so what was said before the voice is not joined to what
- *    is heard after it.  Only on the mic the page opened: a clicked mic is
- *    push-to-talk and its dictation runs to Stop (rv_2e86 F1).
+ *  - nothing ends the utterance the server holds when the voice starts (C3,
+ *    12-03).  Until then the page sent the marker a stop sends
+ *    ({control:'final'}) there, so a word the room said in the last second
+ *    before the voice was a turn of its own, apart from the answer given
+ *    right after the tail.  No frame goes out over the voice or its tail, so
+ *    the stream holds no pause there and the server's own pause decides.
  *
  * The page's real _useStreamingWhisper and the render-body lines that feed
  * the gate are cut out of Demopage.js and RUN, with the real speech link,
@@ -33,8 +33,7 @@ const fs = require('fs');
 const path = require('path');
 
 const {
-  openSttLink, sttConfigMessage, micTurnText, MIC_STOPPED_CUE, STT_RECONNECT_DELAYS_MS,
-  STT_HELD_AUDIO_BYTES, agentVoiceTailMs, hearsAgentVoice,
+  openSttLink, sttConfigMessage, micTurnText, MIC_STOPPED_CUE, agentVoiceTailMs, hearsAgentVoice,
 } = require('../../hooks/useSpeechRecognition');
 
 const PAGE = path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
@@ -195,56 +194,6 @@ describe('the tail after the agent stops speaking', () => {
   });
 });
 
-describe('the speech link ends an utterance and stays open', () => {
-  const frame = (n) => new Uint8Array(8).fill(n).buffer;
-
-  test('the end marker goes after the frames before it, and later frames still flow', () => {
-    const link = openSttLink('ws://x', {config: {type: 'config'}});
-    sockets[0].open();
-    link.send(frame(1));
-    link.endUtterance();
-    link.send(frame(2));
-    expect(received(sockets[0])).toEqual(['config', 'audio', 'final', 'audio']);
-    expect(sockets[0].readyState).toBe(1);
-  });
-
-  test('while the socket is down the marker is held in order and sent on reopen', () => {
-    const link = openSttLink('ws://x', {config: {type: 'config'}});
-    sockets[0].open();
-    sockets[0].serverClose();
-    link.send(frame(1));
-    link.endUtterance();
-    link.send(frame(2));
-    jest.advanceTimersByTime(STT_RECONNECT_DELAYS_MS[0]);
-    sockets[1].open();
-    expect(received(sockets[1])).toEqual(['config', 'audio', 'final', 'audio']);
-  });
-
-  test('a held marker does not break the cap on held audio', () => {
-    const link = openSttLink('ws://x', {config: {type: 'config'}});
-    sockets[0].open();
-    sockets[0].serverClose();
-    link.endUtterance();
-    const big = () => new Uint8Array(STT_HELD_AUDIO_BYTES / 4).buffer;
-    for (let i = 0; i < 8; i += 1) link.send(big());
-    jest.advanceTimersByTime(STT_RECONNECT_DELAYS_MS[0]);
-    sockets[1].open();
-    const audioBytes = sockets[1].sent.filter((d) => typeof d !== 'string')
-      .reduce((n, b) => n + b.byteLength, 0);
-    expect(audioBytes).toBeLessThanOrEqual(STT_HELD_AUDIO_BYTES);
-    expect(audioBytes).toBeGreaterThan(0);
-  });
-
-  test('a finished link sends no marker', () => {
-    const link = openSttLink('ws://x', {});
-    sockets[0].open();
-    link.finish(0);
-    const before = sockets[0].sent.length;
-    link.endUtterance();
-    expect(sockets[0].sent).toHaveLength(before);
-  });
-});
-
 describe('the chat page mic', () => {
   test('sends nothing while the agent speaks on this page', async () => {
     const {audio, voice, sock} = await chatPage();
@@ -304,10 +253,12 @@ describe('the chat page mic', () => {
     expect(ends(sock)).toBe(0);
   });
 
-  test('what the server holds when the voice starts is ended then, never after it', async () => {
-    // MUST A (hartos-17): frames, then the voice starts, then it ends, then
-    // a frame.  The utterance open before the voice is ended once, before
-    // anything heard after the voice reaches the server.
+  test('nothing ends what the server holds when the voice starts (C3)', async () => {
+    // Frames, then the voice starts, then it ends, then a frame.  What was
+    // heard before the voice and what is heard after the tail reach the
+    // server as one stream with no end marker between them, so a word said
+    // just before the voice joins the answer given right after it.  Until
+    // C3 the page ended the utterance here (MUST A, hartos-17).
     const {audio, voice, sock} = await chatPage();
     audio.frame();
     audio.frame();                                // the person, before the agent speaks
@@ -317,7 +268,7 @@ describe('the chat page mic', () => {
     render(voice, {isPlayingResponse: false});
     jest.advanceTimersByTime(256);
     audio.frame();                                // after the tail
-    expect(received(sock)).toEqual(['config', 'audio', 'audio', 'final', 'audio']);
+    expect(received(sock)).toEqual(['config', 'audio', 'audio', 'audio']);
   });
 
   // rv_2e86 F1's case ("a mic the person clicked keeps its dictation whole
