@@ -204,6 +204,37 @@ describe('a mic the page opened, Whisper tier', () => {
   });
 });
 
+// Owner 12-03: the 1 s pause counts between words "as recived from server
+// during live transcription shown in chat bubbles", interim words included.
+// The page re-armed its 1 s send only on a final, so words that went on after
+// a final were sent mid-thought as a second turn (C14).
+describe('the 1 s pause counts from the last words heard, Whisper tier', () => {
+  test('words that follow a final before its 1 s send join that turn', () => {
+    const page = whisperMic(true).hear(['I want', true], ['the red', false]);
+    expect(page.sent).toEqual([]);
+    page.hear(['the red ball', true]);
+    expect(page.sent).toEqual(['I want the red ball']);
+  });
+
+  test('an interim decoded over the agent voice is not drawn but holds the turn for its final', () => {
+    const page = whisperMic(true);
+    page.ttsActiveRef.current = true;
+    page.hear(['I said', true], ['ball', false]);
+    expect(page.sent).toEqual([]);
+    expect(page.live).toEqual([]);
+    page.ttsActiveRef.current = false;
+    page.agentVoiceEndedAtRef.current = Date.now() - 10000;
+    page.hear(['ball', true]);
+    expect(page.sent).toEqual(['I said ball']);
+  });
+
+  test('an utterance that ends with no words still sends the words waiting', () => {
+    const page = whisperMic(true).hear(['I want', true], ['um', false], ['', true]);
+    expect(page.sent).toEqual(['I want']);
+    expect(page.live).toEqual(['I want', 'I want um', 'I want', '']);
+  });
+});
+
 describe('the mic button starts the same always-on mic', () => {
   // Owner 2026-11-29: "the click of mic butto is to start the always on mic,
   // these are not two different or sepewrate things they are one and the

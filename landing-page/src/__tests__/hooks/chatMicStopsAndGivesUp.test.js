@@ -239,6 +239,45 @@ describe('the chat page mic', () => {
   });
 });
 
+// Owner 12-03: the 1 s pause counts between words as the server gives them
+// during live transcription, interim words included (C14).
+describe('the chat page mic sends 1 s after the last words heard', () => {
+  test('1 s counts from the last words', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', true);
+    jest.advanceTimersByTime(800);
+    sockets[0].say('the red', false);
+    jest.advanceTimersByTime(1500);
+    expect(page.sent).toEqual([]);
+    sockets[0].say('the red ball', true);
+    jest.advanceTimersByTime(999);
+    expect(page.sent).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(page.sent).toEqual(['I want the red ball']);
+  });
+
+  test('words waiting when the socket drops mid-utterance are sent after it comes back', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', true);
+    sockets[0].say('the red', false);
+    sockets[0].serverClose();
+    jest.advanceTimersByTime(STT_RECONNECT_DELAYS_MS[0]);
+    sockets[1].open();
+    jest.advanceTimersByTime(1000);
+    expect(page.sent).toEqual(['I want']);
+  });
+
+  test('Stop with an interim pending sends the whole utterance', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', true);
+    sockets[0].say('the red', false);
+    page.recognitionRef.current.stop();
+    sockets[0].say('the red ball', true);
+    jest.advanceTimersByTime(500);
+    expect(page.sent).toEqual(['I want the red ball']);
+  });
+});
+
 // The page's unmount effect, cut out of Demopage.js and run with a fake
 // useEffect; returns what React would call when the page goes away.
 function leavePage(page, {nativeOn = false, nativeStop = null} = {}) {

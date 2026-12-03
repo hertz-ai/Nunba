@@ -3934,8 +3934,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               // shown some (whisper_tool: room only, too short, nothing left
               // after its gate): the row goes back to the words still waiting
               // to be sent.  Without this the last interim stayed on screen
-              // (rv_livemic MF-1).
+              // (rv_livemic MF-1).  An interim since the last final held
+              // their send; it counts again from here.
               setLiveHeard(fullText);
+              sendAfterPause();
               return;
             }
             if (data.text?.trim()) {
@@ -3948,22 +3950,32 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 }
                 fullText += (fullText ? ' ' : '') + words;
                 showLive(fullText);
-                // Sent after 1 s of silence, marked open_mic.  The text box is
-                // never written: the person may be typing in it.
-                clearTimeout(autoSendTimer);
-                autoSendTimer = setTimeout(() => {
-                  if (fullText.trim() && handleSendRef.current) {
-                    handleSendRef.current({ openMic: true, text: fullText });
-                    fullText = '';
-                    // The turn's own bubble takes the live row's place.
-                    setLiveHeard('');
-                  }
-                }, 1000);
+                sendAfterPause();
               } else {
+                // Words after a final hold its send: the 1 s pause counts from
+                // the last words heard (owner 12-03).  Words decoded over the
+                // agent's voice come from audio before it, so they hold it
+                // too, drawn or not.
+                clearTimeout(autoSendTimer);
                 showLive(fullText + (fullText ? ' ' : '') + data.text.trim());
               }
             }
           } catch { /* ignore malformed messages */ }
+        };
+        // What the mic heard is sent 1 s after the last words the server gave,
+        // interim or final (owner 12-03), marked open_mic.  The text box is
+        // never written: the person may be typing in it.
+        const sendAfterPause = () => {
+          clearTimeout(autoSendTimer);
+          if (!fullText.trim()) return;
+          autoSendTimer = setTimeout(() => {
+            if (fullText.trim() && handleSendRef.current) {
+              handleSendRef.current({ openMic: true, text: fullText });
+              fullText = '';
+              // The turn's own bubble takes the live row's place.
+              setLiveHeard('');
+            }
+          }, 1000);
         };
         const onGiveUp = () => {
           stopAudio();
@@ -3987,6 +3999,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // release to wait for).
           config: sttConfigMessage(undefined, { continuous: true }),
           onMessage,
+          // A socket that comes back: the words a dropped socket stranded are
+          // sent 1 s after it, as after an empty final (the server never ends
+          // the open utterance on a drop).  On the first open none wait.
+          onOpen: () => {
+            setLiveHeard(fullText);
+            sendAfterPause();
+          },
           onGiveUp,
         });
 
