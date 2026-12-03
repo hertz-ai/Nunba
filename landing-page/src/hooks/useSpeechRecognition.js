@@ -97,6 +97,12 @@ const STT_STEADY_MS = 5000;
 // The marker that ends the utterance the speech server holds: what a stop
 // sends (finish).
 const END_OF_UTTERANCE = JSON.stringify({control: 'final'});
+// What the server sends once a flush is done, after that flush's final if it
+// had words (whisper_tool._stt_stream_handler).  Every reader of the socket
+// skips it: it carries no text.
+const isFlushDone = (event) => {
+  try { return JSON.parse(event.data).flushed === true; } catch (_) { return false; }
+};
 
 // One speech socket for a mic, kept open for as long as the mic is: every mic
 // that streams to the local Whisper uses this (the chat page's own mic and
@@ -104,8 +110,11 @@ const END_OF_UTTERANCE = JSON.stringify({control: 'final'});
 //
 //   send(frame)   streams a PCM frame; while the socket is down the frame is
 //                 held and sent, in order, once it is back
-//   finish(waitMs, then)  ends the stream: asks for the last words
-//                 ({control:'final'}), closes after waitMs, then calls `then`
+//   finish(then)  ends the stream: asks for the last words ({control:'final'})
+//                 and closes once the server says that flush is done, or the
+//                 socket ends, then calls `then`.  No client timer: the server
+//                 bounds the flush (the utterance's 60 s ceiling, the speech
+//                 worker's 180 s bound).
 //
 // A socket that never opened is not retried (the caller falls back at once);
 // one that was working is retried on STT_RECONNECT_DELAYS_MS, the config sent
@@ -119,6 +128,16 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
   let retry = null;
   const held = [];
   let heldBytes = 0;
+  // The finish() waiting for the server to say its flush is done: its `then`,
+  // run once, when the marker comes or the socket ends.
+  let ending = null;
+  const endFinish = () => {
+    const then = ending;
+    if (!then) return;
+    ending = null;
+    try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+    then();
+  };
 
   const isOpen = () => !!ws && ws.readyState === WebSocket.OPEN;
 
@@ -147,14 +166,20 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
       flush();
       if (onOpen) onOpen();
     };
-    sock.onmessage = (event) => { if (ws === sock && onMessage) onMessage(event); };
+    sock.onmessage = (event) => {
+      if (ws !== sock) return;
+      if (ending && isFlushDone(event)) { endFinish(); return; }
+      if (onMessage) onMessage(event);
+    };
     // A socket that never opened gives up on its error, so the caller falls
     // back at once; for one that was working the close that follows decides.
     sock.onerror = () => {
+      if (ws === sock && ending) { endFinish(); return; }
       if (ws === sock && !opened && !finished) giveUp('it never opened');
     };
     sock.onclose = (event) => {
-      if (ws !== sock || finished) return;
+      if (ws !== sock) return;
+      if (finished) { endFinish(); return; }
       const code = event && event.code;
       const reason = (event && event.reason) || '';
       if (!opened) {
@@ -202,16 +227,15 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
       if (retry) { clearTimeout(retry); retry = null; }
       try { if (ws) ws.close(); } catch (_) { /* already closed */ }
     },
-    finish(waitMs = 600, then) {
+    finish(then) {
+      // A second stop while the first waits: the first's `then` runs.
+      if (ending) return;
       finished = true;
       if (retry) { clearTimeout(retry); retry = null; }
       const sock = ws;
       if (sock && sock.readyState === WebSocket.OPEN) {
-        try { sock.send(END_OF_UTTERANCE); } catch (_) { /* closing anyway */ }
-        setTimeout(() => {
-          try { sock.close(); } catch (_) { /* already closed */ }
-          if (then) then();
-        }, waitMs);
+        ending = then || (() => {});
+        try { sock.send(END_OF_UTTERANCE); } catch (_) { endFinish(); }
       } else {
         try { if (sock) sock.close(); } catch (_) { /* already closed */ }
         if (then) then();
@@ -546,12 +570,13 @@ export default function useSpeechRecognition(config = {}) {
     // emits {is_final:true} — which is what drives onResult — when it receives
     // {control:'final'} (or at the 30s max-buffer). Closing the socket without
     // it means the trailing audio is never transcribed and onResult NEVER
-    // fires: every short utterance looked "broken". Send the flush, keep the
-    // socket open briefly so the final reply (handled by the link's onMessage
-    // above) arrives, then close.  finish() also stops any reconnect.
+    // fires: every short utterance looked "broken". Send the flush and keep
+    // the socket open until the server says it is done, so the final reply
+    // (handled by the link's onMessage above) arrives, then close.  finish()
+    // also stops any reconnect.
     const link = wsRef.current;
     wsRef.current = null;
-    if (link) link.finish(600);
+    if (link) link.finish();
 
     // Stop browser SpeechRecognition
     if (recognitionRef.current) {

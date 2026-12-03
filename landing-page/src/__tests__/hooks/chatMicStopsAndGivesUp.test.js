@@ -57,7 +57,12 @@ class FakeSocket {
     this.readyState = 3;
     if (this.onclose) this.onclose({code, reason});
   }
-  say(text, isFinal) { if (this.onmessage) this.onmessage({data: JSON.stringify({text, is_final: isFinal})}); }
+  // A browser drops what arrives once its socket is closing or closed.
+  say(text, isFinal) {
+    if (this.readyState === 1 && this.onmessage) this.onmessage({data: JSON.stringify({text, is_final: isFinal})});
+  }
+  // The server: this flush is done (after its final, if it had words).
+  flushed() { if (this.readyState === 1 && this.onmessage) this.onmessage({data: JSON.stringify({flushed: true})}); }
   send(data) { this.sent.push(data); }
   close() { this.readyState = 3; if (this.onclose) this.onclose({code: 1000, reason: ''}); }
 }
@@ -191,7 +196,7 @@ describe('the chat page mic', () => {
     expect(page.audio.tracks[0].stop).toHaveBeenCalled();
 
     sockets[0].say('hello there', true);
-    jest.advanceTimersByTime(500);
+    sockets[0].flushed();
     expect(page.sent).toEqual(['hello there']);
     expect(page.recording).toEqual([true, false]);
 
@@ -273,8 +278,76 @@ describe('the chat page mic sends 1 s after the last words heard', () => {
     sockets[0].say('the red', false);
     page.recognitionRef.current.stop();
     sockets[0].say('the red ball', true);
-    jest.advanceTimersByTime(500);
+    sockets[0].flushed();
     expect(page.sent).toEqual(['I want the red ball']);
+  });
+});
+
+// rv_9403 F2 (hartos-84): Stop closed the speech socket 500 ms after asking for
+// the last words.  A final that carries a second voice needs 0.36-0.62 s for
+// who-spoke-when alone on an iGPU or CPU, so the close beat it and the last
+// words were lost.  The server ends every flush with {flushed: true}, after the
+// flush's final (HARTOS a255b25eb); Stop closes on that, or when the socket
+// ends, never on a timer.
+describe('Stop keeps the speech socket until the server says the flush is done', () => {
+  test('a final 700 ms after Stop is sent, and the socket closes on the marker after it', async () => {
+    const page = await started(chatPage());
+    page.recognitionRef.current.stop();
+    jest.advanceTimersByTime(700);
+    sockets[0].say('the red ball', true);
+    expect(sockets[0].readyState).toBe(1);
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['the red ball']);
+    expect(page.recording).toEqual([true, false]);
+    expect(sockets[0].readyState).toBe(3);
+  });
+
+  test('a final 100 ms after Stop closes at once, with no added wait', async () => {
+    const page = await started(chatPage());
+    page.recognitionRef.current.stop();
+    jest.advanceTimersByTime(100);
+    sockets[0].say('ball', true);
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['ball']);
+    expect(sockets[0].readyState).toBe(3);
+  });
+
+  test('an empty flush closes on the marker and leaves nothing open', async () => {
+    const page = await started(chatPage());
+    page.recognitionRef.current.stop();
+    sockets[0].flushed();
+    expect(sockets[0].readyState).toBe(3);
+    expect(page.recording).toEqual([true, false]);
+    jest.advanceTimersByTime(60000);
+    expect(page.sent).toEqual([]);
+    expect(sockets).toHaveLength(1);
+    expect(page.toasts).toEqual([]);
+  });
+
+  test('a pause final still decoding when Stop is pressed does not close the socket before the marker', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', false);
+    page.recognitionRef.current.stop();
+    jest.advanceTimersByTime(300);
+    sockets[0].say('I want', true);            // the pause's own final
+    jest.advanceTimersByTime(400);
+    expect(sockets[0].readyState).toBe(1);
+    sockets[0].say('the red ball', true);      // the flush's final, 700 ms in
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['I want the red ball']);
+    expect(sockets[0].readyState).toBe(3);
+  });
+
+  test('a socket that ends while Stop waits ends the stop at once, with no reconnect or warning', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('hello', true);
+    page.recognitionRef.current.stop();
+    sockets[0].serverClose(1006, '');
+    expect(page.sent).toEqual(['hello']);
+    expect(page.recording).toEqual([true, false]);
+    jest.advanceTimersByTime(60000);
+    expect(sockets).toHaveLength(1);
+    expect(page.toasts).toEqual([]);
   });
 });
 

@@ -4106,9 +4106,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
         recognitionRef.current = {
           stop: () => {
-            // Ask for the last words, wait briefly for them, then close.
+            // Ask for the last words; the link closes once the server says
+            // the flush is done (after its final), then this runs.
             // finish() also ends any reconnect in progress.
-            link.finish(500, () => {
+            link.finish(() => {
               clearTimeout(autoSendTimer);
               setLiveHeard('');
               if (fullText.trim() && handleSendRef.current) {
