@@ -18,6 +18,7 @@ import base64
 import json
 import logging
 import os
+import threading
 import uuid
 from pathlib import Path
 
@@ -109,6 +110,41 @@ def _without_background(path, name):
     if not cut:
         return path, name
     return Path(cut), Path(cut).name
+
+
+#: The one question an avatar's face is asked after its upload (#128).  JSON, so HARTOS's one
+#: parser (integrations/vlm/parser.extract_json) reads the answer.
+AVATAR_GENDER_PROMPT = (
+    'Look at the face of the person in this image. Is this person a man or a woman? '
+    'Answer with JSON only: {"gender": "male"} or {"gender": "female"}. '
+    'If there is no clear human face, answer {"gender": "unsure"}.')
+
+
+def _learn_avatar_gender(path, avatar_id):
+    """Ask the image model whether the avatar's face is a man's or a woman's and store a clear
+    answer on its row (#128; owner 2026-12-03: "avatar upload shd understand the gender from
+    the face recognition we have").  Nothing here recognises faces (owner 11-29: detection only,
+    no stored biometrics): HARTOS's one image-description path is asked one fixed question, its
+    answer on the audit trail and NOT cached (a cache file per upload is never read again and
+    would keep each face's gender on disk).  Only 'female' or 'male' is
+    stored; anything else leaves it NULL, which every reader takes as no preference.  Then
+    HARTOS's remembered lookup of the avatar is dropped, so the next reply reads it.  Runs on a
+    background thread after the upload has answered; never raises."""
+    try:
+        answer = _describe_image_via_llm(str(path), AVATAR_GENDER_PROMPT, cache=False)
+        if not answer:
+            return
+        from integrations.vlm.parser import extract_json
+        got = extract_json(answer)
+        if not isinstance(got, dict):
+            return
+        from routes.db_routes import record_avatar_gender
+        if record_avatar_gender(avatar_id, got.get('gender')):
+            from core import teacher_avatar
+            teacher_avatar.forget(avatar_id)
+            logger.info(f"Avatar {avatar_id}: its face's gender is recorded")
+    except Exception:
+        logger.warning(f"Avatar {avatar_id}: its face's gender was not learned", exc_info=True)
 
 
 def _bounded_avatar(path, name):
@@ -345,6 +381,11 @@ def upload_image():
         # hand back an avatar no chat can name.
         logger.exception(f"upload_image: {name} saved but not recorded")
         return jsonify({"error": "The avatar could not be recorded"}), 500
+
+    # The face's gender, learned after this reply: the main model can take up to its timeout,
+    # and the create-agent form waits for this upload (#128).
+    threading.Thread(target=_learn_avatar_gender, args=(saved_path, avatar_id),
+                     daemon=True, name='avatar-gender').start()
 
     return jsonify({
         "response": "Avatar uploaded successfully",
