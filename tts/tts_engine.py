@@ -3322,8 +3322,10 @@ class TTSEngine:
         self._ensure_hw_detected()
         # Only names _create_backend can build are candidates.  A catalog
         # engine Nunba has no backend for (omnivoice) is never picked, so it
-        # is never counted, demoted, or handed to the auto-installer.
-        prefs = [b for b in _get_lang_preference(language) if _is_engine_backend(b)]
+        # is never counted, demoted, or handed to the auto-installer.  The
+        # line naming the pick names it as passed over (_say_passed_over).
+        ladder = _get_lang_preference(language)
+        prefs = [b for b in ladder if _is_engine_backend(b)]
 
         # Lazy import keeps the module loadable in pre-handshake test envs
         # where tts_handshake's import chain (desktop.log_ctx → core.constants
@@ -3378,7 +3380,8 @@ class TTSEngine:
             if self._can_run_backend(backend):
                 logger.info(
                     f"Selected backend '{backend}' for language "
-                    f"'{language}' (verified, quality-ordered)",
+                    f"'{language}' (verified, quality-ordered)"
+                    f"{self._say_passed_over(language, ladder, backend)}",
                 )
                 return backend
 
@@ -3448,7 +3451,8 @@ class TTSEngine:
                 logger.info(
                     f"Selected backend '{backend}' for language "
                     f"'{language}' (quality-ordered, unverified — "
-                    f"first synth doubles as handshake)",
+                    f"first synth doubles as handshake)"
+                    f"{self._say_passed_over(language, ladder, backend)}",
                 )
                 return backend
             else:
@@ -3467,16 +3471,17 @@ class TTSEngine:
         # explicit setup-progress emission for the unsupported case is
         # tracked separately — at this layer we preserve the existing
         # contract.
+        passed_over = self._say_passed_over(language, ladder)
         if _piper_has_voice(language):
             logger.info(
                 f"All backends unavailable for '{language}', "
-                f"falling back to Piper (CPU)")
+                f"falling back to Piper (CPU){passed_over}")
         else:
             logger.info(
                 f"All backends unavailable for '{language}' AND Piper "
                 f"has no voice for it — selector returns Piper anyway; "
                 f"synth will raise PiperLangUnavailable and the "
-                f"lang_unsupported WAMP toast will fire downstream")
+                f"lang_unsupported WAMP toast will fire downstream{passed_over}")
         return BACKEND_PIPER
 
     def _select_backend(self) -> str:
@@ -4680,7 +4685,8 @@ class TTSEngine:
                         logger.info(f"Transient fallback: {failed} -> {candidate} "
                                     f"(keeping {failed} as primary)")
                     else:
-                        logger.info(f"Fallback succeeded: {failed} -> {candidate}")
+                        logger.info(f"Fallback succeeded: {failed} -> {candidate}"
+                                    f"{self._say_passed_over(language)}")
                         # Permanent switch — engine crashed, don't retry
                         self._active_backend = candidate
                     self._record_backend_success(candidate)
@@ -4889,6 +4895,34 @@ class TTSEngine:
                 words.append(f"{backend} skipped for VRAM ({e['free_gb']:.1f} GB "
                              f"free, {e['needed_gb']:.1f} GB needed)")
         return '; '.join(words)
+
+    def _say_passed_over(self, language, ladder=None, picked=None) -> str:
+        """'; passed over: <words>' for the line that names the voice that
+        speaks ``language``, or '' when no voice was passed over: why each
+        voice that can speak it is set aside (_set_aside_for, in words),
+        then, in ladder order, each name in the language's ladder this app
+        has no backend for (_is_engine_backend, the rule the selector leaves
+        it out by).  A ``picked`` voice at the top of the ladder passed
+        nobody over.
+
+        Said once per engine switch (the selector's pick, the fallback's
+        switch, no voice runnable), never per line.  _set_aside_for's answer
+        is unchanged: the page's event and the speak route's "No voice
+        available" read it.  A log line never stops a voice, so a reason
+        that cannot be read is left out."""
+        try:
+            if ladder is None:
+                ladder = _get_lang_preference(language or 'en')
+            if picked is not None and ladder and ladder[0] == picked:
+                return ''
+            words = [self._say_set_aside(self._set_aside_for(language))]
+            words += [f"{b} has no backend in this app"
+                      for b in ladder if not _is_engine_backend(b)]
+        except Exception as e:
+            logger.debug(f"Voices passed over for {language!r} not read: {e}")
+            return ''
+        said = '; '.join(w for w in words if w)
+        return f"; passed over: {said}" if said else ''
 
     def _log_no_voice(self, lang_norm, tried, capable) -> None:
         """The one "TTS unavailable" line, for both places the ladder runs
