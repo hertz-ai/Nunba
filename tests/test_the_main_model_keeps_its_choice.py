@@ -51,6 +51,9 @@ ml = importlib.import_module('integrations.service_tools.model_lifecycle')
 consent = importlib.import_module('integrations.agent_engine.capability_setup')
 platform_paths = importlib.import_module('core.platform_paths')
 catalog = importlib.import_module('integrations.service_tools.model_catalog')
+hartos_orchestrator = importlib.import_module('integrations.service_tools.model_orchestrator')
+nunba_orchestrator = importlib.import_module('models.orchestrator')
+lb = importlib.import_module('models.language_bootstrap')
 
 CHOSEN = 0                                     # the 4B, the owner's choice
 MAIN_4B = MODEL_PRESETS[CHOSEN]
@@ -879,3 +882,84 @@ def test_a_start_that_fails_after_room_was_made_gives_the_room_back(box, tmp_pat
     assert evicted == ['face']
     assert undone == ['llm']
     assert rerouted == []
+
+
+# ── rv_7b8d's forward fix of 7b8d84ba: the page's bootstrap and the cold boot's spawn ─────────────
+
+def _the_apps_llm_rows(tmp_path, monkeypatch, on_disk):
+    """The app's one orchestrator, over a private catalog holding the LLM rows the app's catalog
+    holds: HARTOS's seed and Nunba's presets, so two rows name the 4B's file, as they do live.
+    Nunba's LLM loader is its loader.  ``on_disk``: the presets whose weights are here."""
+    from models.catalog import populate_llm_presets
+    rows = catalog.ModelCatalog(catalog_path=str(tmp_path / 'model_catalog.json'))
+    rows._populate_llm_models()
+    populate_llm_presets(rows)
+    orch = hartos_orchestrator.ModelOrchestrator(catalog=rows)
+    orch.register_loader('llm', nunba_orchestrator.LlamaLoader())
+    here = {MODEL_PRESETS[i].file_name for i in on_disk}
+    for row in rows.list_by_type('llm'):
+        row.downloaded = row.files.get('model') in here
+    monkeypatch.setattr(hartos_orchestrator, '_orchestrator_instance', orch)
+    monkeypatch.setattr(nunba_orchestrator, '_loaders_registered', True)
+    return orch
+
+
+def test_the_page_bootstrap_starts_the_saved_4b_at_low_free_vram(tmp_path, monkeypatch):
+    """rv_7b8d F-A, seen live (gui_app.log.2, 12-02 11:04:23).  A returning person opens the page
+    (POST /api/ai/bootstrap: Agent.js on every mount), the 4B is the saved choice and 1.87 GB of
+    the card is free.  The bootstrap's main-model step asked orchestrator.auto_load, which picked
+    llm-qwen3.5-2b-vl by free VRAM, and LlamaLoader.load saved that as the choice and started it.
+    The step starts the saved choice through LlamaConfig.start_server, as app.py's cold boot and
+    the chat do, the setup card names that model, and the choice is not written."""
+    home = tmp_path / 'home'
+    person = LlamaConfig(config_dir=str(home / '.nunba'))
+    person.config.update(first_run=False, selected_model_index=CHOSEN)
+    assert person._save_config()
+    monkeypatch.setattr(lc, 'home_dir', lambda: home)        # LlamaConfig() reads the person's config
+    vm, _ = _card(monkeypatch, tmp_path, 8.0, 8.0 - 1.87, {})
+    monkeypatch.setattr(vmod, 'vram_manager', vm)
+    _lifecycle(monkeypatch, tmp_path, {}, [])
+    orch = _the_apps_llm_rows(tmp_path, monkeypatch, on_disk=(CHOSEN, ON_DISK_OTHER))
+    picked = []
+    by_free_vram = orch.auto_load
+    orch.auto_load = lambda *a, **k: picked.append(a) or by_free_vram(*a, **k)
+    started = []
+
+    def start(self, model_preset=None, force_new_port=False):
+        """The model a start serves: the one asked for, else the saved choice."""
+        started.append(model_preset or MODEL_PRESETS[self.config['selected_model_index']])
+        return True
+    monkeypatch.setattr(LlamaConfig, 'start_server', start)
+    monkeypatch.setattr(lb, '_state', lb.BootstrapState())
+    monkeypatch.setattr(lb, 'BOOTSTRAP_ORDER', [lb.ModelType.LLM])     # the main-model step
+    lb._bootstrap_worker('en')
+    saved = json.loads(person.config_file.read_text(encoding='utf-8'))
+    assert saved['selected_model_index'] == CHOSEN, (
+        f"the bootstrap saved {MODEL_PRESETS[saved['selected_model_index']].display_name}")
+    assert picked == [], 'the main model was picked by free VRAM'
+    assert [p.display_name for p in started] == [MAIN_4B.display_name]
+    step = lb.get_status()['steps'][lb.ModelType.LLM]
+    assert step['model_name'] == MAIN_4B.display_name, step
+    assert step['status'] == 'ready', step
+
+
+def test_a_cold_boot_spawn_marks_the_chosen_model_loaded(tmp_path, monkeypatch):
+    """rv_7b8d F-B.  Since 7b8d84ba app.py's cold boot starts the choice through start_server, in
+    place of orchestrator.auto_load, whose load marked the row loaded.  start_server's spawn told
+    nobody (only a server found running was synced, notify_loaded), so after a cold boot no llm row
+    was loaded: the bootstrap's guard (_serving_entry) never saw the 4B serving, and every page
+    open went on to F-A.  A spawn marks its row loaded, on the device it runs on."""
+    box = _Box(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, 'models.orchestrator', nunba_orchestrator)   # not the box's recorder
+    vm, _ = _card(monkeypatch, tmp_path, 8.0, 1.0, {})
+    monkeypatch.setattr(vmod, 'vram_manager', vm)
+    _lifecycle(monkeypatch, tmp_path, {}, [])
+    orch = _the_apps_llm_rows(tmp_path, monkeypatch, on_disk=(CHOSEN,))
+    assert lb._serving_entry(orch, lb.ModelType.LLM, None) is None      # a cold boot: nothing serves
+    assert box.cfg.start_server() is True
+    assert box.spawn() == (box.main_port, MAIN_4B)                       # a new server, none kept
+    serving = lb._serving_entry(orch, lb.ModelType.LLM, None)
+    assert serving is not None, 'the spawned 4B is not loaded in the catalog'
+    assert serving.files['model'] == MAIN_4B.file_name
+    assert serving.device == 'gpu'
+    assert box.saved()['selected_model_index'] == CHOSEN

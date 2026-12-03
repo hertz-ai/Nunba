@@ -2138,6 +2138,20 @@ class LlamaConfig:
                 f"so {answering.display_name} is answering for now. Your choice stays "
                 f"{chosen.display_name}.")
 
+    @staticmethod
+    def _mark_main_model_loaded(display_name: str, on_gpu: bool) -> None:
+        """Tell the orchestrator the main model serves: notify_loaded marks
+        its catalog row loaded on the GPU or the CPU, books it and registers
+        it with the lifecycle.  Every start that ends with the model serving
+        says it: a server kept (the reuse branch) and a server spawned.  The
+        spawn did not, so after a cold boot no llm row was loaded and the
+        bootstrap's guard (language_bootstrap._serving_entry) never saw the
+        4B serving (#323, rv_7b8d F-B)."""
+        from models.orchestrator import get_orchestrator
+        device = 'gpu' if on_gpu else 'cpu'
+        get_orchestrator().notify_loaded('llm', display_name, device=device)
+        logger.info(f"Catalog synced: LLM '{display_name}' marked as loaded on {device}")
+
     def _make_room_for(self, preset, serving: bool):
         """The run mode the chosen main model starts in, once its room is made
         (#323 B).  Owner 12-02: "we cannot compromise on main mod3l startup ,
@@ -2874,19 +2888,13 @@ class LlamaConfig:
                         # would mislabel GPU as CPU -- the inverse bug.
                         # Conditions mirror can_use_gpu at :2013.
                         try:
-                            from models.orchestrator import get_orchestrator
                             self.installer.is_installed()   # populates the flag
                             _on_gpu = (
                                 self.config.get("use_gpu", False) and
                                 self.installer.gpu_available != "none" and
                                 self.installer.binary_supports_gpu
                             )
-                            _device = 'gpu' if _on_gpu else 'cpu'
-                            get_orchestrator().notify_loaded(
-                                'llm', display_name, device=_device)
-                            logger.info(
-                                f"Catalog synced: LLM '{display_name}' marked "
-                                f"as loaded on {_device}")
+                            self._mark_main_model_loaded(display_name, _on_gpu)
                             # Count the reused model's video memory under the
                             # spawn path's key 'llm'.  notify_loaded's own
                             # allocate('llm') has no budget row, so with no
@@ -3528,6 +3536,19 @@ class LlamaConfig:
                     # Propagate LLM URL to env so HARTOS resolves the correct endpoint
                     self.api_base = f'http://127.0.0.1:{desired_port}/v1'
                     self._propagate_llm_url(self.api_base)
+                    # The catalog learns what serves, as it does for a kept
+                    # server (rv_7b8d F-B), on the device this start put the
+                    # weights on.  Before the VRAM booking below, which then
+                    # writes what the spawn measured over notify_loaded's row.
+                    # The server serves either way: a sync that fails is said,
+                    # never a failed start.
+                    try:
+                        self._mark_main_model_loaded(model_preset.display_name, can_use_gpu)
+                    except Exception as _sync_err:
+                        logger.info(
+                            f"Server on :{desired_port}: catalog sync stopped "
+                            f"({_sync_err!r}); the next start that finds this "
+                            f"server tries again")
                     # Detect, repair, tell (OW-1126-06; #323 A1): the person
                     # hears why the model answers on a port of its own, and
                     # which model answers while the chosen one is missing.
