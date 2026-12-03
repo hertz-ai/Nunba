@@ -250,25 +250,27 @@ jobs:
         run: npm audit --audit-level=high 2>&1 || true
         continue-on-error: true  # Advisory — tracked manually for high/critical
 
-  # ── Cypress E2E Tests (sharded across 4 parallel ubuntu runners) ──
+  # ── Cypress E2E Tests (4 round-robin shards + 1 games shard, ubuntu) ──
   # Full-stack: Flask backend (port 5000) + React dev server (port 3000).
   # HARTOS is pip-installed. SQLite for DB (no external services needed).
   #
   # Sharding: 57 spec files / ~3481 tests used to run serially and hit
   # the 120-minute runner timeout (cancelled at 1h55m on 2026-04-14).
-  # Split into 4 shards by spec-file name hash (deterministic, stable).
-  # Each shard runs ~14 specs / ~870 tests in ≤30 min, safely under the
-  # budget.  fail-fast: false so one flaky shard doesn't kill the rest.
+  # Split into 4 shards round-robin over the sorted spec list (deterministic,
+  # stable); with 98 specs that is 23-25 specs a shard.  fail-fast: false so
+  # one flaky shard doesn't kill the rest.
   #
   # games-to-completion.cy.js runs in a shard of its own ("games").  It plays
-  # 25 games against per-game time budgets (Checkers 600 s, other boards
-  # 200 s, arcade and trivia 130 s) and passes whether a game finishes or not,
+  # 25 games against per-game time budgets (Checkers 600 s, other boards and
+  # Match 3 200 s, other arcade and trivia 130 s) and passes whether a game
+  # finishes or not,
   # so its length depends on how the games go: 11 min in run 46865899674,
   # 22 min in run 46872596830, where Checkers used its whole 600 s.  In
   # round-robin it shared shard 4 with 23 specs (~15 min), and the 22 min run
   # pushed that shard past 45 min, cancelling it during voice-pipeline.cy.js.
   # The 19 budgeted games add up to 55 min; with the 4 word games (~20 s
-  # each, measured) and ~7 min of setup that is ~64 min, hence 75 for it.
+  # each, measured) and ~7 min of setup that is ~64 min, plus a few minutes
+  # of page loads between games, hence 75 for it.
   cypress-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.shard == 'games' && 75 || 45 }}
@@ -482,14 +484,14 @@ jobs:
           if not mine:
               # An empty spec input is not "nothing to test": never let a
               # shard pass (or silently run something else) on zero specs.
-              print(f'::error::Shard ${{ matrix.shard }}/{shard_count}: 0 specs '
+              print(f'::error::Shard {shard}: 0 specs '
                     f'({len(specs)} found in cypress/e2e)')
               sys.exit(1)
           spec_arg = ','.join(mine)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f'spec_pattern={spec_arg}\n')
               f.write(f'spec_count={len(mine)}\n')
-          print(f'Shard ${{ matrix.shard }}/{shard_count}: {len(mine)} specs')
+          print(f'Shard {shard}: {len(mine)} specs')
           for s in mine: print(f'  {s}')
           PY
 
