@@ -294,6 +294,66 @@ def _refuse_cross_origin(f):
     return decorated_function
 
 
+def _is_this_servers_page():
+    """True when a request came from the page this server served, or from a
+    non-browser client on this machine, and from nothing else.
+
+    Stricter than _browser_origin_allowed on purpose, for routes that hand
+    out a secret rather than change state.  HARTOS's is_safe_csrf_origin
+    accepts any loopback host on any port.  main.py's CORS handler echoes
+    any http://localhost:* origin with credentials.  So a page another
+    program serves on this machine (a dev server, Jupyter) could read the
+    reply (review of a9eca6f6, measured).  Two checks:
+
+      * Host must be a name HARTOS's core.serve.local_server_names gives for
+        this port.  That is the DNS-rebinding barrier: a page on evil.example
+        that re-resolves to 127.0.0.1 still sends Host: evil.example, and the
+        desktop's Hypercorn has no server_names list to refuse it first.
+      * Origin, else Referer, when present, must be this exact origin:
+        scheme, host and port.  A cross-origin fetch always sends Origin.
+        No Origin and no Referer is a non-browser client: curl, the
+        scheduler, Cypress's cy.request.
+
+    Without HARTOS's local_server_names, everything is refused.
+    """
+    try:
+        from core.serve import local_server_names
+    except Exception:
+        return False
+    port = str(request.environ.get('SERVER_PORT') or '80')
+    host = request.host
+    if host not in local_server_names([f'0.0.0.0:{port}']):
+        return False
+    own = f'{request.scheme}://{host}'.lower()
+    claimed = request.headers.get('Origin') or request.headers.get('Referer')
+    if not claimed:
+        return True
+    try:
+        from urllib.parse import urlsplit
+        parts = urlsplit(claimed)
+    except ValueError:
+        return False
+    return f'{parts.scheme}://{parts.netloc}'.lower() == own
+
+
+def require_this_machines_page(f):
+    """require_local_or_token, plus _is_this_servers_page: for a route that
+    hands this machine's secrets (the clipboard) to the page Nunba serves
+    and to nothing else.  A valid NUNBA_API_TOKEN skips the page check, as
+    in require_local_or_token_csrf_safe."""
+    @wraps(f)
+    def page_only(*args, **kwargs):
+        if _has_valid_token() or _is_this_servers_page():
+            return f(*args, **kwargs)
+        return jsonify({
+            'error': 'Forbidden',
+            'message': "Only this machine's Nunba page can read this",
+        }), 403
+    guarded = require_local_or_token(page_only)
+    guarded._this_machines_page_only = True
+    return guarded
+
+
 def require_local_or_token_csrf_safe(f):
     """require_local_or_token, plus a refusal for cross-origin browser requests.
 
