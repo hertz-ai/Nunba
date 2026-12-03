@@ -95,7 +95,7 @@ export const STT_HELD_AUDIO_BYTES = 16000 * 2 * 30;
 // A socket that stayed open this long earns a fresh set of retries.
 const STT_STEADY_MS = 5000;
 // The marker that ends the utterance the speech server holds: what a stop
-// sends (finish) and what endUtterance sends in mid-stream.
+// sends (finish).
 const END_OF_UTTERANCE = JSON.stringify({control: 'final'});
 
 // One speech socket for a mic, kept open for as long as the mic is: every mic
@@ -104,9 +104,6 @@ const END_OF_UTTERANCE = JSON.stringify({control: 'final'});
 //
 //   send(frame)   streams a PCM frame; while the socket is down the frame is
 //                 held and sent, in order, once it is back
-//   endUtterance()  ends the utterance the server holds now (the marker a
-//                 stop sends, {control:'final'}), in order after the frames
-//                 before it; the socket stays open
 //   finish(waitMs, then)  ends the stream: asks for the last words
 //                 ({control:'final'}), closes after waitMs, then calls `then`
 //
@@ -125,8 +122,6 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
 
   const isOpen = () => !!ws && ws.readyState === WebSocket.OPEN;
 
-  // An end marker (endUtterance) is held as text among the frames, in
-  // order, and counts no bytes.
   const flush = () => {
     while (held.length && isOpen()) {
       const frame = held.shift();
@@ -200,19 +195,6 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
       flush();
     },
     isOpen,
-    // End the utterance the server holds now, after the frames already
-    // given; held like a frame while the socket is down.  The chat page
-    // sends it when the agent starts speaking (#289), so words said before
-    // are never joined to what is heard after.
-    endUtterance() {
-      if (finished) return;
-      if (isOpen() && !held.length) {
-        ws.send(END_OF_UTTERANCE);
-        return;
-      }
-      held.push(END_OF_UTTERANCE);
-      flush();
-    },
     // Drop the stream without asking for its last words (unmount, a page
     // that went away): no final, no reconnect.
     close() {

@@ -923,6 +923,14 @@ class VLMLoader(ModelLoader):
         from llama.llama_config import LlamaConfig
         try:
             cfg = LlamaConfig()
+            # The installer learns what its binary supports only when it looks for it
+            # (is_installed -> find_llama_server); on a fresh LlamaConfig the flag reads False on
+            # every machine, so the refusal below never fired (net-diff review R1 of a7755205).
+            # Asked to look first, as _chat_model_goes_to_gpu does.
+            try:
+                cfg.installer.is_installed()
+            except Exception:
+                logger.debug("caption server placement not read", exc_info=True)
             on_gpu = bool(cfg.config.get('use_gpu', True)
                           and getattr(cfg.installer, 'binary_supports_gpu', False)
                           and getattr(cfg.installer, 'gpu_available', None) == 'cuda')

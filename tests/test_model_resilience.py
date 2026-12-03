@@ -691,12 +691,14 @@ class TestModelLifecycleManager(unittest.TestCase):
             'name': 'evicted',
             'device': 'gpu',
             'evicted_for': 'active_model',
-            'timestamp': time.time(),
+            'timestamp': time.time() - 60,
         })
+        # A record from after the swap, so the skip below is the ACTIVE branch's, not the
+        # still-starting one's (HARTOS 0f9fed9e3, rv_face5 M2).
         self.mlm._models['active_model'] = self.ModelState(
             name='active_model', model_type='tts', device=self.ModelDevice.GPU,
             priority=self.ModelPriority.ACTIVE,
-            active_inference_count=1)
+            active_inference_count=1, last_access_time=time.time() - 30)
 
         self.mlm._process_swap_queue()
         # Should NOT restore — displacer is still active

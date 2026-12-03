@@ -148,7 +148,9 @@ async function chatPage(graph, voice = voiceState()) {
 // The render-body lines that feed the gate, run as a React render would,
 // with the page's playback state at that render.
 function render(voice, {isSpeaking = false, isPlayingResponse = false} = {}) {
-  const feed = cut(SRC, '// Keep the echo-cancellation gate fed', '// ── Manual retry for failed messages ──');
+  // Up to the idle face's sound that follows the feed since 2a90aba0: it is
+  // React (useRef, useEffect), not the gate.
+  const feed = cut(SRC, '// Keep the echo-cancellation gate fed', "\n  // The idle face's own sound");
   // eslint-disable-next-line no-new-func
   new Function('tts', 'isPlayingResponse', 'ttsActiveRef', 'agentVoiceEndedAtRef', feed)(
     {isSpeaking}, isPlayingResponse, voice.ttsActiveRef, voice.agentVoiceEndedAtRef);

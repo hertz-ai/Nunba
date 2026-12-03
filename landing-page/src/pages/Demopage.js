@@ -4013,7 +4013,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         let tailMs = agentVoiceTailMs({frameSamples: FRAME_SAMPLES, sampleRate: actualRate, ...graphLatencies()});
         let tailReadFor = null;     // the stop tailMs was read at
         let deafForVoice = false;   // the gate is shut for the agent's voice
-        let sentSinceEnd = false;   // audio went out since the last end marker
 
         processor.onaudioprocess = (e) => {
           // Echo cancellation: don't send mic audio while TTS is playing
@@ -4033,10 +4032,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // 10:20:51 on build #5: the frame being captured as a 112 s reply
           // ended was sent, and it closed an utterance that still held 7 s
           // of the room from before the voice; Whisper made 'Mm-hmm' of the
-          // 8.4 s, and the open mic sent it as the parent's answer.  So when
-          // the voice starts, the utterance the server holds is ended there
-          // (link.endUtterance, the marker a stop sends), and nothing is sent
-          // again until the tail has passed.  Every mic: the button starts the
+          // 8.4 s, and the open mic sent it as the parent's answer.  So
+          // nothing is sent from the voice's start until the tail has passed.
+          // The utterance the server holds is not ended at the voice's start
+          // (C3, 12-03): that end split a word said just before the voice from
+          // the answer given right after it, so the server's own pause
+          // decides.  Every mic: the button starts the
           // same always-on mic (owner 2026-11-29); until then a clicked mic was
           // push-to-talk and the voice only muted it (rv_2e86 F1).
           const voiceEndedAt = agentVoiceEndedAtRef.current;
@@ -4050,13 +4051,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           }
           if (hearsAgentVoice(ttsActiveRef.current, voiceEndedAt, Date.now(), tailMs)) {
             if (!deafForVoice) {
-              if (sentSinceEnd) link.endUtterance();
               // The live row keeps only the words waiting to be sent; what
               // is heard over the voice is not drawn (showLive).
               setLiveHeard(fullText);
             }
             deafForVoice = true;
-            sentSinceEnd = false;
             return;
           }
           deafForVoice = false;
@@ -4081,7 +4080,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // While the socket is down the link holds the frame and sends it
           // once it is back.
           link.send(pcm16.buffer);
-          sentSinceEnd = true;
         };
 
         source.connect(processor);

@@ -299,7 +299,7 @@ def test_room_runs_the_existing_download_and_nobody_is_asked(box):
     assert sum(bool(s['complete']) for s in steps) == 1
 
 
-def test_only_the_projector_missing_and_granted_fetches_only_the_projector(box):
+def test_only_the_projector_missing_and_room_fetches_only_the_projector(box):
     """The weights are here: download_model fetches the projector alone
     (its own skip of a file that is present), with its progress shown."""
     inst = Installer(box.models, model=True)

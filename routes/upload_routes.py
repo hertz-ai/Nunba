@@ -90,6 +90,27 @@ def _save_file(file_obj, dest_dir):
     return dest, name, ftype
 
 
+def _without_background(path, name):
+    """The avatar just saved at ``path`` with its background cut away onto plain white, by
+    HARTOS's model (integrations/vision/bg_remove: U^2-Net human seg from MakeItTalk's
+    backgroundremover, the owner's pick of its models, set up on need by model setup).  Owner
+    2026-12-02: "the avatr upload is not doing BG removal?"  The photo as sent stays beside its
+    cut-out, and is what is stored
+    whenever no cut-out comes back (no model here yet, offline, a photo over the decode limit,
+    an error, or a HARTOS without the remover): an upload is never failed by it.  Runs before
+    _bounded_avatar, so the cut-out is the image the size bound applies to.  Returns
+    (path, name) of what is stored."""
+    try:
+        from integrations.vision import bg_remove
+        cut = bg_remove.remove_background(path)
+    except Exception as e:
+        logger.warning(f"Avatar {name} kept as sent: background not removed ({e})")
+        return path, name
+    if not cut:
+        return path, name
+    return Path(cut), Path(cut).name
+
+
 def _bounded_avatar(path, name):
     """The avatar just saved at ``path``, small enough for one device-link reply: a phone loads
     the portrait over its link to this desktop, which carries at most MAX_BODY_BYTES a reply
@@ -296,8 +317,8 @@ def upload_image():
     (routes/db_routes.py), as MakeItTalk records it in central's.  The reply
     carries its teacher_avatar_id, the id a chat names to speak as this
     avatar; its voice is the recording uploaded with the same request_id.
-    Toonify is a no-op locally (would need a separate model), so the image
-    is the avatar.
+    As MakeItTalk does, the background is cut away first (_without_background);
+    toonify is a no-op locally (would need a separate model).
     """
     image_file = request.files.get('image')
     if not image_file:
@@ -310,6 +331,7 @@ def upload_image():
     request_id = request.form.get('request_id', '')
 
     saved_path, name, _ = _save_file(image_file, AVATAR_DIR)
+    saved_path, name = _without_background(saved_path, name)
     saved_path, name = _bounded_avatar(saved_path, name)
     logger.info(f"upload_image (avatar): {name} for user {user_id}")
 
