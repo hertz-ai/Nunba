@@ -2070,7 +2070,12 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       msg_id: `waiting:${key || owner}`,
       pointer_for: owner,
       title: `${name || 'An agent'} ${isAgentQuestion(card) ? 'asks you something' : 'needs your answer'}`,
-      message: card.title || card.description || card.reason || '',
+      // A consent ask's note also carries its push's title (AGT-73, for the phone's
+      // in-app card); this notice says what is asked, in the consent card's own words
+      // (consentCardFor: its reason, else what it asks for) (owner 2026-12-03).
+      message: card.type === 'consent.request'
+        ? consentCardFor(card).text
+        : (card.title || card.description || card.reason || ''),
       actions: [{ label: 'Open', kind: 'navigate',
                   target: agentPath({ name: name || 'agent', prompt_id: owner }) }],
     });
