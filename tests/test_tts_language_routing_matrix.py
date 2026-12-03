@@ -56,9 +56,18 @@ INDIC_LANGS = sorted(_INDIC_LANGS)
 def test_indic_lang_has_preference(lang):
     assert lang in _FALLBACK_LANG_ENGINE_PREFERENCE, f"Indic lang {lang} missing preference"
 
+#: Owner 12-03: "DviTTS-Nano on CPU for speed" for these six (#127); the catalog-down table keeps
+#: the catalog's order, Indic Parler next.  Every other Indic language keeps Indic Parler first.
+NANO_FIRST = ('hi', 'mr', 'bn', 'pa', 'gu', 'or')
+
+
 @pytest.mark.parametrize('lang', INDIC_LANGS)
 def test_indic_lang_prefers_indic_parler(lang):
     prefs = _FALLBACK_LANG_ENGINE_PREFERENCE[lang]
+    if lang in NANO_FIRST:
+        from tts import tts_engine as _te
+        assert prefs[:2] == [_te.BACKEND_DVITTS_NANO, BACKEND_INDIC_PARLER], prefs
+        return
     assert prefs[0] == BACKEND_INDIC_PARLER, f"{lang} should prefer Indic Parler, got {prefs[0]}"
 
 @pytest.mark.parametrize('lang', INDIC_LANGS)

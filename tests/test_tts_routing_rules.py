@@ -79,14 +79,19 @@ class TestIndicRouting:
                           'ml', 'mni', 'mr', 'ne', 'or', 'pa', 'sa', 'sat', 'sd', 'ta', 'te', 'ur'}
         assert _INDIC_LANGS == expected_indic, f"Missing Indic langs: {expected_indic - _INDIC_LANGS}"
 
-    def test_hindi_routes_to_indic_parler(self):
-        assert _FALLBACK_LANG_ENGINE_PREFERENCE['hi'][0] == BACKEND_INDIC_PARLER
+    def test_hindi_routes_to_dvitts_nano(self):
+        """Owner 12-03: "DviTTS-Nano on CPU for speed" for hi, mr, bn, pa, gu, or (#127); the
+        catalog-down table keeps the catalog's order."""
+        from tts import tts_engine as _te
+        assert _FALLBACK_LANG_ENGINE_PREFERENCE['hi'][0] == _te.BACKEND_DVITTS_NANO
 
     def test_tamil_routes_to_indic_parler(self):
         assert _FALLBACK_LANG_ENGINE_PREFERENCE['ta'][0] == BACKEND_INDIC_PARLER
 
-    def test_bengali_routes_to_indic_parler(self):
-        assert _FALLBACK_LANG_ENGINE_PREFERENCE['bn'][0] == BACKEND_INDIC_PARLER
+    def test_bengali_routes_to_dvitts_nano(self):
+        """As Hindi (#127)."""
+        from tts import tts_engine as _te
+        assert _FALLBACK_LANG_ENGINE_PREFERENCE['bn'][0] == _te.BACKEND_DVITTS_NANO
 
     def test_telugu_routes_to_indic_parler(self):
         assert _FALLBACK_LANG_ENGINE_PREFERENCE['te'][0] == BACKEND_INDIC_PARLER
@@ -99,8 +104,15 @@ class TestIndicRouting:
             assert lang in _FALLBACK_LANG_ENGINE_PREFERENCE, f"Indic lang {lang} has no preference"
 
     def test_all_indic_prefer_indic_parler_first(self):
+        """Every Indic language starts with Indic Parler, except the six DviTTS-Nano speaks,
+        which start with it and keep Indic Parler next (#127, owner 12-03)."""
+        from tts import tts_engine as _te
+        nano_first = _te._FALLBACK_ENGINE_CAPABILITIES[_te.BACKEND_DVITTS_NANO]['languages']
         for lang in _INDIC_LANGS:
             prefs = _FALLBACK_LANG_ENGINE_PREFERENCE[lang]
+            if lang in nano_first:
+                assert prefs[:2] == [_te.BACKEND_DVITTS_NANO, BACKEND_INDIC_PARLER], prefs
+                continue
             assert prefs[0] == BACKEND_INDIC_PARLER, \
                 f"Lang {lang} should prefer Indic Parler, got {prefs[0]}"
 

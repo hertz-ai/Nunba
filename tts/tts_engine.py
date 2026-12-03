@@ -55,6 +55,10 @@ BACKEND_MMS_TTS = "mms_tts"
 # can drift from the main interpreter (same pattern as chatterbox_turbo
 # and indic_parler).
 BACKEND_NEUTTS_AIR = "neutts_air"
+# DviTTS-Nano — HARTOS engine 'dvitts_nano' (#127, owner 2026-12-03:
+# "DviTTS-Nano on CPU for speed").  ONNX on the CPU, own venv, 18 preset
+# voices; speaks hi/mr/bn/pa/gu/or, NOT ta/te/kn/ml.  First for those six.
+BACKEND_DVITTS_NANO = "dvitts_nano"
 BACKEND_NONE = "none"
 
 # ════════════════════════════════════════════════════════════════════
@@ -305,6 +309,18 @@ _FALLBACK_ENGINE_CAPABILITIES = {
         'sample_rate': 24000,
         'quality': 'high',
     },
+    BACKEND_DVITTS_NANO: {
+        # Catalog-down copy of HARTOS ENGINE_REGISTRY['dvitts_nano'] (#127).
+        'name': 'DviTTS-Nano',
+        'vram_gb': 0,                   # CPU only (ONNX Runtime)
+        'languages': {'hi', 'mr', 'bn', 'pa', 'gu', 'or'},
+        'paralinguistic': [],
+        'emotion_tags': [],
+        'voice_cloning': False,
+        'streaming': False,
+        'sample_rate': 24000,
+        'quality': 'high',
+    },
     BACKEND_PIPER: {
         'name': 'Piper TTS (CPU)',
         'vram_gb': 0,
@@ -510,6 +526,9 @@ for _lang in _INDIC_LANGS:
           else frozenset())
 # XTTS-v2 only adds Hindi among Indic — extend explicitly.
 _LANG_CAPABLE_BACKENDS['hi'] = _LANG_CAPABLE_BACKENDS['hi'] | frozenset({BACKEND_XTTS_V2})
+# DviTTS-Nano speaks six of them (#127); never ta/te/kn/ml or the rest.
+for _lang in _FALLBACK_ENGINE_CAPABILITIES[BACKEND_DVITTS_NANO]['languages']:
+    _LANG_CAPABLE_BACKENDS[_lang] = _LANG_CAPABLE_BACKENDS[_lang] | frozenset({BACKEND_DVITTS_NANO})
 
 # ── Piper capability expansion ───────────────────────────────────────
 # Register BACKEND_PIPER as capable for every language in
@@ -704,6 +723,12 @@ for _lang in _INDIC_LANGS:
         else [])
 # XTTS-v2 covers Hindi specifically — promote it for hi as a voice-clone option.
 _FALLBACK_LANG_ENGINE_PREFERENCE['hi'] = [BACKEND_INDIC_PARLER, BACKEND_XTTS_V2, BACKEND_MMS_TTS]
+# DviTTS-Nano first for its six (#127): the same order as the catalog's
+# language_priority (HARTOS LANG_ENGINE_PREFERENCE), so the catalog-down table
+# never disagrees with it (hevolve-66e6 12-03).
+for _lang in _FALLBACK_ENGINE_CAPABILITIES[BACKEND_DVITTS_NANO]['languages']:
+    _FALLBACK_LANG_ENGINE_PREFERENCE[_lang] = (
+        [BACKEND_DVITTS_NANO] + _FALLBACK_LANG_ENGINE_PREFERENCE[_lang])
 
 # Default fallback chain for unlisted languages.
 # MMS-TTS first because it has 50+ language coverage at 1 GB VRAM —
@@ -746,6 +771,8 @@ _BACKEND_TO_REGISTRY_KEY: dict[str, str] = {
     # routed (install_target='venv' on the HARTOS spec) so its
     # llama-cpp-python pin doesn't drift the main interpreter.
     BACKEND_NEUTTS_AIR:       'neutts_air',
+    # DviTTS-Nano — added 2026-12-03 (#127).  CPU_ONLY, own venv.
+    BACKEND_DVITTS_NANO:      'dvitts_nano',
 }
 
 # CPU-only catalog entries with NO native Nunba implementation —

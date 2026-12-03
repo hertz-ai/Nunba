@@ -380,6 +380,7 @@ BACKEND_DISPLAY_NAMES = {
     # complete keyspace — add new engines here AND add a real
     # display string (no auto-generation) so progress callbacks
     # surface a sensible label.
+    'dvitts_nano':             'DviTTS-Nano (6 Indian languages, CPU)',
     'melotts':                 'MeloTTS (6 languages, neural)',
     'mms_tts':                 'MMS-TTS (50+ languages via VITS)',
     'neutts_air':              'NeuTTS Air (English, on-device voice clone)',
@@ -2852,6 +2853,22 @@ def _download_model_weights(backend: str,
             raise   # answered by _answers_refused_downloads, key ask included
         except Exception as e:
             return False, f"NeuTTS download failed: {e}"
+        return True, "Model downloaded"
+
+    elif backend == 'dvitts_nano':
+        # DviTTS-Nano (#127): its files at the pinned revision into its own
+        # model folder through HARTOS model_storage (dvitts_tool.ensure_weights,
+        # the one place that names repo, revision and files).  Here, at setup,
+        # so the first Hindi reply never waits ~331 MB inside the worker's
+        # start window; the worker's own call then finds them complete.
+        try:
+            from integrations.service_tools import dvitts_tool
+        except Exception as e:
+            return False, f"DviTTS-Nano unavailable: {e}"
+        if progress_cb:
+            progress_cb("Downloading DviTTS-Nano voice (~330MB)...")
+        if not dvitts_tool.ensure_weights():
+            return False, "DviTTS-Nano download failed"
         return True, "Model downloaded"
 
     elif backend == 'piper':
