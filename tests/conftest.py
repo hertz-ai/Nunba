@@ -88,6 +88,25 @@ def _no_real_voice_venvs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_background_cut(monkeypatch):
+    """An avatar a test uploads is never handed to the real background model.
+
+    /upload/image cuts the background away through HARTOS's model
+    (integrations/vision/bg_remove, #122).  For real, that asks model setup
+    for 176 MB of weights and, once they are on the machine, loads and runs
+    the network on every test upload, so what a test stores would depend on
+    the machine.  Here no cut-out comes back, and the photo is stored as
+    sent; a test of the cut gives its own remover.
+    """
+    try:
+        from integrations.vision import bg_remove
+        monkeypatch.setattr(bg_remove, 'remove_background', lambda src: None)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _private_weights_cache(tmp_path, monkeypatch):
     """Point setup's weights cache at this test's tmp dir unless the test
     gave a home folder of its own.

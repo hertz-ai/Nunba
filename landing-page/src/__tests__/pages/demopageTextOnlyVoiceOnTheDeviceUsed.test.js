@@ -46,6 +46,7 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement(),
   const scope = {
     claimForPage: clipPlayer.claimForPage,
     queueForTurn: clipPlayer.queueForTurn,
+    awaitVoice: clipPlayer.awaitVoice,
     getTtsAudioElement: () => element,
     speaksPushedText: guards.speaksPushedText,
     repeatsShownMessage, // the branch shows a message once (demopageReplyShowsOnce)
@@ -234,16 +235,21 @@ describe('a message HARTOS speaks itself is left to its clip', () => {
 });
 
 // rv_voice gap (c): HARTOS marked the message voiced, then its clip never came
-// (the synthesis failed on the TTS worker), and nobody heard it.  The page
-// waits the same audio race; no clip by then, it says the message itself, and
-// a clip that comes later is not played, so it is heard once either way.
+// (the synthesis failed on the TTS worker), and nobody heard it.  The page used
+// to claim it when its 5 s race ended, and so dropped clips that were only slow
+// (live 12-03: 5.5 s and 12.4 s sentences, both faces dropped).  HARTOS now tells
+// the page when a voiced message will not be said (voice_failed); the page says
+// it then, and a clip that comes later is not played, so it is heard once.
 describe('a voiced message whose clip never comes is said by the page', () => {
-  test('no clip by the end of the race: the page says it, once', () => {
+  test('no clip by the end of the race: still left to its voice; told it will not come, the page says it, once', () => {
     rememberOwnTurn('desk-turn-8');
-    const desktop = page({currentTurn: 'desk-turn-8'});
+    const el = audioElement();
+    const desktop = page({currentTurn: 'desk-turn-8', element: el});
     desktop.receive('desk-turn-8-intermediate-1', 'What is her name?', {voiced: true});
     expect(desktop.spoken).toEqual([]);
     desktop.raceEnds();
+    expect(desktop.spoken).toEqual([]);
+    clipPlayer.voiceFailed(el, {request_id: 'desk-turn-8-intermediate-1', action: 'TTS', voice_failed: true});
     expect(desktop.spoken).toEqual(['What is her name?']);
     expect(clipPlayer.playTtsClip(audioElement(), '/tts/audio/q.wav',
       {requestId: 'desk-turn-8-intermediate-1'})).toBe('spoken-by-page');
@@ -296,6 +302,7 @@ describe("the page's own saying never cuts a clip of its turn", () => {
     clipPlayer.playTtsClip(el, '/tts/audio/b1.wav', {requestId: 'desk-turn-12-intermediate-1'});
     desktop.receive('desk-turn-12-intermediate-2', 'And her age?', {voiced: true});
     desktop.raceEnds();
+    clipPlayer.voiceFailed(el, {request_id: 'desk-turn-12-intermediate-2', action: 'TTS', voice_failed: true});
     expect(desktop.spoken).toEqual([]);
     el.finish();
     expect(desktop.spoken).toEqual(['And her age?']);

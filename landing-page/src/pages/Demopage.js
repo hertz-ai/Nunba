@@ -74,8 +74,8 @@ import {setCameraConsent, useConsentedCameraStream} from '../hooks/useCameraCons
 import {sttConfigMessage, startContinuousRecognition, addressedToNunba, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
-  playTtsClip, claimForPage, queueForTurn, faceCameFor, faceStarted, faceEnded,
-  turnFaceIsPlaying, cutSpeakingTurn,
+  playTtsClip, queueForTurn, faceCameFor, faceStarted, faceEnded,
+  turnFaceIsPlaying, cutSpeakingTurn, awaitVoice, voiceFailed, clipsUnreachable,
 } from '../services/ttsClipPlayer';
 
 // ── Local engine readiness — gates messageQueue while local LLM is booting.
@@ -2574,6 +2574,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         return;
       }
 
+      // HARTOS telling the page a voiced message, or one sentence of it, is not
+      // said (the WAMP copy of what realtimeService's 'voice_failed' also
+      // hands over): the page says it in its place (ttsClipPlayer.voiceFailed,
+      // which keeps one of the two copies).  It carries no text and no audio.
+      if (parsed.action === 'TTS' && parsed.voice_failed) {
+        voiceFailed(getTtsAudioElement(), parsed);
+        return;
+      }
+
       // TTS audio pushed from backend (the WAMP copy of a clip the SSE 'tts'
       // listener also receives): the same single player, deduped by URL.
       if (parsed.action === 'TTS' && parsed.generated_audio_url) {
@@ -2905,12 +2914,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // Only the device that started a person's turn speaks it; the words
         // show everywhere.  A background agent's message is spoken as before
         // (ttsGuards.speaksPushedText).  A message HARTOS speaks itself
-        // (`voiced`: its own clip follows under its request id, owner
+        // (`voiced`: its own clips follow under its request id, owner
         // 2026-11-24 "audio delivered as and when it was fanned out") is
-        // left to that clip, so it is heard once; when no clip has come for
-        // it by the end of the same race, the page says it itself and a clip
-        // that comes later is not played (services/ttsClipPlayer
-        // .claimForPage; rv_voice gap c: a failed clip was silent).
+        // left to its own voice, on no clock: its clips, or HARTOS telling
+        // the page what of it is not said (voice_failed), which the page then
+        // says in its place; with no connection left to carry its clips, the
+        // page says it (services/ttsClipPlayer.awaitVoice; rv_voice gap c: a
+        // failed clip was silent).  The 5 s race only starts the typewriter:
+        // as the page's claim it dropped clips that were only slow (live
+        // 12-03: sentences of 5.5 s and 12.4 s, both faces dropped).
         // A heard turn's send arriving as text is HARTOS answering it.
         takeHeardTurnRef.current(parsed.request_id);
         if (ttsEnabled && tts.isAvailable && extractedText
@@ -2933,15 +2945,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           if (!parsed.voiced) {
             speakHere();
           } else {
-            // After the race the page's own saying takes its place in the turn: while
-            // an earlier message of the turn is still being said it waits, so it never
-            // cuts that clip, and by then this message's own clip has usually come
-            // (rv_voice R3-2: a clip queued behind a slow synthesis lost the race).
-            const voicedId = parsed.request_id;
-            setTimeout(() => {
-              queueForTurn(getTtsAudioElement(), voicedId,
-                () => (claimForPage(voicedId) ? speakHere() : undefined));
-            }, 5000);
+            // What the page says of it takes its place in the turn: while an earlier
+            // message of the turn is still being said it waits, so it never cuts that
+            // clip (rv_voice R3-2).
+            awaitVoice(getTtsAudioElement(), parsed.request_id, {
+              sayAll: speakHere,
+              say: (words) => tts.speak(words),
+            });
           }
         }
 
@@ -3296,6 +3306,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       // hands it over, as the WAMP path does.
       playReply(data);
     });
+    // HARTOS telling the page what of a voiced message is not said (the SSE copy;
+    // handleDataReceived takes the WAMP one), and no connection left to carry a
+    // voiced message's clips: the page says it (ttsClipPlayer.awaitVoice).
+    const unsubVoiceFailed = realtimeService.on('voice_failed', (data) => voiceFailed(getTtsAudioElement(), data));
+    const unsubDropped = realtimeService.on('disconnected', (state) => {
+      if (!state || !state.connected) clipsUnreachable(getTtsAudioElement());
+    });
 
     // Setup progress — TTS engine install, model downloads.
     // isComplete here only means "install job ended" — it is NOT a
@@ -3404,7 +3421,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
     return () => {
       unsubTts(); unsubSetup(); unsubHandshake(); unsubCapability();
-      unsubChatResponse();
+      unsubChatResponse(); unsubVoiceFailed(); unsubDropped();
     };
   }, [handleDataReceived]);
 

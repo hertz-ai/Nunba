@@ -1,0 +1,117 @@
+"""An avatar photo loses its background on upload, by HARTOS's managed model.
+
+Owner 2026-12-02: "the avatr upload is not doing BG removal?" - "the same one in makeittalk";
+12-03: "shd be packaged within our code and model management of hartos".  MakeItTalk's
+/upload_image/ sends the photo to its remove_bg service; /upload/image here hands it to HARTOS
+(integrations/vision/bg_remove.remove_background, the U^2-Net human-seg row of the model
+catalog) before the size bound, so the cut-out is what is stored, recorded and served.  The
+photo is stored as sent whenever no cut-out comes back (no model here yet, offline, an error, no
+person found): an upload is never failed by it.
+"""
+import io
+import os
+import sys
+
+import pytest
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+
+@pytest.fixture
+def client(tmp_path, tmp_path_factory, monkeypatch):
+    from flask import Flask
+
+    from routes import db_routes, upload_routes
+    monkeypatch.setattr(db_routes, 'DB_PATH', tmp_path_factory.mktemp('db') / 'nunba_db.sqlite')
+    db_routes._init_db()
+    monkeypatch.setattr(upload_routes, 'AVATAR_DIR', tmp_path)
+    app = Flask(__name__)
+    app.config['TESTING'] = True
+    app.register_blueprint(upload_routes.upload_bp)
+    return app.test_client()
+
+
+@pytest.fixture
+def cut(monkeypatch):
+    """HARTOS's remover, stubbed: it writes <stem>_nobg.png beside the photo, as the real one
+    does, and records what it was handed."""
+    from integrations.vision import bg_remove
+    seen = []
+
+    def remove_background(src, size=None, noise=False):
+        from PIL import Image
+        seen.append(os.path.basename(str(src)))
+        with Image.open(src) as img:
+            w, h = img.size
+        dst = src.with_name(f'{src.stem}_nobg.png')
+        if noise:   # a cut-out too big for one device-link reply
+            Image.frombytes('RGB', (w, h), os.urandom(w * h * 3)).save(dst)
+        else:
+            Image.new('RGB', (w, h), (255, 255, 255)).save(dst)
+        return dst
+    monkeypatch.setattr(bg_remove, 'remove_background', remove_background)
+    return seen
+
+
+def _photo(size=(300, 400)):
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new('RGB', size, (200, 150, 120)).save(buf, format='JPEG')
+    return buf.getvalue()
+
+
+def _upload(client, name, data):
+    return client.post('/upload/image', content_type='multipart/form-data',
+                       data={'image': (io.BytesIO(data), name), 'user_id': '7',
+                             'name': 'Rumi', 'request_id': 'req-1'})
+
+
+def test_the_cut_out_is_what_is_stored_recorded_and_served(client, tmp_path, cut):
+    from routes import db_routes
+    resp = _upload(client, 'Rumi.jpg', _photo())
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert cut and cut[0].endswith('_Rumi.jpg'), 'the photo as saved went to HARTOS'
+    assert body['file_name'].endswith('_Rumi_nobg.png')
+    assert body['avatar_url'] == f"/uploads/avatars/{body['file_name']}"
+    assert [p.name for p in tmp_path.iterdir()] == [body['file_name']]   # one file per avatar
+    conn = db_routes._get_db()
+    try:
+        row = conn.execute('SELECT image_url FROM teacher_avatar WHERE teacher_avatar_id = ?',
+                           (body['teacher_avatar_id'],)).fetchone()
+    finally:
+        conn.close()
+    assert row[0] == body['avatar_url']
+
+
+def test_a_cut_out_too_big_for_the_phone_is_bounded_after_the_cut(client, tmp_path, monkeypatch,
+                                                                    cut):
+    from integrations.mobile_adapter.adapter import MAX_BODY_BYTES
+    from integrations.vision import bg_remove
+    real_stub = bg_remove.remove_background
+    monkeypatch.setattr(bg_remove, 'remove_background',
+                        lambda src: real_stub(src, noise=True))
+    body = _upload(client, 'Rumi.jpg', _photo((1500, 2000))).get_json()
+    stored = tmp_path / body['file_name']
+    assert body['file_name'].endswith('_Rumi_nobg.jpg')
+    assert stored.stat().st_size <= MAX_BODY_BYTES
+    assert [p.name for p in tmp_path.iterdir()] == [body['file_name']]
+
+
+@pytest.mark.parametrize('answer', ['none', 'raises'])
+def test_no_cut_out_keeps_the_photo_as_sent(client, tmp_path, monkeypatch, answer):
+    from integrations.vision import bg_remove
+
+    def remove_background(src):
+        if answer == 'raises':
+            raise RuntimeError('boom')
+        return None
+    monkeypatch.setattr(bg_remove, 'remove_background', remove_background)
+    sent = _photo()
+    resp = _upload(client, 'Rumi.jpg', sent)
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body['file_name'].endswith('_Rumi.jpg')
+    assert (tmp_path / body['file_name']).read_bytes() == sent
