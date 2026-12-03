@@ -470,3 +470,65 @@ describe('the chat page going away', () => {
     expect(page.composer).toEqual([]);
   });
 });
+
+// The page's audio context closing as a browser's does (Web Audio spec):
+// close() marks it closed at once and returns a promise; close() on a closed
+// one returns a promise that REJECTS, which a try/catch around the call never
+// sees.  Returns the rejected promises, each marked once a handler is on it.
+function closesLikeABrowser(ctx) {
+  const rejected = [];
+  ctx.state = 'running';
+  ctx.close = jest.fn(() => {
+    if (ctx.state === 'closed') {
+      const message = 'Cannot close a closed AudioContext.';
+      const p = Promise.reject(new Error(message));
+      const entry = {p, message, handled: false};
+      const then = p.then.bind(p);
+      // .catch and .finally go through .then, so this sees every handler.
+      p.then = (...args) => { entry.handled = true; return then(...args); };
+      rejected.push(entry);
+      return p;
+    }
+    ctx.state = 'closed';
+    return Promise.resolve();
+  });
+  return rejected;
+}
+
+// The rejections nothing handled; then handles them all, so a failing run
+// ends here and not as a stray rejection in the next test.
+function unhandledCloses(rejected) {
+  const left = rejected.filter((r) => !r.handled).map((r) => r.message);
+  rejected.forEach((r) => r.p.catch(() => {}));
+  return left;
+}
+
+describe('the chat page mic stopped a second time', () => {
+  // Build #24, 12-03 20:18:58 IST (avatar-lowvram): turning the open mic off
+  // on an agent's page raised the red pill "Something went wrong" with
+  // "Unhandled rejection: Cannot close a closed AudioContext."  Stop leaves
+  // the page's mic in recognitionRef, so the page going away (opening another
+  // agent) or a second Stop runs the same stopAudio again.
+  test('Stop, then the page going away, closes the audio once and raises nothing', async () => {
+    const page = await started(chatPage());
+    const rejected = closesLikeABrowser(page.audio.ctx);
+
+    page.recognitionRef.current.stop();
+    leavePage(page)();
+
+    expect(unhandledCloses(rejected)).toEqual([]);
+    expect(page.audio.ctx.close).toHaveBeenCalledTimes(1);
+  });
+
+  test('Stop pressed twice closes the audio once and raises nothing', async () => {
+    const page = await started(chatPage());
+    const rejected = closesLikeABrowser(page.audio.ctx);
+
+    const mic = page.recognitionRef.current;
+    mic.stop();
+    mic.stop();
+
+    expect(unhandledCloses(rejected)).toEqual([]);
+    expect(page.audio.ctx.close).toHaveBeenCalledTimes(1);
+  });
+});

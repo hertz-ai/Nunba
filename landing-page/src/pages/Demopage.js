@@ -3889,7 +3889,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         const stopAudio = () => {
           try { if (processor) processor.disconnect(); } catch { /* gone */ }
           try { if (source) source.disconnect(); } catch { /* gone */ }
-          try { if (audioCtx) audioCtx.close(); } catch { /* gone */ }
+          try { if (audioCtx && audioCtx.state !== 'closed') audioCtx.close().catch(() => { /* gone */ }); } catch { /* gone */ }
           stream.getTracks().forEach(t => t.stop());
         };
         // A signed-in person's id labels their voice window on the server
