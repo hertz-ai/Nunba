@@ -22,7 +22,7 @@
  *   - the helpers in hooks/useSpeechRecognition.js, called directly;
  *   - Demopage's own handlers, RUN, not read: the Whisper tier's onmessage,
  *     the Web Speech tier's onresult, handleSend's open-mic mark and its
- *     reply, the STT-ready poll and the "Hey Nunba" listener.
+ *     reply and the STT-ready poll.
  *     Demopage is too large to render in a unit test, so each handler's real
  *     text is cut out of the page (between the markers below) and executed
  *     with the page's state stubbed.  A changed handler changes what these
@@ -36,7 +36,7 @@
 const speechHook = require('../../hooks/useSpeechRecognition');
 
 const {
-  addressedToNunba, micTurnText, OPEN_MIC_CUE, hearsAgentVoice, agentVoiceTailMs,
+  micTurnText, OPEN_MIC_CUE, hearsAgentVoice, agentVoiceTailMs,
 } = speechHook;
 const {EMPTY_REPLY_REASON} = require('../../utils/chatRetry');
 const {repeatsShownMessage} = require('../../constants/chatBubble');
@@ -58,33 +58,6 @@ const ROOM_SPEECH = [
   'And he leaves me sickly, sickly, sickly, sickly, sickly',
 ];
 const OWNER_SPEECH = 'hello do you hear me';
-
-describe('speech addressed to Nunba (the "Hey Nunba" listener only)', () => {
-  test.each(ROOM_SPEECH)('room speech is not addressed: %s', (said) => {
-    expect(addressedToNunba(said)).toBeNull();
-  });
-
-  test('what follows the name is the turn, in the words as spoken', () => {
-    expect(addressedToNunba('Nunba, what is two plus two?')).toBe('what is two plus two?');
-    expect(addressedToNunba('hey nunba open my lesson')).toBe('open my lesson');
-    expect(addressedToNunba('Okay NUNBA. Continue my lesson')).toBe('Continue my lesson');
-  });
-
-  test('the name with nothing after it is addressed but empty', () => {
-    expect(addressedToNunba('Nunba.')).toBe('');
-    expect(addressedToNunba('hey nunba')).toBe('');
-  });
-
-  test('the name counts only as a whole word', () => {
-    expect(addressedToNunba('the nunbas are here')).toBeNull();
-    expect(addressedToNunba('mynunba app')).toBeNull();
-  });
-
-  test('no text is not addressed', () => {
-    expect(addressedToNunba('')).toBeNull();
-    expect(addressedToNunba(undefined)).toBeNull();
-  });
-});
 
 describe('what a mic final sends', () => {
   test.each([...ROOM_SPEECH, OWNER_SPEECH])('what was said, trimmed, with or without the name: %s', (said) => {
@@ -471,29 +444,6 @@ describe('the STT-ready poll opens the mic as one nobody clicked', () => {
     const { toasts, opened } = poll(['tts']);
     expect(opened).toEqual([]);
     expect(toasts).toEqual([{ type: 'success', message: 'I can speak now' }]);
-  });
-});
-
-describe('the "Hey Nunba" listener', () => {
-  // The listener hands over the last result, lower-cased and trimmed.
-  function wake(said) {
-    const block = cut(SRC, '// Wake word: "Hey Nunba [command]"',
-      '\n    };\n    const listener = startContinuousRecognition(');
-    const page = pageStubs();
-    // eslint-disable-next-line no-new-func
-    new Function('text', 'setInputMessage', 'setTimeout', 'handleSendRef', 'addressedToNunba', block,
-    )(said.toLowerCase().trim(), page.setInputMessage, page.setTimeout, page.handleSendRef,
-      addressedToNunba);
-    page.flush();
-    return page.sent;
-  }
-
-  test('sends what follows the name', () => {
-    expect(wake('Hey Nunba, open my lesson')).toEqual(['open my lesson']);
-  });
-
-  test.each(['Hey Nunba.', 'the nunbas are here', ...ROOM_SPEECH])('sends nothing: %s', (said) => {
-    expect(wake(said)).toEqual([]);
   });
 });
 

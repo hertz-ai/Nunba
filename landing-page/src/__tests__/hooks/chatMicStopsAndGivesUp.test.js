@@ -242,7 +242,7 @@ describe('the chat page mic', () => {
 // The page's unmount effect, cut out of Demopage.js and run with a fake
 // useEffect; returns what React would call when the page goes away.
 function leavePage(page, {nativeOn = false, nativeStop = null} = {}) {
-  const effect = cut(SRC, '// Leaving the page closes its mic', '// ── Wake word');
+  const effect = cut(SRC, '// Leaving the page closes its mic', '// ── Clipboard fetch');
   let cleanup = null;
   const names = ['useEffect', 'recognitionRef', 'nativeMicActiveRef', 'window'];
   // eslint-disable-next-line no-new-func

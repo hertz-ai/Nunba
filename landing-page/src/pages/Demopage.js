@@ -71,7 +71,7 @@ import {getStableDeviceIdOnce} from '../utils/deviceId';
 import {useTTS} from '../hooks/useTTS';
 // ── Camera frames, streamed while the owner's camera consent is on file ──
 import {setCameraConsent, useConsentedCameraStream} from '../hooks/useCameraConsent';
-import {sttConfigMessage, startContinuousRecognition, addressedToNunba, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
+import {sttConfigMessage, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
   playTtsClip, queueForTurn, faceCameFor, faceStarted, faceEnded,
@@ -4322,74 +4322,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   }, []);
 
-  // ── Wake word ("Hey Nunba") — reuses same SpeechRecognition API ──
-  const wakeListenerRef = useRef(null);
-  const [alwaysListening, setAlwaysListening] = useState(
-    () => localStorage.getItem('nunba_always_listen') === 'true'
-  );
-
-  useEffect(() => {
-    if (!alwaysListening) {
-      wakeListenerRef.current?.stop();
-      wakeListenerRef.current = null;
-      return;
-    }
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return;
-    // Use same BCP-47 mapping as main speech handler
-    const _wkLang = localStorage.getItem('hart_language') || 'en';
-    const onWakeResult = (e) => {
-      const text = e.results[e.results.length - 1][0].transcript.toLowerCase().trim();
-      if (!text) return;
-
-      // Barge-in: speech detected while agent is talking
-      // Must distinguish user speech from echo (mic picking up TTS audio)
-      if (tts.isSpeaking || isPlayingResponse) {
-        // Get the last agent response text
-        const lastAgent = messages.filter(m => m.type === 'assistant').slice(-1)[0];
-        const agentText = (lastAgent?.content || '').toLowerCase();
-
-        // If the detected speech is a substring of what the agent is saying,
-        // it's echo (mic hearing the speakers), not the user — ignore it
-        const isEcho = agentText && (
-          agentText.includes(text) ||
-          text.split(' ').filter(w => w.length > 3).every(w => agentText.includes(w))
-        );
-
-        if (isEcho) return; // ignore echo
-
-        // Real user speech — barge in (but only if not just after a manual send;
-        // the mic often catches the user's own voice as they type+say the same
-        // thing, producing a duplicate auto-send)
-        tts.stop();
-        setDuration(0);
-        setAnimatingMessageIndex(null);
-        if (text.length > 2 && Date.now() - lastMessageSentAtRef.current >= 2000) {
-          setInputMessage(text);
-          setTimeout(() => { if (handleSendRef.current) handleSendRef.current(); }, 300);
-        }
-        return;
-      }
-
-      // Cooldown window after a manual send — the mic often picks up the
-      // user re-saying the text they just typed, or room noise, and
-      // immediately auto-fires a duplicate send.  Suppress for 2s after
-      // any manual send.
-      if (Date.now() - lastMessageSentAtRef.current < 2000) return;
-
-      // Wake word: "Hey Nunba [command]" (useSpeechRecognition.addressedToNunba)
-      const command = addressedToNunba(text);
-      if (command) {
-        setInputMessage(command);
-        setTimeout(() => { if (handleSendRef.current) handleSendRef.current(); }, 100);
-      }
-    };
-    const listener = startContinuousRecognition(
-      SR, _sttLangMap[_wkLang] || _wkLang, onWakeResult);
-    wakeListenerRef.current = listener;
-    return () => { listener.stop(); wakeListenerRef.current = null; };
-  }, [alwaysListening]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // ── Clipboard fetch — pulls from backend clipboard monitor ──
   const handleClipboardPaste = async () => {
     try {
@@ -4918,7 +4850,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     lastMessageSentAtRef.current = sentAt;
     // Force-clear the textarea DOM value immediately.  React's controlled
     // rerender is enough in theory, but WKWebView occasionally ignores the
-    // rerender when another source (wake-listener, STT) writes to the same
+    // rerender when another source (STT) writes to the same
     // value in the same tick.  Direct DOM clear is belt-and-suspenders.
     // Not for an open-mic turn: the box holds what the person is typing.
     if (!openMic && textareaRef.current) {
@@ -6637,14 +6569,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             onClipboardPaste={handleClipboardPaste}
             onCameraCapture={handleCameraCapture}
             onMemoryOpen={() => setMemoryPanelOpen(true)}
-            alwaysListening={alwaysListening}
-            onToggleAlwaysListening={() => {
-              const next = !alwaysListening;
-              setAlwaysListening(next);
-              localStorage.setItem('nunba_always_listen', next ? 'true' : 'false');
-              pushNotification({ type: next ? 'success' : 'info',
-                message: next ? 'Listening for "Hey Nunba"' : 'Stopped listening' });
-            }}
             showThinkingTraces={showThinkingTraces}
             onToggleShowThinkingTraces={toggleShowThinkingTraces}
             cameraOn={cameraOn}

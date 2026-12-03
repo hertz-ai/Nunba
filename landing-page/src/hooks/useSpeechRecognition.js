@@ -220,41 +220,6 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
   };
 }
 
-// A browser recognizer that keeps listening: it restarts on every end
-// (silence timeout, network blip) until stop() is called.  The restart reads
-// this listener's own flag.  The wake-word listener used to read the React
-// state it was created with, which stayed true after the owner turned it off:
-// stop() fires onend, onend restarted it, and the orphaned listener held the
-// mic until a reload (2026-10-03: the mic button then did nothing).
-export function startContinuousRecognition(Recognition, lang, onResult) {
-  let stopped = false;
-  const recognition = new Recognition();
-  recognition.continuous = true;
-  recognition.interimResults = false;
-  recognition.lang = lang;
-  recognition.onresult = onResult;
-  recognition.onend = () => { if (!stopped) recognition.start(); };
-  recognition.start();
-  return {
-    recognition,
-    stop: () => { stopped = true; recognition.stop(); },
-  };
-}
-
-// Speech is meant for Nunba when it names Nunba ("Hey Nunba, ...").  Returns
-// what was said after the name -- leading punctuation dropped, words as
-// spoken -- '' when the name came with nothing after it, and null when the
-// name is not in it.  Only the "Hey Nunba" listener uses it; the chat page's
-// mic does not (micTurnText below).  The name counts only as a whole word:
-// "the nunbas are here" does not name Nunba (it used to send "s are here").
-const WAKE_WORD = /\bnunba\b/i;
-export function addressedToNunba(text) {
-  const said = String(text || '');
-  const named = WAKE_WORD.exec(said);
-  if (!named) return null;
-  return said.slice(named.index + named[0].length).replace(/^[\s,.:;!?-]+/, '').trim();
-}
-
 // What one final transcript from the chat page's mic sends as a turn, or null
 // to send nothing: what was said, for a mic the person clicked open and for
 // one the page opened by itself alike.  The page used to send an open mic's
