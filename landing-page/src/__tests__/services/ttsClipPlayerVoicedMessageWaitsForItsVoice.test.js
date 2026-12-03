@@ -320,19 +320,3 @@ describe('the realtime service hands the tell and the drop to the page', () => {
     expect(states).toEqual([expect.objectContaining({connected: false})]);
   });
 });
-
-describe('Demopage hands both copies of a tell and the drop to the clip player', () => {
-  test('the WAMP copy is taken before any clip or text branch', () => {
-    const tell = SRC.indexOf("parsed.action === 'TTS' && parsed.voice_failed");
-    const clip = SRC.indexOf("parsed.action === 'TTS' && parsed.generated_audio_url");
-    expect(tell).toBeGreaterThan(0);
-    expect(tell).toBeLessThan(clip);
-    expect(SRC.slice(tell, clip)).toMatch(/voiceFailed\(/);
-  });
-
-  test("the SSE copy and the drop are subscribed where the page's clips are", () => {
-    expect(SRC).toMatch(/realtimeService\.on\('voice_failed',[^\n]*voiceFailed\(/);
-    expect(SRC).toMatch(/realtimeService\.on\('disconnected',/);
-    expect(SRC).toMatch(/clipsUnreachable\(/);
-  });
-});

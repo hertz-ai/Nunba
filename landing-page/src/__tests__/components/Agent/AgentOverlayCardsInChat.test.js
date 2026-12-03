@@ -195,6 +195,18 @@ describe('another agent\'s card is a notification that opens its chat', () => {
     expect(inChat(c.reason)).toBe(true);
     expect(inOverlay(c.reason)).toBe(false);
   });
+
+  test('its notice says what is asked even when the note carries the push words', () => {
+    // HARTOS copies the push's title and body onto the note (AGT-73, owner OW1113) for the
+    // phone's in-app card; owner 2026-12-03: the desktop notice keeps the ask's reason.
+    const {send} = mount();
+    const c = consent({agent_id: '999', prompt_id: '999', agent_name: 'Einstein',
+                       title: 'Agent Einstein needs your OK', body: 'Agent Einstein asks for data.'});
+    send(c);
+    expect(inOverlay('Einstein needs your answer')).toBe(true);
+    expect(inOverlay(c.reason)).toBe(true);
+    expect(inOverlay('needs your OK')).toBe(false);
+  });
 });
 
 describe('a card in the chat closes when it is answered anywhere', () => {
