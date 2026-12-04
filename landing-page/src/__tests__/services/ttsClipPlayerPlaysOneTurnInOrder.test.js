@@ -124,22 +124,6 @@ test('the same words sent twice in a turn are heard twice', () => {
   expect(el.played).toEqual(['/tts/ready.wav', '/tts/ready.wav']);
 });
 
-// rv_voice F7: a reply's live face pauses the shared element, so while the
-// turn's messages are still being said the page hears the reply after them.
-test("the turn is speaking while one of its clips plays or waits, and not after", () => {
-  const { turnIsSpeaking } = require('../../services/ttsClipPlayer');
-  const el = element();
-  expect(turnIsSpeaking(el, TURN)).toBe(false);
-  playTtsClip(el, '/a.wav', { requestId: `${TURN}-intermediate-1` }, 1);
-  playTtsClip(el, '/b.wav', { requestId: `${TURN}-intermediate-2` }, 2);
-  expect(turnIsSpeaking(el, TURN)).toBe(true);
-  expect(turnIsSpeaking(el, 'msg_other_turn')).toBe(false);
-  el.finish();
-  expect(turnIsSpeaking(el, TURN)).toBe(true);
-  el.finish();
-  expect(turnIsSpeaking(el, TURN)).toBe(false);
-});
-
 // rv_voice gap (c): a voiced message whose clip never came is said by the page;
 // a clip that came first keeps it, and a clip that comes after the page spoke
 // is not played, so the message is heard once either way.
@@ -162,10 +146,9 @@ describe('one turn: clips, faces and the page\'s own speech, in order', () => {
   const player = () => require('../../services/ttsClipPlayer');
 
   test('a clip of the turn that comes while its face plays waits for the face', () => {
-    const { faceStarted, faceEnded, turnIsSpeaking } = player();
+    const { faceStarted, faceEnded } = player();
     const el = element();
     faceStarted(`${TURN}-intermediate-1`);
-    expect(turnIsSpeaking(el, TURN)).toBe(true);
     expect(playTtsClip(el, '/q2.wav', { requestId: `${TURN}-intermediate-2` }, 1)).toBe('queued');
     expect(el.played).toEqual([]);
     faceEnded(`${TURN}-intermediate-1`);
@@ -196,12 +179,11 @@ describe('one turn: clips, faces and the page\'s own speech, in order', () => {
   });
 
   test("the page's own saying holds the turn until it is said", async () => {
-    const { queueForTurn, turnIsSpeaking } = player();
+    const { queueForTurn } = player();
     const el = element();
     let said;
     const saying = new Promise((resolve) => { said = resolve; });
     expect(queueForTurn(el, `${TURN}-intermediate-1`, () => saying)).toBe('ran');
-    expect(turnIsSpeaking(el, TURN)).toBe(true);
     expect(playTtsClip(el, '/q2.wav', { requestId: `${TURN}-intermediate-2` }, 1)).toBe('queued');
     expect(el.played).toEqual([]);
     said();

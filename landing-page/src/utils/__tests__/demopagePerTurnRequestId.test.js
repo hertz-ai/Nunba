@@ -1,13 +1,14 @@
 /**
  * Source guard: Demopage sends every chat turn through the tested helpers.
  *
- * The behaviour lives in two pure helpers with their own tests:
+ * The behaviour lives in three pure helpers with their own tests:
  *   - chatRetry.startTurn mints the turn's id (its message id, which is also
  *     its request_id, as NunbaChatProvider sends it) and makes it the current
  *     turn: __tests__/utils/chatRetry.test.js;
- *   - ttsGuards.shouldPlayPushedClip decides whether a server-pushed clip is
- *     this turn's: __tests__/utils/ttsGuards.test.js;
- *   - chatBubble.isOtherTurnEnvelope is the one rule under both:
+ *   - ttsGuards.shouldPlayPushedClip decides whether a server-pushed clip
+ *     plays (a turn this device sent, D5): __tests__/utils/ttsGuards.test.js;
+ *   - chatBubble.isOtherTurnEnvelope tells the current turn's thinking steps
+ *     and status lines from another turn's:
  *     __tests__/constants/chatBubble.test.js.
  * Demopage is too large to render in a unit test, so this guard reads the
  * source and pins the wiring only: that each send (handleSend first) starts
@@ -87,7 +88,8 @@ describe('Demopage starts a turn per send', () => {
     expect(SRC.slice(player, player + 1200))
       // The speaker toggle is the third argument (2026-10-21): the guard is
       // still the one decision, now including whether the user wants audio.
-      .toMatch(/if \(!shouldPlayPushedClip\(data, requestIdRef\.current, ttsEnabledRef\.current\)\)/);
+      // 72c828f5 (#20-D) added trailing optional arguments (agentInFront).
+      .toMatch(/if \(!shouldPlayPushedClip\(data, requestIdRef\.current, ttsEnabledRef\.current,/);
     expect(SRC).not.toMatch(/request_id !== requestIdRef\.current/);
   });
 });
@@ -104,7 +106,7 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
     expect(SRC).toMatch(/const msgId = openMic \? mintHeardTurn\(\) : startTurn\(requestIdRef\);\s*\n\s*if \(!openMic\) setRequestId\(msgId\);/);
   });
 
-  test('its clip, its first trace and its addressed reply each promote it', () => {
+  test('its clip, its first trace and its reply each promote it', () => {
     const player = SRC.indexOf('const playPushedTts = useCallback(');
     const guard = SRC.indexOf('shouldPlayPushedClip(data, requestIdRef.current', player);
     const clip = SRC.indexOf('takeHeardTurnRef.current(data.request_id)', player);
@@ -116,13 +118,16 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
     expect(trace).toBeGreaterThan(-1);
     expect(trace).toBeLessThan(traceGate);     // before the trace is judged
 
-    expect(SRC).toMatch(/if \(openMic && !notAddressed\) takeHeardTurnRef\.current\(msgId\);/);
+    // Which /chat replies take the turn is pinned by RUNNING the page's reply
+    // code (hooks/openMicAddressed.test.js, "an open-mic final is a turn like
+    // a typed one"): a reply with words does; a kept ack or a held "say it
+    // again" does not (rv_36c0 F2 + F3 on 524b01f7: no source-line guard).
 
     // rv_voice on 873f5a06: a send's clip and text name the turn with a
     // send mark after it ('<turn>-intermediate-<n>'), so the exact id never
     // promoted.  The helper cuts the mark itself now (chatRetry.test.js),
     // and a send's text promotes before its speech is judged.
-    const sendText = SRC.indexOf('speaksPushedText(parsed.request_id, requestIdRef.current)');
+    const sendText = SRC.indexOf('speaksPushedText(parsed.request_id, requestIdRef.current');
     expect(SRC.lastIndexOf('takeHeardTurnRef.current(parsed.request_id)', sendText))
       .toBeGreaterThan(traceGate);
   });
@@ -146,8 +151,8 @@ describe('an open-mic final takes the turn only when HARTOS treats it as one', (
   });
 
   test('a pipeline status line does not promote it', () => {
-    // Status stages are published before the agent has judged who was
-    // spoken to; only its own reasoning, a clip or an addressed reply count.
+    // Status stages are published before the agent has taken the turn up;
+    // only its own reasoning, a clip or its reply count.
     const status = SRC.indexOf('parsed.action === CHAT_ACTION_STATUS');
     const thinking = SRC.indexOf('parsed.action === CHAT_ACTION_THINKING');
     expect(SRC.slice(status, thinking)).not.toMatch(/promoteHeardTurn|takeHeardTurnRef/);

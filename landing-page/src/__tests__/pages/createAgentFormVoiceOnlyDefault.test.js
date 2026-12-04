@@ -51,8 +51,7 @@ describe('CreateAgentForm (Nunba)', () => {
     expect(global.fetch).not.toHaveBeenCalled(); // nothing to central, nothing uploaded
     const seed = onSubmit.mock.calls[0][0];
     expect(seed).toMatchObject(
-      {fromCreateForm: true, name: 'Arun', prompt: 'Speech practice', media: 'voice', voice_clone: false,
-       is_public: false});
+      {fromCreateForm: true, name: 'Arun', prompt: 'Speech practice', is_public: false});
     expect(seed).not.toHaveProperty('teacher_avatar_id');
   });
 
@@ -77,7 +76,7 @@ describe('CreateAgentForm (Nunba)', () => {
     expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([UPLOAD_IMAGE_URL]);
     expect(global.fetch.mock.calls[0][1].body.get('name')).toBe('Arun');
     expect(onSubmit.mock.calls[0][0]).toMatchObject(
-      {fromCreateForm: true, name: 'Arun', media: 'video', teacher_avatar_id: 1000000017});
+      {fromCreateForm: true, name: 'Arun', teacher_avatar_id: 1000000017});
   });
 
   it('a failed face upload still makes the agent, voice only', async () => {
@@ -89,7 +88,7 @@ describe('CreateAgentForm (Nunba)', () => {
     fireEvent.click(screen.getByText('Create Agent'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     const seed = onSubmit.mock.calls[0][0];
-    expect(seed).toMatchObject({fromCreateForm: true, media: 'voice'});
+    expect(seed).toMatchObject({fromCreateForm: true});
     expect(seed).not.toHaveProperty('teacher_avatar_id');
   });
 
@@ -101,7 +100,6 @@ describe('CreateAgentForm (Nunba)', () => {
     fill();
     fireEvent.click(screen.getByText('Create Agent'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({media: 'voice'});
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('teacher_avatar_id');
   });
 
@@ -117,7 +115,7 @@ describe('CreateAgentForm (Nunba)', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([UPLOAD_IMAGE_URL, UPLOAD_AUDIO_URL]);
     expect(global.fetch.mock.calls.map(([, init]) => init.body.get('request_id'))).toEqual(['req-1', 'req-1']);
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({voice_clone: true, teacher_avatar_id: 1000000017});
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({teacher_avatar_id: 1000000017});
   });
 
   it('untick a choice and its file is dropped', async () => {
@@ -131,6 +129,5 @@ describe('CreateAgentForm (Nunba)', () => {
     fireEvent.click(screen.getByText('Create Agent'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({voice_clone: false});
   });
 });

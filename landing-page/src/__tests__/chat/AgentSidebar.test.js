@@ -91,6 +91,18 @@ describe('AgentSidebar', () => {
     expect(titles.length).toBeGreaterThan(0);
   });
 
+  it('shows the selected agent under the Nunba title and opens its page on click', () => {
+    // Owner 2026-12-01: "which agent is currently selected ... near "Nunba" at top left of desktop".
+    const onOpenAgent = jest.fn();
+    const agent = {name: 'Einstein', prompt_id: 1796072370280, flow_count: 1, has_recipe: false};
+    renderSidebar({screenWidth: 1024, currentAgent: agent, onOpenAgent});
+    const badges = screen.getAllByTestId('current-agent-badge');
+    expect(badges.length).toBeGreaterThan(0);
+    expect(badges[0].textContent).toContain('Einstein');
+    fireEvent.click(badges[0]);
+    expect(onOpenAgent).toHaveBeenCalledWith(agent);
+  });
+
   it('renders Create new Agent button', () => {
     renderSidebar({showContent: true});
     const createBtns = screen.getAllByText('Create new Agent');

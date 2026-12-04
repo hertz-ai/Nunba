@@ -79,6 +79,13 @@ jest.mock('../../../services/socialApi', () => ({
   },
 }));
 
+// The signed-in person, as the one auth session hook gives it (hooks/useAuthSession).
+let mockSessionUserId = null;
+jest.mock('../../../hooks/useAuthSession', () => ({
+  __esModule: true,
+  default: () => ({identity: {user_id: mockSessionUserId}}),
+}));
+
 const mockNavigate = jest.fn();
 jest.mock('react-router-dom', () => {
   const real = jest.requireActual('react-router-dom');
@@ -117,6 +124,20 @@ function renderPage(overrides = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSessionUserId = null;
+});
+
+describe('Agents page — the signed-in person\'s agents', () => {
+  it('asks /prompts for the signed-in user\'s agents, not the anonymous list', async () => {
+    // Live 1 Dec on the owner's desktop: /prompts?user_id=10202 lists 82 agents, while
+    // getPrompts() with no user id gave only the built-ins, so his own agents never showed.
+    mockSessionUserId = '10202';
+    mockGetPrompts.mockResolvedValue({prompts: [SAMPLE_LOCAL]});
+    renderPage();
+    await waitFor(() => {
+      expect(mockGetPrompts).toHaveBeenCalledWith('10202');
+    });
+  });
 });
 
 // 1+2+3: predefined-agents path + search filter -----------------

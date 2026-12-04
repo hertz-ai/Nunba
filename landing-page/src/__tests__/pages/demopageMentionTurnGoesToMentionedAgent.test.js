@@ -90,6 +90,8 @@ function page() {
       // refs
       lastMessageSentAtRef: {current: 0}, chatMountAtRef: {current: 0},
       requestIdRef: {current: null}, textareaRef: {current: null},
+      // Demopage's open-mic refs (07ebe6b9): each .current is a function.
+      cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
       messagesRef, announcedCapsRef: {current: new Set()},
       loadingRetryRef: {current: 0}, loadingRetryTimersRef: {current: []},
       // setters

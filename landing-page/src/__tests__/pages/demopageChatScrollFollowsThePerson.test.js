@@ -12,7 +12,8 @@ import React, {useEffect, useRef, useState} from 'react';
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')
+  .replace(/\r\n/g, '\n');
 function cut(src, start, end) {
   const a = src.indexOf(start);
   if (a < 0) throw new Error(`marker not found: ${start}`);
@@ -20,21 +21,27 @@ function cut(src, start, end) {
   if (b < 0) throw new Error(`end marker not found: ${end}`);
   return src.slice(a, b);
 }
+// ChatMessageList's own rule for the rows it draws above the conversation.
+const LIST_SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'chat', 'ChatMessageList.js'), 'utf8')
+  .replace(/\r\n/g, '\n');
 // eslint-disable-next-line no-new-func
-const helpers = new Function('window', `${cut(SRC, 'export function chatScrollBox(endEl) {',
+const drawnAbove = new Function(`return (${cut(LIST_SRC, 'export const drawnAbove = ', ';\n')
+  .replace('export const drawnAbove = ', '')});`)();
+// eslint-disable-next-line no-new-func
+const helpers = new Function('window', 'drawnAbove', `${cut(SRC, 'export function chatScrollBox(endEl) {',
   '\n// Samples per captured mic frame').replace(/export /g, '')}
-  return {chatScrollBox, boxAtEnd, followsNewMessages};`)(window);
+  return {chatScrollBox, boxAtEnd, followsNewMessages, chatEnd};`)(window, drawnAbove);
 const effects = cut(SRC, '  const chatAtEndRef = useRef(true);', '  const scrollToBottom = () => {');
 // eslint-disable-next-line no-new-func
 const runEffects = new Function('useRef', 'useEffect', 'chatScrollBox', 'boxAtEnd', 'followsNewMessages',
-  'messagesEndRef', 'messages', 'shouldScroll', 'setShouldScroll', 'scrollToBottom', 'probe',
+  'chatEnd', 'messagesEndRef', 'messages', 'shouldScroll', 'setShouldScroll', 'scrollToBottom', 'probe',
   `${effects}\nprobe.chatAtEndRef = chatAtEndRef;`);
 
 function Page({messages, tick, scrollToBottom, probe}) {
   const messagesEndRef = useRef(null);
   const [shouldScroll, setShouldScroll] = useState(false);
   runEffects(useRef, useEffect, helpers.chatScrollBox, helpers.boxAtEnd, helpers.followsNewMessages,
-    messagesEndRef, messages, shouldScroll, setShouldScroll, scrollToBottom, probe);
+    helpers.chatEnd, messagesEndRef, messages, shouldScroll, setShouldScroll, scrollToBottom, probe);
   return (
     <div data-testid="box" style={{overflowY: 'auto'}}>
       {messages.map((m, i) => <div key={i}>{m.content}</div>)}
@@ -103,4 +110,221 @@ test("the person's own bubble always follows", () => {
   rerender(<Page messages={[...base, {type: 'user', content: 'mine'}]} tick={0} scrollToBottom={scroll} probe={probe} />);
   act(() => { jest.advanceTimersByTime(60); });
   expect(scroll).toHaveBeenCalled();
+});
+
+// #82/#111, owner 2026-11-30: "opening or closing the thought process
+// container is now scrolling for a unknown reason in nunba desktop".  The
+// toggle writes isMainExpanded / a step's isExpanded into messages
+// (ChatMessageList onToggleMain / onToggleIndividual).  Only a new row or a
+// last row that grew moves the chat; a toggle never does.
+describe('the chat follows only a new row or a grown last row (#82/#111)', () => {
+  const thought = (open, stepOpen = false, steps = ['looked it up']) => ({
+    type: 'thinking_container', id: 'thinking_container_r1', isMainExpanded: open, isCompleted: true,
+    thinkingSteps: steps.map((content, i) => ({id: `s${i}`, content, isExpanded: stepOpen})),
+  });
+  const chat = (open, stepOpen) => [
+    {type: 'user', content: 'hi'}, thought(open, stepOpen), {type: 'assistant', content: 'hello'},
+  ];
+
+  // Mounts at the end of the chat and clears the first load's follow.
+  function mount(messages) {
+    const probe = {};
+    const scroll = jest.fn();
+    const view = render(<Page messages={messages} tick={0} scrollToBottom={scroll} probe={probe} />);
+    act(() => { jest.advanceTimersByTime(60); });
+    scroll.mockClear();
+    const show = (next) => {
+      view.rerender(<Page messages={next} tick={0} scrollToBottom={scroll} probe={probe} />);
+      act(() => { jest.advanceTimersByTime(60); });
+    };
+    const scrollUp = () => {
+      const box = view.getByTestId('box');
+      sized(box);
+      box.scrollTop = 0;
+      act(() => { box.dispatchEvent(new Event('scroll')); });
+    };
+    // The chat grew below the view and the reader did not scroll: no event.
+    const grewBelow = () => {
+      const box = view.getByTestId('box');
+      sized(box);
+      box.scrollTop = 0;
+    };
+    return {scroll, show, scrollUp, grewBelow, probe};
+  }
+
+  test('opening or closing an earlier thought process container does not move the chat', () => {
+    const page = mount(chat(false));
+    expect(page.probe.chatAtEndRef.current).toBe(true);   // the reader is at the end
+    page.show(chat(true));                                 // open
+    page.show(chat(false));                                // close
+    page.show(chat(false, true));                          // open one step
+    expect(page.scroll).not.toHaveBeenCalled();
+  });
+
+  test('toggling the newest row, a container still thinking, does not move the chat', () => {
+    const base2 = [{type: 'user', content: 'hi'}];
+    const page = mount([...base2, thought(false)]);
+    page.show([...base2, thought(true)]);
+    expect(page.scroll).not.toHaveBeenCalled();
+  });
+
+  test("a toggle under the person's own last message does not pull a reader who scrolled up", () => {
+    const page = mount([...chat(false), {type: 'user', content: 'and then?'}]);
+    page.scrollUp();
+    page.show([...chat(true), {type: 'user', content: 'and then?'}]);
+    expect(page.scroll).not.toHaveBeenCalled();
+  });
+
+  test('a new row follows when the reader is at the end', () => {
+    const page = mount(chat(false));
+    page.show([...chat(false), {type: 'assistant', content: 'more'}]);
+    expect(page.scroll).toHaveBeenCalled();
+  });
+
+  test('the last row growing follows when the reader is at the end: a new thinking step, longer text', () => {
+    const base2 = [{type: 'user', content: 'hi'}];
+    const page = mount([...base2, thought(false)]);
+    page.show([...base2, thought(false, false, ['looked it up', 'read page 3'])]);
+    expect(page.scroll).toHaveBeenCalledTimes(1);
+    page.show([...chat(false).slice(0, 2), {type: 'assistant', content: 'hel'}]);
+    page.scroll.mockClear();
+    page.show([...chat(false).slice(0, 2), {type: 'assistant', content: 'hello there'}]);
+    expect(page.scroll).toHaveBeenCalledTimes(1);
+  });
+
+  test('the last row growing does not move a reader who scrolled up', () => {
+    const page = mount([...chat(false).slice(0, 2), {type: 'assistant', content: 'hel'}]);
+    page.scrollUp();
+    page.show([...chat(false).slice(0, 2), {type: 'assistant', content: 'hello there'}]);
+    expect(page.scroll).not.toHaveBeenCalled();
+  });
+
+  test('chatEnd: a toggle leaves the end as it was; a new row or a grown last row changes it', () => {
+    const {chatEnd, followsNewMessages} = helpers;
+    expect(chatEnd(chat(true, true))).toEqual(chatEnd(chat(false, false)));
+    const asked = [{type: 'user', content: 'hi'}];
+    expect(chatEnd([...asked, thought(true, true)])).toEqual(chatEnd([...asked, thought(false, false)]));
+    const before = chatEnd(chat(false));
+    const same = {lastType: 'assistant', shouldScroll: false, wasAtEnd: true, endBefore: before};
+    expect(followsNewMessages({...same, endNow: chatEnd(chat(true))})).toBe(false);
+    expect(followsNewMessages({...same, lastType: 'user', wasAtEnd: false, endNow: chatEnd(chat(true))}))
+      .toBe(false);
+    expect(followsNewMessages({...same, endNow: chatEnd([...chat(false), {type: 'assistant', content: 'x'}])}))
+      .toBe(true);
+    expect(followsNewMessages({...same,
+      endNow: chatEnd([...chat(false).slice(0, 2), {type: 'assistant', content: 'hello there'}])})).toBe(true);
+    // A caller that asks for a scroll (setShouldScroll(true)) still gets one.
+    expect(followsNewMessages({...same, shouldScroll: true, endNow: before})).toBe(true);
+  });
+
+  // Review of the first fix: opening the trace of a reply still thinking
+  // makes the chat taller, not the reader scroll, so the scroll listener
+  // never learns they are no longer at the end.
+  test('opening the container of a reply still thinking: its next step does not pull the reader down', () => {
+    const asked = [{type: 'user', content: 'hi'}];
+    const page = mount([...asked, thought(false)]);
+    page.grewBelow();
+    page.show([...asked, thought(true)]);
+    expect(page.probe.chatAtEndRef.current).toBe(false);
+    page.show([...asked, thought(true, false, ['looked it up', 'read page 3'])]);
+    expect(page.scroll).not.toHaveBeenCalled();
+  });
+
+  // Review of the first fix: setup progress cards are drawn above the
+  // conversation (ChatMessageList drawnAbove), even when one is the last row.
+  const setupCard = {type: 'setup_progress', jobType: 'tts', steps: [{message: 'downloading'}]};
+
+  test('a new thinking step under a setup card that came in later follows', () => {
+    const asked = [{type: 'user', content: 'hi'}];
+    const page = mount([...asked, thought(false), setupCard]);
+    page.show([...asked, thought(false, false, ['looked it up', 'read page 3']), setupCard]);
+    expect(page.scroll).toHaveBeenCalledTimes(1);
+  });
+
+  test('chatEnd skips setup cards: they are drawn above the conversation', () => {
+    const asked = [{type: 'user', content: 'hi'}];
+    expect(helpers.chatEnd([...asked, thought(false), setupCard]))
+      .toEqual(helpers.chatEnd([...asked, thought(false)]));
+  });
+});
+
+// Review of the first fix: two writers grow the end of the chat through
+// fields that are not text, so they ask for the follow themselves, the way
+// handleChatAsk does for an open ask.
+describe('writers whose growth is not text ask for the follow (#82/#111)', () => {
+  // eslint-disable-next-line no-new-func
+  const statusWriter = new Function('setMessages', 'messagesRef', 'setShouldScroll',
+    `${cut(SRC, '  const updateMessageStatus = (messageId, updates) => {', '  const awaitPushedReply = ')}
+    return updateMessageStatus;`);
+  function statusPage(rows) {
+    const messagesRef = {current: rows};
+    const setShouldScroll = jest.fn();
+    const setMessages = jest.fn((update) => { messagesRef.current = update(messagesRef.current); });
+    return {update: statusWriter(setMessages, messagesRef, setShouldScroll), setShouldScroll, messagesRef};
+  }
+  const own = {type: 'user', content: 'hi', messageId: 'm1', status: 'sending'};
+
+  test("a failed or retrying line under the person's own last message asks for the follow, once as it appears", () => {
+    const page = statusPage([{type: 'assistant', content: 'hello'}, own]);
+    page.update('m1', {status: 'retrying', error: 'Retrying in 3s'});
+    expect(page.setShouldScroll).toHaveBeenCalledWith(true);
+    page.setShouldScroll.mockClear();
+    page.update('m1', {status: 'retrying', error: 'Retrying in 2s'});
+    page.update('m1', {status: 'sent', error: null});
+    expect(page.setShouldScroll).not.toHaveBeenCalled();
+    page.update('m1', {status: 'failed', error: 'Not sent'});
+    expect(page.setShouldScroll).toHaveBeenCalledWith(true);
+    expect(page.messagesRef.current[1]).toMatchObject({status: 'failed', error: 'Not sent'});
+  });
+
+  test('a status on an earlier message does not move the chat', () => {
+    const page = statusPage([own, {type: 'assistant', content: 'hello'}]);
+    page.update('m1', {status: 'failed', error: 'Not sent'});
+    expect(page.setShouldScroll).not.toHaveBeenCalled();
+    expect(page.messagesRef.current[0]).toMatchObject({status: 'failed'});
+  });
+
+  // A put-off card reopened in place asks for the follow only as the last row
+  // and only while the reader is at the end: HARTOS sends a waiting ask again
+  // on every look, and a reader who scrolled up is never pulled down.
+  const cardPage = (rows, atEnd) => {
+    const handler = cut(SRC, 'onInlineChatCard={(card) => {', '\n        }}').replace('onInlineChatCard={', '');
+    const setMessages = jest.fn();
+    const setShouldScroll = jest.fn();
+    const chatMessagesAfterCard = jest.fn((prev) => prev);
+    // eslint-disable-next-line no-new-func
+    const onInlineChatCard = new Function('setMessages', 'setShouldScroll', 'chatMessagesAfterCard',
+      'messagesRef', 'chatAtEndRef', `return ${handler}\n};`)(
+      setMessages, setShouldScroll, chatMessagesAfterCard, {current: rows}, {current: atEnd});
+    return {onInlineChatCard, setMessages, setShouldScroll};
+  };
+  const cardRow = (id, extra) => ({type: 'agent_ui', component: {msg_id: id}, ...extra});
+  const camera = {msg_id: 'c1', type: 'consent.request', title: 'Camera'};
+
+  test('a put-off card reopened in place as the last row, reader at the end, asks for the follow', () => {
+    const page = cardPage([own, cardRow('c1', {cardState: 'put_off'})], true);
+    page.onInlineChatCard(camera);
+    expect(page.setMessages).toHaveBeenCalledTimes(1);
+    expect(page.setShouldScroll).toHaveBeenCalledWith(true);
+  });
+
+  test('the same card sent again while the reader has scrolled up does not move the chat', () => {
+    const page = cardPage([own, cardRow('c1', {cardState: 'put_off'})], false);
+    page.onInlineChatCard(camera);
+    expect(page.setMessages).toHaveBeenCalledTimes(1);
+    expect(page.setShouldScroll).not.toHaveBeenCalled();
+  });
+
+  test('a card still open, sent again on the next look, does not ask for a scroll', () => {
+    const page = cardPage([own, cardRow('c1')], true);
+    page.onInlineChatCard(camera);
+    expect(page.setShouldScroll).not.toHaveBeenCalled();
+  });
+
+  test('a new card adds a row and leaves the follow to the row rule', () => {
+    const page = cardPage([own], true);
+    page.onInlineChatCard(camera);
+    expect(page.setMessages).toHaveBeenCalledTimes(1);
+    expect(page.setShouldScroll).not.toHaveBeenCalled();
+  });
 });

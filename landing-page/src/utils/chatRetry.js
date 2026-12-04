@@ -98,14 +98,16 @@ export function startTurn(currentTurnRef) {
 }
 
 // An open-mic final is minted as a turn of this page but takes the current
-// turn only once HARTOS treats it as one (its first trace or clip, or a reply
-// that is not not_addressed): promoteHeardTurn.  Until then the turn the
-// person is in stays current, so its reply keeps playing and is not skipped
-// as "another turn's clip".  Live 2026-11-27/28: 515 clips reached the page,
-// 27 played, 276 were skipped that way (audit K6; review rv_gaps B).  Every
-// minted id carries a sequence number, and a final is promoted only when it
-// was minted after the turn that is current then, so a late answer to an
-// older kept final never takes the turn from a newer typed send (B3).
+// turn only once HARTOS takes it up (its first trace or clip, or its reply):
+// promoteHeardTurn.  Every final is a turn (owner 2026-11-30 / 12-01: no "is
+// this for me?" judge), but one heard while a turn runs is kept and runs when
+// that turn is done.  Until then the turn the person is in stays current, so
+// its thinking steps keep showing.  Whose clip plays no longer depends on the
+// current turn (owner 2026-12-02, D5: every turn this device sent speaks;
+// utils/ttsGuards.isTurnVoicedHere).  Every minted id carries a sequence
+// number, and a final is promoted only when it was minted after the turn that
+// is current then, so a late answer to an older kept final never takes the
+// turn from a newer typed send (B3).
 let turnSeq = 0;
 const TURN_SEQ_KEPT = 200;
 const turnSeqOf = new Map();
@@ -131,8 +133,11 @@ function takeTurn(currentTurnRef, id) {
 
 /**
  * Mint the id of an open-mic final without taking the current turn.  It is
- * this window's turn (rememberOwnTurn last: false), not the desktop's last
- * one, so the floating companion's quick prompt keeps its voice (B6).
+ * recorded in this window only (rememberOwnTurn last: false), so its clips
+ * play here, and it joins the desktop's list of turns sent when it takes the
+ * turn (promoteHeardTurn).  B6 kept it off that list so it never became the
+ * desktop's last turn, which the voice rule then read; since D5 (c90f8593)
+ * every turn in the list speaks.
  */
 export function mintHeardTurn() {
   const id = mintTurn();

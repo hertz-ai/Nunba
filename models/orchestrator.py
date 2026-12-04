@@ -120,7 +120,9 @@ class LlamaLoader(ModelLoader):
                 return False
             if idx is not None:
                 config.config['selected_model_index'] = idx
-            config.config['use_gpu'] = (run_mode == 'gpu')
+            # The mode reaches the spawn as said (projector_offload.md D3);
+            # it was reduced to use_gpu = (run_mode == 'gpu').
+            config.set_run_mode(run_mode)
             config.config['llm_mode'] = 'local'
             config._save_config()
             return config.start_server(model_preset=preset)
@@ -143,6 +145,14 @@ class LlamaLoader(ModelLoader):
             preset, _ = self._resolve_preset_and_index(entry)
             if not preset:
                 logger.error(f"LLM download: no preset for {entry.id}")
+                return False
+            # The person's own Download is the yes; the download is held to
+            # the room on disk first, the caption model's room check
+            # (llama_config.model_files_room, #323 C / F1).
+            from llama.llama_config import model_files_room
+            _missing, _need, verdict, why = model_files_room(installer, preset)
+            if verdict == 'no_room':
+                logger.error(f"LLM download: {preset.display_name} was not downloaded: {why}")
                 return False
             if not installer.download_model(preset):
                 return False
@@ -913,6 +923,14 @@ class VLMLoader(ModelLoader):
         from llama.llama_config import LlamaConfig
         try:
             cfg = LlamaConfig()
+            # The installer learns what its binary supports only when it looks for it
+            # (is_installed -> find_llama_server); on a fresh LlamaConfig the flag reads False on
+            # every machine, so the refusal below never fired (net-diff review R1 of a7755205).
+            # Asked to look first, as _chat_model_goes_to_gpu does.
+            try:
+                cfg.installer.is_installed()
+            except Exception:
+                logger.debug("caption server placement not read", exc_info=True)
             on_gpu = bool(cfg.config.get('use_gpu', True)
                           and getattr(cfg.installer, 'binary_supports_gpu', False)
                           and getattr(cfg.installer, 'gpu_available', None) == 'cuda')
