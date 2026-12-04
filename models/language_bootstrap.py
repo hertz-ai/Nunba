@@ -7,7 +7,9 @@ starts them — all in a background thread with status polling.
 
 Thin wrapper around model_orchestrator.auto_load() — all selection logic
 (compute budget, loaded model preference, language routing) lives in
-the orchestrator. This module only adds:
+the orchestrator.  The main model is the exception: once the person has
+chosen it, it starts through LlamaConfig.start_server, as every other start
+of it does (#323).  This module only adds:
   1. Background threading (non-blocking startup)
   2. Step-by-step status for frontend polling
   3. CUDA torch install for frozen builds (TTS/STT GPU)
@@ -164,6 +166,16 @@ def get_blocking_activity() -> dict | None:
     return None
 
 
+def _chosen_main_model():
+    """The person's saved main model (its MODEL_PRESETS entry), or None at
+    first run, when no choice is made yet and the orchestrator picks: the
+    rule diagnose reads (LlamaConfig._model_choice, #323)."""
+    from llama.llama_config import LlamaConfig
+    from llama.llama_installer import MODEL_PRESETS
+    idx = LlamaConfig()._model_choice()
+    return None if idx is None else MODEL_PRESETS[idx]
+
+
 def _create_plan(language: str, gpu_info: dict) -> dict:
     """Build the per-model-type bootstrap plan for ``language``.
 
@@ -214,7 +226,13 @@ def _create_plan(language: str, gpu_info: dict) -> dict:
             continue
 
         lang = language if model_type in (ModelType.TTS, ModelType.LLM, ModelType.STT) else None
-        entry = orch.select_best(model_type, language=lang)
+        # The main model's line names the saved choice, the model the step
+        # starts, by the row notify_loaded marks when it serves; select_best
+        # only at first run (#323, rv_7b8d F-A: the card said "Selected:
+        # Qwen3.5-2B VL" while the 4B was the choice).
+        chosen = _chosen_main_model() if model_type == ModelType.LLM else None
+        entry = (orch._find_entry_by_name(model_type, chosen.display_name) if chosen
+                 else orch.select_best(model_type, language=lang))
 
         if entry:
             step.model_id = entry.id
@@ -433,7 +451,20 @@ def _bootstrap_worker(language: str) -> None:
             _update_step(model_type, status='loading', detail=f'Starting {step.model_name}...')
             try:
                 lang = language if model_type in (ModelType.TTS, ModelType.LLM, ModelType.STT) else None
-                result = orch.auto_load(model_type, language=lang)
+                started = False
+                if model_type == ModelType.LLM and _chosen_main_model() is not None:
+                    # The saved choice starts, as main.py's boot, app.py's cold
+                    # boot and the chat start it (LlamaConfig.start_server: one
+                    # place decides the main model).  auto_load picked by free
+                    # VRAM and LlamaLoader.load saved that pick as the choice:
+                    # llm-qwen3.5-2b-vl at 1.87 GB free while the 4B served
+                    # (live 12-02 11:04:23, #323 rv_7b8d F-A).  At first run,
+                    # no choice yet, auto_load picks.
+                    from llama.llama_config import LlamaConfig
+                    started = LlamaConfig().start_server()
+                    result = _serving_entry(orch, model_type, step.model_id) if started else None
+                else:
+                    result = orch.auto_load(model_type, language=lang)
                 # auto_load sizes against what is free NOW, so a model that got
                 # loaded meanwhile leaves "no room" for itself: it returns None
                 # while the job is already done.
@@ -448,6 +479,12 @@ def _bootstrap_worker(language: str) -> None:
                     _update_step(model_type, status='ready',
                                  detail=_already_running(running),
                                  run_mode=running.device)
+                elif started:
+                    # start_server's answer is the step's: it serves, and no
+                    # row says so yet (a server found still loading, or the
+                    # start another caller made).
+                    _update_step(model_type, status='ready',
+                                 detail=f'Running {step.model_name}')
                 elif model_type in OPTIONAL_TYPES:
                     _update_step(model_type, status='skipped',
                                  detail='Could not load (optional)')

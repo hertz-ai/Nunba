@@ -571,6 +571,54 @@ def _find_matching_host_python(target_tag):
     return None
 
 
+def _hevolveai_pyd_freshness(hevolveai_src, target_tag):
+    """(fresh, one line saying why) for the checkout's target-ABI .pyd.
+
+    Fresh means every module HevolveAI's setup_cython.py compiles has a
+    .<target_tag> .pyd, and setup_cython's own provenance record proves
+    each .pyd was built from the .py now on disk.  Both the compile list
+    (find_py_files) and the rule (compiled_provenance_problems, sha256 per
+    source, one manifest per ABI) come from the checkout's setup_cython.py,
+    the same file the rebuild below runs, so this keeps no second list and
+    no second rule.  The missing-.pyd check is the one thing added here: in
+    HevolveAI's tree a module with no .pyd still runs from source, but Nunba
+    strips the .py after install (compile_hevolveai --strip-source), so it
+    ships absent.
+
+    Measured 2026-12-03: 149 cp312 .pyd built 2026-08-29 passed the
+    ABI-only early-out, so every build shipped them, and
+    learning/reality_discriminator.py (added 09-24) had no .pyd at all.
+
+    A setup_cython.py that cannot be loaded, or lacks these functions,
+    proves nothing, so the answer is not fresh.
+    """
+    import importlib.util
+    suffix = f".{target_tag}-win_amd64.pyd"
+    script = os.path.join(hevolveai_src, "setup_cython.py")
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_hevolveai_setup_cython", script)
+        setup_cython = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(setup_cython)
+        py_files = sorted(setup_cython.find_py_files())
+        unproven = setup_cython.compiled_provenance_problems(
+            manifest_path=setup_cython.provenance_manifest_path(suffix),
+            suffixes=(suffix,))
+    except Exception as e:
+        return False, (f"cannot prove the {suffix} files fresh: {script} "
+                       f"({type(e).__name__}: {e})")
+    missing = [p for p in py_files
+               if not p.with_name(p.stem + suffix).is_file()]
+    if not missing and not unproven:
+        return True, (f"All {len(py_files)} compiled HevolveAI modules have a "
+                      f"{suffix} built from the source on disk")
+    first = (f"{missing[0].relative_to(setup_cython.SRC_ROOT).as_posix()} "
+             f"has no {suffix}" if missing else unproven[0])
+    return False, (f"HevolveAI .pyd stale: {len(missing)} of {len(py_files)} "
+                   f"modules have no {suffix}, {len(unproven)} .pyd not proven "
+                   f"built from the source on disk (first: {first})")
+
+
 def _rebuild_hevolveai_cython(python_exe, hevolveai_src):
     """Rebuild HevolveAI's Cython extensions with python-embed's ABI.
 
@@ -613,11 +661,17 @@ def _rebuild_hevolveai_cython(python_exe, hevolveai_src):
     print(f"  Target ABI: .{target_tag}-win_amd64.pyd")
     print(f"  Current .pyd counts by ABI: {pre_counts or 'none'}")
 
-    # Early-out: if every .pyd already matches and there are no stragglers,
-    # skip the expensive rebuild.  This makes reruns cheap.
+    # Early-out: skip the expensive rebuild only when every .pyd matches the
+    # target ABI with no stragglers AND is built from the source on disk.
+    # This keeps reruns cheap.  Matching the ABI alone shipped the 08-29
+    # HevolveAI in every build (see _hevolveai_pyd_freshness).
     if pre_counts.get(target_tag, 0) > 0 and len(pre_counts) == 1:
-        print(f"  All {pre_counts[target_tag]} .pyd files already match target ABI; skipping rebuild")
-        return
+        fresh, why = _hevolveai_pyd_freshness(hevolveai_src, target_tag)
+        print(f"  {why}; {'skipping rebuild' if fresh else 'rebuilding'}")
+        if fresh:
+            return
+    else:
+        print(f"  Not every .pyd is .{target_tag}; rebuilding")
 
     # Locate a build interpreter — needs full include/ + libs/.
     build_python = _find_matching_host_python(target_tag)
