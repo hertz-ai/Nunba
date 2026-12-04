@@ -35,7 +35,6 @@ from tts._overlay_bundle import (
     _site_dists,
 )
 from tts._overlay_bundle import drain_report as _drain_sweep_report
-from tts._overlay_bundle import sweep as _overlay_sweep
 from tts._torch_probe import probe_err_path
 
 logger = logging.getLogger('NunbaTTSInstaller')
@@ -380,6 +379,7 @@ BACKEND_DISPLAY_NAMES = {
     # complete keyspace — add new engines here AND add a real
     # display string (no auto-generation) so progress callbacks
     # surface a sensible label.
+    'dvitts_nano':             'DviTTS-Nano (6 Indian languages, CPU)',
     'melotts':                 'MeloTTS (6 languages, neural)',
     'mms_tts':                 'MMS-TTS (50+ languages via VITS)',
     'neutts_air':              'NeuTTS Air (English, on-device voice clone)',
@@ -981,24 +981,6 @@ def _drop_specs_the_bundle_contradicts(args: list) -> list:
                 pass
         kept.append(a)
     return kept
-
-
-def sweep_overlays_against_bundle() -> list:
-    """The sweep (tts._overlay_bundle.sweep) over this app's own overlays:
-    the home one and the private D: one."""
-    bundle_sp = _bundle_site()
-    if not bundle_sp:
-        return []
-    sites = []
-    try:
-        sites.append(get_user_site_packages())
-    except OSError:
-        pass
-    try:
-        sites.extend(_private_d_drive_sites())
-    except Exception:
-        pass
-    return _overlay_sweep(bundle_sp, sites)
 
 
 # The sweep app.py ran at start said its lines before logging was set up.
@@ -2768,7 +2750,9 @@ def _download_model_weights(backend: str,
 
     Checks ~/.cache/huggingface/hub/ AND ~/.nunba/ before downloading.
     Every download goes through _hub_snapshot_download (the stored token,
-    and a gated or missing repo answered instead of raised).
+    and a gated or missing repo answered instead of raised), except
+    DviTTS-Nano's, which HARTOS's model_storage fetches into its own model
+    folder at a pinned revision (dvitts_tool.ensure_weights).
     """
     try:
         import huggingface_hub  # noqa: F401  (is the hub installed at all)
@@ -2852,6 +2836,22 @@ def _download_model_weights(backend: str,
             raise   # answered by _answers_refused_downloads, key ask included
         except Exception as e:
             return False, f"NeuTTS download failed: {e}"
+        return True, "Model downloaded"
+
+    elif backend == 'dvitts_nano':
+        # DviTTS-Nano (#127): its files at the pinned revision into its own
+        # model folder through HARTOS model_storage (dvitts_tool.ensure_weights,
+        # the one place that names repo, revision and files).  Here, at setup,
+        # so the first Hindi reply never waits ~331 MB inside the worker's
+        # start window; the worker's own call then finds them complete.
+        try:
+            from integrations.service_tools import dvitts_tool
+        except Exception as e:
+            return False, f"DviTTS-Nano unavailable: {e}"
+        if progress_cb:
+            progress_cb("Downloading DviTTS-Nano voice (~330MB)...")
+        if not dvitts_tool.ensure_weights():
+            return False, "DviTTS-Nano download failed"
         return True, "Model downloaded"
 
     elif backend == 'piper':

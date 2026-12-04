@@ -580,6 +580,7 @@ class RealtimeService {
   }
 
   _closeSSE() {
+    const wasConnected = this._connected;
     if (_sseReconnectTimer) {
       clearTimeout(_sseReconnectTimer);
       _sseReconnectTimer = null;
@@ -595,6 +596,12 @@ class RealtimeService {
     this._sseConnected = false;
     if (!this._crossbarConnected) {
       this._connected = false;
+    }
+    // The stream was the last connection: said, as the worker's own drop is
+    // (_setCrossbarConnected).  A page waiting on a voiced message's clips says
+    // it itself then (Demopage, ttsClipPlayer.clipsUnreachable).
+    if (wasConnected && !this._connected) {
+      this._emit('disconnected', {connected: false, transport: 'sse'});
     }
   }
 
@@ -669,6 +676,11 @@ class RealtimeService {
     // TTS audio → emit as 'tts' event (regardless of transport)
     if (payload.action === 'TTS' && payload.generated_audio_url) {
       eventType = 'tts';
+    } else if (payload.action === 'TTS' && payload.voice_failed) {
+      // HARTOS telling the page that a voiced message, or one sentence of it,
+      // is not said (_tts_synthesize_and_publish voiced): its own event, since
+      // a 'tts' listener plays clips (services/ttsClipPlayer.voiceFailed).
+      eventType = 'voice_failed';
     }
 
     // Agent UI update → emit as 'agent.ui.update' (avoid double-fire).

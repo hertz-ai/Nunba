@@ -106,8 +106,8 @@ del _md_safe
 # HARTOS spawns child interpreters two ways:
 #   • supervisors (hevolveai_supervisor, …) run a snippet via
 #     ``subprocess.run([<python>, '-c', <code>])``;
-#   • ToolWorker/gpu_worker (TTS, Whisper STT, MiniCPM VLM),
-#     diarization_service and vision_service run a module via
+#   • ToolWorker/gpu_worker (TTS, Whisper STT, MiniCPM VLM, speaker turns)
+#     and vision_service run a module via
 #     ``[<python>, '-u', '-m', <module>, *args]`` (and ``-m pip`` for
 #     runtime installs).
 #
@@ -4833,7 +4833,7 @@ def _import_main_app():
         import __main__
         __main__.broadcast_sse_event = main_module.broadcast_sse_event
 
-    # Start background services (TTS warm-up, vision, diarization, langchain)
+    # Start background services (TTS warm-up, vision, langchain)
     # main.py's if __name__=='__main__' block doesn't run when imported as module
     if hasattr(main_module, 'start_background_services'):
         threading.Thread(
@@ -5298,23 +5298,6 @@ def inject_custom_titlebar_with_retry(max_retries=3, delay=1.0):
 
     logger.error("All title bar injection attempts failed")
     return False
-
-def setup_custom_titlebar_injection():
-    """Set up automatic injection of custom title bar when page loads"""
-    global _window
-
-    def on_loaded():
-        # Add a delay to ensure page is fully loaded, then try injection with retry
-        def delayed_injection():
-            time.sleep(2)  # Wait for page to be fully ready
-            logger.info("Page loaded, attempting to inject custom title bar")
-            inject_custom_titlebar_with_retry(max_retries=3, delay=1.0)
-
-        injection_thread = threading.Thread(target=delayed_injection, daemon=True)
-        injection_thread.start()
-
-    # Add event handler for when page loads
-    _window.events.loaded += on_loaded
 
 def setup_connectivity_monitor(window, port):
     """Inject JS that monitors connectivity and handles offline/online transitions.
@@ -10420,14 +10403,17 @@ if __name__ == "__main__":
                                     llama_config.start_server()
                                     return
 
-                                # Cold path: no server detected — start via orchestrator
-                                logger.info("Auto-start enabled, loading LLM via orchestrator...")
-                                from models.orchestrator import get_orchestrator
-                                entry = get_orchestrator().auto_load('llm')
-                                if entry:
-                                    logger.info(f"LLM loaded via orchestrator: {entry.id} on {entry.device}")
+                                # Cold path: no server detected — start the saved choice,
+                                # as main.py's boot does (LlamaConfig.start_server: one place
+                                # decides the main model).  orchestrator.auto_load('llm')
+                                # picked by free VRAM and saved that pick as the choice: a 2B
+                                # at 2.5 GB free (#323, rv_323n).
+                                logger.info("Auto-start enabled, starting the chosen main model...")
+                                if llama_config.start_server():
+                                    logger.info("Main model started")
                                 else:
-                                    logger.warning("Orchestrator: no LLM fits current compute")
+                                    logger.warning("Main model did not start; the first chat "
+                                                   "starts it again")
                             except Exception as e:
                                 logger.error(f"Failed to start server: {e}")
                                 logger.error(traceback.format_exc())

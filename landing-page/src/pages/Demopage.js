@@ -11,7 +11,8 @@ import connectedGif from '../assets/images/connected.gif';
 // the companion, the icon was always self-referential noise.
 import Lottie from 'lottie-react';
 import creationModeAnimation from '../assets/images/Animation.json';
-import AgentOverlay, { chatMessagesAfterAsk, withOpenChatAsks } from '../components/AgentOverlay/AgentOverlay';
+import AgentOverlay, { chatMessagesAfterAsk, chatMessagesAfterCard, withOpenChatAsks } from '../components/AgentOverlay/AgentOverlay';
+import { newestPersona } from '../utils/agentPersona';
 import {Link as RouterLink, useNavigate, useParams, useLocation} from 'react-router-dom';
 import {
   ChevronDown,
@@ -34,8 +35,11 @@ import {animateScroll as scrollLibrary} from 'react-scroll';
 import autobahn from 'autobahn';
 import { classifyError, getBackoff, startTurn, mintHeardTurn, promoteHeardTurn, MAX_RETRIES, turnHasReply, EMPTY_REPLY_REASON, PUSHED_REPLY_MISSING_REASON, retryingText, gaveUpText, interruptedText } from '../utils/chatRetry';
 import { shouldSpeakLocalReply, isDraftReply, hasServerAudioPayload, shouldPlayPushedClip, speaksPushedText, initialTtsEnabled } from '../utils/ttsGuards';
-import { startLiveAvatar, stopLiveAvatar } from '../utils/liveAvatar';
-import { afterVideoError, idleLinkOf } from '../utils/idleFace';
+import {
+  startLiveAvatar, stopLiveAvatar, replyFace, addSentence, replySeconds, sentencesFrom,
+  faceShown, faceHidden, faceFaded,
+} from '../utils/liveAvatar';
+import { afterVideoError, idleLinkOf, sameMediaUrl } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
 import { mergeRestoredMessages } from '../utils/mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../utils/normalizeRestoredMessages';
@@ -70,11 +74,11 @@ import {getStableDeviceIdOnce} from '../utils/deviceId';
 import {useTTS} from '../hooks/useTTS';
 // ── Camera frames, streamed while the owner's camera consent is on file ──
 import {setCameraConsent, useConsentedCameraStream} from '../hooks/useCameraConsent';
-import {sttConfigMessage, startContinuousRecognition, addressedToNunba, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
+import {sttConfigMessage, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
-  playTtsClip, claimForPage, queueForTurn, faceCameFor, faceStarted, faceEnded,
-  turnFaceIsPlaying,
+  playTtsClip, queueForTurn, faceCameFor, faceStarted, faceEnded,
+  turnFaceIsPlaying, cutSpeakingTurn, awaitVoice, voiceFailed, clipsUnreachable,
 } from '../services/ttsClipPlayer';
 
 // ── Local engine readiness — gates messageQueue while local LLM is booting.
@@ -95,7 +99,7 @@ import NotificationBell from '../components/Common/NotificationBell';
 import AgentSidebar from './chat/AgentSidebar';
 import PdfViewer from './chat/PdfViewer';
 import ChatInputBar from './chat/ChatInputBar';
-import ChatMessageList from './chat/ChatMessageList';
+import ChatMessageList, {drawnAbove} from './chat/ChatMessageList';
 import LlmUpgradeCard from './chat/LlmUpgradeCard';
 import {pollBootstrapStatus, withSetupProgress} from './chat/SetupProgressCard';
 import ProactiveConciergeCard from '../components/chat/ProactiveConciergeCard';
@@ -111,6 +115,12 @@ const HOSTED_URL = 'https://hevolve.hertzai.com';
 // a never-ready engine queued every message forever (regression from the #475
 // engineReady gate; the hook is realtime-reconciled, NOT sticky-true).
 const ENGINE_BOOT_GRACE_MS = 20000;
+
+// How long a send to the default assistant (no agent id, so no running turn
+// to join) waits after the last send while that answer is still coming; the
+// stuck-queue flush below uses the same bound.  Owner 2026-12-02: "make it
+// 2.5 seconds" (was 10 s).
+const DEFAULT_ASSISTANT_SEND_HOLD_MS = 2500;
 
 // How long a send whose reply is pushed later (the cloud path, or a local
 // `no_content`) stays open waiting for that push before the message says no
@@ -140,8 +150,29 @@ export function boxAtEnd(box) {
 // end; one who has scrolled up to read is never moved ("scroll to last
 // message shd not interrupt a user held scroll").  shouldScroll: a caller
 // asked for it.
-export function followsNewMessages({lastType, shouldScroll, wasAtEnd}) {
-  return Boolean(shouldScroll) || lastType === 'user' || Boolean(wasAtEnd);
+// Only a change that moves the end counts (#82/#111, owner 2026-11-30:
+// "opening or closing the thought process container is now scrolling for a
+// unknown reason"): a new row, or the last row grew (endBefore -> endNow,
+// both from chatEnd).  A toggle changes neither.  Without them every change
+// counts, as before.
+export function followsNewMessages({lastType, shouldScroll, wasAtEnd, endBefore, endNow}) {
+  if (shouldScroll) return true;
+  const endMoved = !endBefore || !endNow || endNow.rows > endBefore.rows
+    || (endNow.rows === endBefore.rows && endNow.size > endBefore.size);
+  return endMoved && (lastType === 'user' || Boolean(wasAtEnd));
+}
+
+// The end of the chat: how many rows, and how much text the last row holds
+// (its content, and a thinking container's steps).  The open/closed flags
+// (isMainExpanded, a step's isExpanded) are not text, so a toggle leaves it
+// as it was (#82/#111).  Setup progress cards are left out: they are drawn
+// above the conversation (ChatMessageList drawnAbove).
+export function chatEnd(messages) {
+  const rows = messages.filter((m) => !drawnAbove(m));
+  const last = rows[rows.length - 1];
+  const text = (row) => (row && typeof row.content === 'string' ? row.content.length : 0);
+  const steps = last && Array.isArray(last.thinkingSteps) ? last.thinkingSteps : [];
+  return {rows: rows.length, size: text(last) + steps.reduce((n, step) => n + 1 + text(step), 0)};
 }
 
 // Samples per captured mic frame (the Whisper tier's ScriptProcessor).  The
@@ -268,6 +299,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const [pdffileUrl, setpdfFileUrl] = useState(null);
   const [pdfFile, setPdfFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState();
+  // The reply's face on its own layer over the idle clip (#129): {url, shown} | null, moved only by
+  // utils/liveAvatar's faceShown/faceHidden/faceFaded.  The idle clip keeps playing underneath.
+  const [liveFace, setLiveFace] = useState(null);
+  const liveVideoRef = useRef(null);
 
   const [currentThinkingId, setCurrentThinkingId] = useState(null);
   const [thinkingStartTime, setThinkingStartTime] = useState(null);
@@ -529,6 +564,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // Keep refs in sync for unmount cleanup (avoids stale closure)
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { currentAgentRef.current = currentAgent; }, [currentAgent]);
+  // What this page shows, for an agent's own push (#20-D, ttsGuards
+  // .agentPushPlaysHere): the agent whose chat is open, and whether the window
+  // is visible.  Read when a push arrives, never kept.
+  const agentInFront = () => ({
+    promptId: currentAgentRef.current?.prompt_id,
+    visible: typeof document === 'undefined' || document.visibilityState === 'visible',
+  });
 
   // Backfill timestamp on any message added without one — every
   // setMessages call site (user send, assistant reply, system phase
@@ -892,15 +934,21 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     speed: ttsSpeed,
     onError: (error) => console.error('TTS Error:', error),
   });
-  // What a new turn does to the voice of the one before it: the live face,
-  // the page's own voice and the pushed clip all stop.  A typed or addressed
-  // send does it at once.  An open-mic final does it only when HARTOS takes
-  // it up (takeHeardTurn): room talk the agent judges not meant for it no
-  // longer cuts the agent off mid-sentence (review of 873f5a06: every
-  // open-mic final paused and rewound the clip, and a paused clip never
-  // reports its end, so the turn's queued clips stuck).
+  // A barge-in: what the agent is saying now stops -- the live face, the
+  // page's own voice and the pushed clip, which ends through the clip
+  // player's own end path (so the page stops counting the agent as
+  // speaking).  The message being said, when it is spoken sentence by
+  // sentence and not finished, says none of its later sentences; the turn's
+  // other messages and the next message still play (ttsClipPlayer
+  // .cutSpeakingTurn).  A typed or addressed send does it at once.  An
+  // open-mic final does it only when HARTOS takes it up (takeHeardTurn):
+  // room talk the agent judges not meant for it does not cut the agent off
+  // mid-sentence (review of 873f5a06).
   const cutEarlierSpeechRef = useRef(null);
   cutEarlierSpeechRef.current = () => {
+    // First, so the face's stop below runs nothing more of the cut message
+    // (rv_a36d F3; review of c5756875 #1/#2).
+    cutSpeakingTurn();
     stopLiveAvatar();
     if (tts.isSpeaking) {
       tts.stop();
@@ -914,8 +962,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   };
   // An open-mic final HARTOS treats as a turn (its first trace, send, clip
-  // or face, or an addressed reply) takes the current turn, and the turn
-  // before it stops talking.  False for anything else.
+  // or face, or an addressed reply) takes the current turn, and what the
+  // agent was saying stops (cutEarlierSpeech).  False for anything else.
   const takeHeardTurnRef = useRef(null);
   takeHeardTurnRef.current = (rawId) => {
     if (!promoteHeardTurn(requestIdRef, rawId)) return false;
@@ -1283,7 +1331,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   useEffect(() => {
     if (messageQueue.length === 0) return;
     if (!loading && engineReady) return; // normal drain handles this
-    const delay = !engineReady ? ENGINE_BOOT_GRACE_MS + 1000 : 10000;
+    const delay = !engineReady ? ENGINE_BOOT_GRACE_MS + 1000 : DEFAULT_ASSISTANT_SEND_HOLD_MS;
     const timer = setTimeout(() => {
       setMessageQueue((prev) => {
         if (prev.length === 0) return prev;
@@ -1410,9 +1458,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     };
   }, []);
 
-  // Load avatar voice clone when agent has a teacher_avatar_id
+  // Load avatar voice clone when agent has a teacher_avatar_id: the OPEN agent's own, or the
+  // page's agent only while no agent is open (an open agent with no avatar speaks in a stock
+  // voice, never as the page's default agent: owner 12-02, Einstein shown as another face).
   useEffect(() => {
-    const avatarId = currentAgent?.teacher_avatar_id || agentData?.teacher_avatar_id;
+    const avatarId = (currentAgent || agentData)?.teacher_avatar_id;
     if (avatarId && ttsEnabled) {
       tts.loadAvatarVoice(avatarId).then((ok) => {
         if (ok) logger.log(`Avatar voice loaded for avatar ${avatarId}`);
@@ -2056,6 +2106,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // A live avatar reply lives in the video element this change replaces (its onStop
     // clears the speaking state); the mode's own video choice below then applies.
     stopLiveAvatar();
+    // Its layer goes at once (#129 review M1): the new mode may not render the layer, so its
+    // fade-out would never end and a face agent with no idle clip would lose its voice orb.
+    setLiveFace(null);
 
     if (newMode === 'text') {
       // Text mode: stop all media
@@ -2079,8 +2132,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     } else if (newMode === 'video') {
       // Full video mode: restore THIS agent's idle face, by the one pick (utils/idleFace).  Not the
       // idleVideoUrl state: in the commit that opens another agent it still holds the last one's.
-      const idleLink = idleLinkOf(currentAgent, failedIdleUrlsRef.current)
-        || idleLinkOf(agentData, failedIdleUrlsRef.current);
+      // An open agent with no clip yet shows none (the voice orb), never the page's default agent's
+      // (owner 12-02: Einstein, opened in video, played another agent's idle clip).
+      const idleLink = idleLinkOf(currentAgent || agentData, failedIdleUrlsRef.current);
       if (idleLink) {
         setVideoUrl(idleLink);
       }
@@ -2153,9 +2207,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // the agent's record (_stamp_agent_face); a face agent opens in video.
         ...(fromForm && seed.teacher_avatar_id
           ? { teacher_avatar_id: seed.teacher_avatar_id } : {}),
-        // Public or private, as the form chose: named on each creation turn too.
+        // Public or private, as the form chose: named on each creation turn too.  The mark says
+        // the creator chose it here (a list row's is_public is a default, never a choice).
         ...(fromForm && typeof seed.is_public === 'boolean'
-          ? { is_public: seed.is_public } : {}),
+          ? { is_public: seed.is_public, _publicChosen: true } : {}),
       };
 
       if (currentAgent?.prompt_id && messages.length > 0) {
@@ -2265,16 +2320,17 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // A send's clip names its turn with a send mark after it (the helper
     // cuts it), so a heard turn's first SEND promotes it too.
     if (data) takeHeardTurnRef.current(data.request_id);
-    // Only the current turn's clip plays (utils/ttsGuards.shouldPlayPushedClip):
-    // an earlier turn of this page (each turn carries its own id, so a reply
-    // that lands after the next send is not spoken over it) or a background
-    // agent's is skipped.
-    if (!shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current)) {
+    // A clip of any turn this device sent plays (utils/ttsGuards.shouldPlayPushedClip;
+    // owner 2026-12-02, D5: no "current turn only" rule).  Another device's
+    // turn, or a background agent's, is skipped, unless it is that agent's own
+    // push and its chat is in front (#20-D).
+    if (!shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current,
+      undefined, undefined, agentInFront())) {
       if (data && data.generated_audio_url) {
         if (!ttsEnabledRef.current) {
           console.log('[TTS] Speaker off: skipped clip', data.request_id);
         } else {
-          console.log('[TTS] Skipped another turn\'s clip:', data.request_id, 'current:', requestIdRef.current);
+          console.log('[TTS] Skipped a clip of another device\'s or a background turn:', data.request_id);
         }
       }
       return;
@@ -2285,6 +2341,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const el = getTtsAudioElement();
     const outcome = playTtsClip(el, data.generated_audio_url, {
       requestId: data.request_id, // one turn's clips play in order
+      // Its place in a message spoken sentence by sentence (HARTOS a36deb8d4): a barge-in
+      // cuts the rest of the open message only (ttsClipPlayer.cutSpeakingTurn).
+      sentenceIndex: data.sentence_index,
+      sentenceFinal: data.sentence_final,
       startAt, // a face that ended early: the rest of its reply, from where it stopped
       onStart: () => {
         // Wire to audioRef so VoiceVisualizer can animate
@@ -2314,40 +2374,55 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const mediaModeRef = useRef(mediaMode);
   useEffect(() => { mediaModeRef.current = mediaMode; }, [mediaMode]);
   const liveAvatarRef = useRef(null);
-  const lastAvatarClipRef = useRef(null);
+  // Each reply's face by its stream (utils/liveAvatar.replyFace): a reply spoken sentence by
+  // sentence brings one stream for all its sentences (#121), and SSE and WAMP bring each twice.
+  const replyFacesRef = useRef(new Map());
   const idleVideoUrlRef = useRef(null);
   useEffect(() => { idleVideoUrlRef.current = idleVideoUrl; }, [idleVideoUrl]);
   // One spoken message's face: starts the live stream in the agent's <video>, or,
   // when no stream can start, plays the message's audio in its place.
   const startFace = useCallback((data, stream) => {
     const id = data.request_id;
+    const rec = replyFace(replyFacesRef.current, stream);
+    // Its own audio takes its place in the turn: every sentence of the reply from where the face
+    // stopped (none of it seen: all of them), in order, and any sentence still to come is heard in
+    // its place too (#121 review C2: the fallback said only the first sentence).
+    const sayFrom = (startAt) => {
+      rec.fellBack = true;
+      sentencesFrom(rec, startAt).forEach(({data: d, startAt: at}) =>
+        playPushedTts(d, at === undefined ? {} : {startAt: at}));
+    };
     const live = startLiveAvatar({streamUrl: stream, seconds: data.video_seconds});
     if (!live) {
-      playPushedTts(data);
+      sayFrom();
       return;
     }
+    rec.live = live;
+    live.grow(replySeconds(rec)); // sentences that came while this face waited its turn
     faceStarted(id); // the turn is speaking until this face is over
     live.requestId = id;
     getTtsAudioElement().pause(); // another turn's clip yields to this face
     live.fallback = (startAt) => {
       faceEnded(id, {stopped: true});
-      playPushedTts(data, {startAt}); // its own audio takes its place in the turn
+      sayFrom(startAt);
     };
     live.onEarlyStop = () => { // stopped before the element took it
       if (liveAvatarRef.current === live) liveAvatarRef.current = null;
       faceEnded(id, {stopped: true});
       setIsPlayingResponse(false);
-      setVideoUrl(idleVideoUrlRef.current || null);
+      setLiveFace((f) => faceHidden(f, live.url));
     };
     liveAvatarRef.current = live;
     setIsPlayingResponse(true);
-    setVideoUrl(live.url);
+    // Its own layer, see-through until its first frame plays: the idle clip keeps playing under
+    // it, so the wait for the first frames is never a blank (#129).
+    setLiveFace({url: live.url, shown: false});
     // The element must take the stream soon; if it never does, the message is heard.
     setTimeout(() => {
       if (!live.attached && live.active && liveAvatarRef.current === live) {
         live.stop();
         liveAvatarRef.current = null;
-        setVideoUrl(idleVideoUrlRef.current || null);
+        setLiveFace((f) => faceHidden(f, live.url));
         live.fallback();
       }
     }, 2500);
@@ -2365,54 +2440,67 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // in order: a face whose turn is still saying an earlier message starts when that
     // ends (ttsClipPlayer.queueForTurn), never over it (rv_voice F7).
     if (stream && mediaModeRef.current === 'video'
-        && shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current)) {
-      if (lastAvatarClipRef.current === stream) return;
-      lastAvatarClipRef.current = stream;
+        && shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current,
+          undefined, undefined, agentInFront())) {
+      const rec = replyFace(replyFacesRef.current, stream);
+      if (rec.sentences.size) {
+        // The same stream again: a later sentence of the reply this face says (one face per
+        // reply, #121), or a copy of one already here.  It grows that face and starts nothing
+        // (its words are in the stream); once the face has failed it is heard in its place.
+        if (!addSentence(rec, data)) return;
+        if (rec.fellBack) playPushedTts(data);
+        else if (rec.live) rec.live.grow(replySeconds(rec));
+        return;
+      }
+      addSentence(rec, data);
       if (!faceCameFor(data.request_id)) { // the page already said this message
         console.log('[TTS] Face after the page said it, not played:', data.request_id);
         return;
       }
-      queueForTurn(getTtsAudioElement(), data.request_id, () => startFace(data, stream));
+      queueForTurn(getTtsAudioElement(), data.request_id, () => startFace(data, stream),
+        {sentenceIndex: data.sentence_index, sentenceFinal: data.sentence_final});
       return;
     }
     playPushedTts(data);
   }, [playPushedTts, startFace]);
+  const liveFaceUrl = liveFace ? liveFace.url : null;
   useEffect(() => {
     const live = liveAvatarRef.current;
-    if (live && !live.attached && videoUrl === live.url && videoRef.current) {
+    if (live && !live.attached && liveFaceUrl === live.url && liveVideoRef.current) {
       const done = () => {
         if (liveAvatarRef.current === live) liveAvatarRef.current = null;
         setIsPlayingResponse(false);
+        // The face fades out over the idle clip, which never stopped (#129).
+        setLiveFace((f) => faceHidden(f, live.url));
       };
-      live.attach(videoRef.current, {
-        onEnd: ({natural, playedS, cut} = {}) => {
+      live.attach(liveVideoRef.current, {
+        onEnd: ({playedS, cut} = {}) => {
           done();
-          // Ended early (no 'ended' event): handleMediaEnded will not bring the idle face back.
-          if (!natural || cut) setVideoUrl(idleVideoUrlRef.current || null);
           if (cut) {
             // The stream stopped before the reply did (the model evicted or failed mid-reply):
             // the rest of it is heard from where the face stopped (critic review, 29 Nov).
             live.fallback(playedS);
             return;
           }
+          // The reply's text shows whole (formatted), as when its face's end ran the page's
+          // handleMediaEnded on the shared element before #129.
+          setAnimatingMessageIndex(null);
           faceEnded(live.requestId); // the turn's next message, if one is waiting
         },
         onFail: () => {
-          // Nothing of it could play: back to the idle face, and the message is heard.
+          // Nothing of it could play: the idle face is still there, and the message is heard.
           done();
-          setVideoUrl(idleVideoUrlRef.current || null);
           live.fallback();
         },
         onStop: () => {
           // Stopped (barge-in, speaker off, a new reply, a switch): not speaking any more,
-          // and the face goes back to idle instead of freezing mid-word.
+          // and the face fades back to idle instead of freezing mid-word.
           done();
-          setVideoUrl(idleVideoUrlRef.current || null);
           faceEnded(live.requestId, {stopped: true});
         },
       });
     }
-  }, [videoUrl]);
+  }, [liveFaceUrl]);
   // Leaving the page stops a live reply (and its generation on the server).
   useEffect(() => () => stopLiveAvatar(), []);
 
@@ -2541,6 +2629,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         setShouldScroll(true);
         setLoading(false);
         setIsRequestInFlight(false);
+        return;
+      }
+
+      // HARTOS telling the page a voiced message, or one sentence of it, is not
+      // said (the WAMP copy of what realtimeService's 'voice_failed' also
+      // hands over): the page says it in its place (ttsClipPlayer.voiceFailed,
+      // which keeps one of the two copies).  It carries no text and no audio.
+      if (parsed.action === 'TTS' && parsed.voice_failed) {
+        voiceFailed(getTtsAudioElement(), parsed);
         return;
       }
 
@@ -2875,16 +2972,20 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // Only the device that started a person's turn speaks it; the words
         // show everywhere.  A background agent's message is spoken as before
         // (ttsGuards.speaksPushedText).  A message HARTOS speaks itself
-        // (`voiced`: its own clip follows under its request id, owner
+        // (`voiced`: its own clips follow under its request id, owner
         // 2026-11-24 "audio delivered as and when it was fanned out") is
-        // left to that clip, so it is heard once; when no clip has come for
-        // it by the end of the same race, the page says it itself and a clip
-        // that comes later is not played (services/ttsClipPlayer
-        // .claimForPage; rv_voice gap c: a failed clip was silent).
+        // left to its own voice, on no clock: its clips, or HARTOS telling
+        // the page what of it is not said (voice_failed), which the page then
+        // says in its place; with no connection left to carry its clips, the
+        // page says it (services/ttsClipPlayer.awaitVoice; rv_voice gap c: a
+        // failed clip was silent).  The 5 s race only starts the typewriter:
+        // as the page's claim it dropped clips that were only slow (live
+        // 12-03: sentences of 5.5 s and 12.4 s, both faces dropped).
         // A heard turn's send arriving as text is HARTOS answering it.
         takeHeardTurnRef.current(parsed.request_id);
         if (ttsEnabled && tts.isAvailable && extractedText
-            && speaksPushedText(parsed.request_id, requestIdRef.current)) {
+            && speaksPushedText(parsed.request_id, requestIdRef.current, undefined, undefined,
+              {promptId: parsed.prompt_id, front: agentInFront()})) {
           const wordCount = extractedText.split(/\s+/).length;
           const estimatedSeconds = Math.max(2, wordCount / 2.5);
           let typewriterStarted = false;
@@ -2902,15 +3003,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           if (!parsed.voiced) {
             speakHere();
           } else {
-            // After the race the page's own saying takes its place in the turn: while
-            // an earlier message of the turn is still being said it waits, so it never
-            // cuts that clip, and by then this message's own clip has usually come
-            // (rv_voice R3-2: a clip queued behind a slow synthesis lost the race).
-            const voicedId = parsed.request_id;
-            setTimeout(() => {
-              queueForTurn(getTtsAudioElement(), voicedId,
-                () => (claimForPage(voicedId) ? speakHere() : undefined));
-            }, 5000);
+            // What the page says of it takes its place in the turn: while an earlier
+            // message of the turn is still being said it waits, so it never cuts that
+            // clip (rv_voice R3-2).
+            awaitVoice(getTtsAudioElement(), parsed.request_id, {
+              sayAll: speakHere,
+              say: (words) => tts.speak(words),
+            });
           }
         }
 
@@ -3265,6 +3364,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       // hands it over, as the WAMP path does.
       playReply(data);
     });
+    // HARTOS telling the page what of a voiced message is not said (the SSE copy;
+    // handleDataReceived takes the WAMP one), and no connection left to carry a
+    // voiced message's clips: the page says it (ttsClipPlayer.awaitVoice).
+    const unsubVoiceFailed = realtimeService.on('voice_failed', (data) => voiceFailed(getTtsAudioElement(), data));
+    const unsubDropped = realtimeService.on('disconnected', (state) => {
+      if (!state || !state.connected) clipsUnreachable(getTtsAudioElement());
+    });
 
     // Setup progress — TTS engine install, model downloads.
     // isComplete here only means "install job ended" — it is NOT a
@@ -3373,7 +3479,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
     return () => {
       unsubTts(); unsubSetup(); unsubHandshake(); unsubCapability();
-      unsubChatResponse();
+      unsubChatResponse(); unsubVoiceFailed(); unsubDropped();
     };
   }, [handleDataReceived]);
 
@@ -3516,37 +3622,45 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   };
 
   const handleVideoError = (e) => {
-    // A live avatar reply handles its own errors (utils/liveAvatar falls back to the audio).
+    // A live avatar reply plays on its own layer and handles its own errors (utils/liveAvatar
+    // falls back to the audio, #129); this element holds the idle clip or a reply's clip.
     // Nothing is hidden for good any more: that left video mode with no face for every later
-    // reply (owner 27 Nov).  A failed idle face falls back to the portrait and is not retried;
+    // reply (owner 27 Nov).  A failed idle face falls back to the voice orb and is not retried;
     // a failed clip goes back to the idle face (utils/idleFace).
     const next = afterVideoError({
       failedSrc: e.target.src,
       idleUrl: idleVideoUrlRef.current,
-      liveUrl: liveAvatarRef.current ? liveAvatarRef.current.url : null,
       failedIdle: failedIdleUrlsRef.current,
     });
-    if (next.ignore) return;
     if (next.clearIdle) setIdleVideoUrl(null);
     setVideoUrl(next.videoUrl);
   };
 
-  const handleMediaEnded = () => {
+  const handleMediaEnded = (e) => {
     try {
       logger.log('🎬 Media ended, returning to idle video');
       logger.log('🔊 Current audioUrl:', audioUrl);
       logger.log('🎥 Current videoUrl:', videoUrl);
 
-      setIsPlayingResponse(false);
-      setAnimatingMessageIndex(null);
-      setAudioUrl(null); // This should clear the audio URL
+      // The idle clip's own loop end is not the end of a reply: a reply heard without a
+      // face may be playing in the audio element meanwhile.  Clearing the reply's state
+      // here unmuted the idle sound over it and opened the open mic's echo gate
+      // (agentVoiceOn) mid-reply (review of 2a90aba0 F1).  The idle clip only restarts.
+      const ended = e && e.target;
+      const idleLooped = Boolean(ended)
+        && sameMediaUrl(ended.currentSrc || ended.src, idleVideoUrlRef.current);
+      if (!idleLooped) {
+        setIsPlayingResponse(false);
+        setAnimatingMessageIndex(null);
+        setAudioUrl(null); // This should clear the audio URL
+      }
 
       // Get idle video URL
       let targetIdleUrl = idleVideoUrl;
       if (!targetIdleUrl) {
         // the one pick (utils/idleFace): a link that already failed is not tried again (no loop)
-        targetIdleUrl = idleLinkOf(currentAgent, failedIdleUrlsRef.current)
-          || idleLinkOf(agentData, failedIdleUrlsRef.current);
+        // the open agent's own clip, or the page's agent's only while none is open (as above)
+        targetIdleUrl = idleLinkOf(currentAgent || agentData, failedIdleUrlsRef.current);
         if (targetIdleUrl) setIdleVideoUrl(targetIdleUrl);
       }
 
@@ -3554,6 +3668,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       if (targetIdleUrl && mediaMode === 'video') {
         logger.log('🎥 Setting idle video:', targetIdleUrl);
         setTimeout(() => {
+          // A live face plays on its own layer (#129), so the idle clip restarts under it too:
+          // the face then fades out onto a moving idle clip, not a frozen frame.
           setVideoUrl(targetIdleUrl);
 
           if (videoRef.current) {
@@ -3634,14 +3750,23 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     return () => box.removeEventListener('scroll', onScroll);
   });
 
+  // The end of the chat as this effect last saw it (chatEnd), so a toggle of
+  // a thought process container is not followed (#82/#111).
+  const chatEndRef = useRef(null);
   useEffect(() => {
     // The chat follows its messages down to the end for the person's own
     // send, and for anything else only when they were at the end
     // (followsNewMessages).  Until 2026-11-29 every change scrolled.
     const last = messages[messages.length - 1];
+    const endNow = chatEnd(messages);
     const follow = followsNewMessages({
       lastType: last && last.type, shouldScroll, wasAtEnd: chatAtEndRef.current,
+      endBefore: chatEndRef.current, endNow,
     });
+    chatEndRef.current = endNow;
+    // Not moved: read where the reader is from the box itself.  Opening a
+    // trace makes the chat taller with no scroll event (#82/#111 review).
+    if (!follow) chatAtEndRef.current = boxAtEnd(chatScrollBox(messagesEndRef.current));
     setTimeout(() => {
       if (follow) scrollToBottom();
       if (shouldScroll) setShouldScroll(false);
@@ -3828,7 +3953,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         const stopAudio = () => {
           try { if (processor) processor.disconnect(); } catch { /* gone */ }
           try { if (source) source.disconnect(); } catch { /* gone */ }
-          try { if (audioCtx) audioCtx.close(); } catch { /* gone */ }
+          try { if (audioCtx && audioCtx.state !== 'closed') audioCtx.close().catch(() => { /* gone */ }); } catch { /* gone */ }
           stream.getTracks().forEach(t => t.stop());
         };
         // A signed-in person's id labels their voice window on the server
@@ -3873,8 +3998,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               // shown some (whisper_tool: room only, too short, nothing left
               // after its gate): the row goes back to the words still waiting
               // to be sent.  Without this the last interim stayed on screen
-              // (rv_livemic MF-1).
+              // (rv_livemic MF-1).  An interim since the last final held
+              // their send; it counts again from here.
               setLiveHeard(fullText);
+              sendAfterPause();
               return;
             }
             if (data.text?.trim()) {
@@ -3887,22 +4014,32 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 }
                 fullText += (fullText ? ' ' : '') + words;
                 showLive(fullText);
-                // Sent after 1 s of silence, marked open_mic.  The text box is
-                // never written: the person may be typing in it.
-                clearTimeout(autoSendTimer);
-                autoSendTimer = setTimeout(() => {
-                  if (fullText.trim() && handleSendRef.current) {
-                    handleSendRef.current({ openMic: true, text: fullText });
-                    fullText = '';
-                    // The turn's own bubble takes the live row's place.
-                    setLiveHeard('');
-                  }
-                }, 1000);
+                sendAfterPause();
               } else {
+                // Words after a final hold its send: the 1 s pause counts from
+                // the last words heard (owner 12-03).  Words decoded over the
+                // agent's voice come from audio before it, so they hold it
+                // too, drawn or not.
+                clearTimeout(autoSendTimer);
                 showLive(fullText + (fullText ? ' ' : '') + data.text.trim());
               }
             }
           } catch { /* ignore malformed messages */ }
+        };
+        // What the mic heard is sent 1 s after the last words the server gave,
+        // interim or final (owner 12-03), marked open_mic.  The text box is
+        // never written: the person may be typing in it.
+        const sendAfterPause = () => {
+          clearTimeout(autoSendTimer);
+          if (!fullText.trim()) return;
+          autoSendTimer = setTimeout(() => {
+            if (fullText.trim() && handleSendRef.current) {
+              handleSendRef.current({ openMic: true, text: fullText });
+              fullText = '';
+              // The turn's own bubble takes the live row's place.
+              setLiveHeard('');
+            }
+          }, 1000);
         };
         const onGiveUp = () => {
           stopAudio();
@@ -3926,6 +4063,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // release to wait for).
           config: sttConfigMessage(undefined, { continuous: true }),
           onMessage,
+          // A socket that comes back: the words a dropped socket stranded are
+          // sent 1 s after it, as after an empty final (the server never ends
+          // the open utterance on a drop).  On the first open none wait.
+          onOpen: () => {
+            setLiveHeard(fullText);
+            sendAfterPause();
+          },
           onGiveUp,
         });
 
@@ -3952,7 +4096,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         let tailMs = agentVoiceTailMs({frameSamples: FRAME_SAMPLES, sampleRate: actualRate, ...graphLatencies()});
         let tailReadFor = null;     // the stop tailMs was read at
         let deafForVoice = false;   // the gate is shut for the agent's voice
-        let sentSinceEnd = false;   // audio went out since the last end marker
 
         processor.onaudioprocess = (e) => {
           // Echo cancellation: don't send mic audio while TTS is playing
@@ -3972,10 +4115,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // 10:20:51 on build #5: the frame being captured as a 112 s reply
           // ended was sent, and it closed an utterance that still held 7 s
           // of the room from before the voice; Whisper made 'Mm-hmm' of the
-          // 8.4 s, and the open mic sent it as the parent's answer.  So when
-          // the voice starts, the utterance the server holds is ended there
-          // (link.endUtterance, the marker a stop sends), and nothing is sent
-          // again until the tail has passed.  Every mic: the button starts the
+          // 8.4 s, and the open mic sent it as the parent's answer.  So
+          // nothing is sent from the voice's start until the tail has passed.
+          // The utterance the server holds is not ended at the voice's start
+          // (C3, 12-03): that end split a word said just before the voice from
+          // the answer given right after it, so the server's own pause
+          // decides.  Every mic: the button starts the
           // same always-on mic (owner 2026-11-29); until then a clicked mic was
           // push-to-talk and the voice only muted it (rv_2e86 F1).
           const voiceEndedAt = agentVoiceEndedAtRef.current;
@@ -3989,13 +4134,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           }
           if (hearsAgentVoice(ttsActiveRef.current, voiceEndedAt, Date.now(), tailMs)) {
             if (!deafForVoice) {
-              if (sentSinceEnd) link.endUtterance();
               // The live row keeps only the words waiting to be sent; what
               // is heard over the voice is not drawn (showLive).
               setLiveHeard(fullText);
             }
             deafForVoice = true;
-            sentSinceEnd = false;
             return;
           }
           deafForVoice = false;
@@ -4020,7 +4163,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // While the socket is down the link holds the frame and sends it
           // once it is back.
           link.send(pcm16.buffer);
-          sentSinceEnd = true;
         };
 
         source.connect(processor);
@@ -4028,9 +4170,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
         recognitionRef.current = {
           stop: () => {
-            // Ask for the last words, wait briefly for them, then close.
+            // Ask for the last words; the link closes once the server says
+            // the flush is done (after its final), then this runs.
             // finish() also ends any reconnect in progress.
-            link.finish(500, () => {
+            link.finish(() => {
               clearTimeout(autoSendTimer);
               setLiveHeard('');
               if (fullText.trim() && handleSendRef.current) {
@@ -4262,74 +4405,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       window.pywebview.api.native_mic_stop().catch(() => {});
     }
   }, []);
-
-  // ── Wake word ("Hey Nunba") — reuses same SpeechRecognition API ──
-  const wakeListenerRef = useRef(null);
-  const [alwaysListening, setAlwaysListening] = useState(
-    () => localStorage.getItem('nunba_always_listen') === 'true'
-  );
-
-  useEffect(() => {
-    if (!alwaysListening) {
-      wakeListenerRef.current?.stop();
-      wakeListenerRef.current = null;
-      return;
-    }
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return;
-    // Use same BCP-47 mapping as main speech handler
-    const _wkLang = localStorage.getItem('hart_language') || 'en';
-    const onWakeResult = (e) => {
-      const text = e.results[e.results.length - 1][0].transcript.toLowerCase().trim();
-      if (!text) return;
-
-      // Barge-in: speech detected while agent is talking
-      // Must distinguish user speech from echo (mic picking up TTS audio)
-      if (tts.isSpeaking || isPlayingResponse) {
-        // Get the last agent response text
-        const lastAgent = messages.filter(m => m.type === 'assistant').slice(-1)[0];
-        const agentText = (lastAgent?.content || '').toLowerCase();
-
-        // If the detected speech is a substring of what the agent is saying,
-        // it's echo (mic hearing the speakers), not the user — ignore it
-        const isEcho = agentText && (
-          agentText.includes(text) ||
-          text.split(' ').filter(w => w.length > 3).every(w => agentText.includes(w))
-        );
-
-        if (isEcho) return; // ignore echo
-
-        // Real user speech — barge in (but only if not just after a manual send;
-        // the mic often catches the user's own voice as they type+say the same
-        // thing, producing a duplicate auto-send)
-        tts.stop();
-        setDuration(0);
-        setAnimatingMessageIndex(null);
-        if (text.length > 2 && Date.now() - lastMessageSentAtRef.current >= 2000) {
-          setInputMessage(text);
-          setTimeout(() => { if (handleSendRef.current) handleSendRef.current(); }, 300);
-        }
-        return;
-      }
-
-      // Cooldown window after a manual send — the mic often picks up the
-      // user re-saying the text they just typed, or room noise, and
-      // immediately auto-fires a duplicate send.  Suppress for 2s after
-      // any manual send.
-      if (Date.now() - lastMessageSentAtRef.current < 2000) return;
-
-      // Wake word: "Hey Nunba [command]" (useSpeechRecognition.addressedToNunba)
-      const command = addressedToNunba(text);
-      if (command) {
-        setInputMessage(command);
-        setTimeout(() => { if (handleSendRef.current) handleSendRef.current(); }, 100);
-      }
-    };
-    const listener = startContinuousRecognition(
-      SR, _sttLangMap[_wkLang] || _wkLang, onWakeResult);
-    wakeListenerRef.current = listener;
-    return () => { listener.stop(); wakeListenerRef.current = null; };
-  }, [alwaysListening]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Clipboard fetch — pulls from backend clipboard monitor ──
   const handleClipboardPaste = async () => {
@@ -4601,10 +4676,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const handleLoadedMetadata = (event) => {
     if (videoRef.current) {
-      setDuration(videoRef.current.duration);
-      // A live avatar reply decides itself when to play (utils/liveAvatar: only once what
-      // is buffered covers the rest of the reply).
-      if (liveAvatarRef.current && videoUrl === liveAvatarRef.current.url) return;
+      const el = videoRef.current;
+      // The idle clip restarts under a live face (#129): its few seconds are not the reply's
+      // length, which the subtitle types over.  (A live face plays on its own layer, never here.)
+      if (!sameMediaUrl(el.currentSrc || el.src, idleVideoUrlRef.current)) setDuration(el.duration);
       handlePlay();
     }
   };
@@ -4667,6 +4742,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   // ── Retry: message status updater ──
   const updateMessageStatus = (messageId, updates) => {
+    // A "failed, Retry" or "retrying, Cancel" line appearing under the
+    // person's own last message is not text chatEnd counts, so it asks for
+    // the follow like their send, once as it appears (#82/#111 review).
+    const rows = messagesRef.current;
+    const last = rows[rows.length - 1];
+    if (last && last.messageId === messageId && last.status !== updates.status
+        && (updates.status === 'failed' || updates.status === 'retrying')) {
+      setShouldScroll(true);
+    }
     setMessages(prev => prev.map(msg =>
       msg.messageId === messageId ? { ...msg, ...updates } : msg
     ));
@@ -4749,25 +4833,33 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
     if (!turnText.trim() && !fileUrl && !userImage) return;
     // Queue message when:
-    //   - A previous user-initiated request is in flight (loading) AND it's
-    //     been less than 10s since that message (existing throttle
-    //     behavior); OR
     //   - The local engine reports not-ready (engineReady=false) AND we're
-    //     still within the boot-grace window after mount.
+    //     still within the boot-grace window after mount; OR
+    //   - the agent list is still loading (agentsLoading, below).
     //
-    // Require a real prior send (lastMessageSentAtRef > 0) on the `loading`
-    // branch so the initial `loading=true` state — which covers
-    // onboarding/prompt-fetch/auth phases, not an actual chat in flight —
-    // can't trap the user's first click in the queue.  Any implicit send
-    // (STT auto-submit, onboarding handshake) that set `loading` without
-    // recording a user message will not match this guard, so the user's
-    // first real click proceeds normally.
+    // Not because an earlier message's answer is still coming (`loading`) in
+    // an agent's conversation: a message sent while that agent is busy goes
+    // to the server at once, and HARTOS reads it in the running turn's next
+    // model call (hartos.helper.joins_kept_words; owner 2026-12-01: "add it
+    // part of its next request to LLM while still processing previous
+    // message").  The page held it for up to 10 s after the earlier send, so
+    // it reached HARTOS late.
+    //
+    // Only an agent's conversation has a running turn to join: HARTOS admits
+    // turns one at a time only when they carry an agent id
+    // (hart_intelligence_entry._admit_chat_turn).  A send to the default
+    // assistant carries none (promptIdForBackend: 0, an orphan ghost's too),
+    // so it keeps a short hold, up to DEFAULT_ASSISTANT_SEND_HOLD_MS (2.5 s)
+    // after the earlier send while that answer is coming; without it two
+    // turns would run side by side (review rv_4c0b F2).  Only after a real send (lastMessageSentAtRef > 0): the
+    // page's first `loading` covers onboarding and auth, not a chat in flight,
+    // and must not trap the first click.
     //
     // engineReady is realtime-reconciled (hooks/useLocalEngineReady.js), NOT
     // sticky-true: on a box whose llama.cpp needs a GPU-binary upgrade,
     // /api/llm/status reports available:false indefinitely even though chat
     // works.  Gating sends on it UNBOUNDED queued every message forever (the
-    // 10s safety-flush below only armed while `loading`).  So the engine gate
+    // stuck-queue flush above only armed while `loading`).  So the engine gate
     // only holds for ENGINE_BOOT_GRACE_MS — long enough to auto-flush a real
     // cold boot, after which we trust the backend's own readiness handling.
     //
@@ -4776,11 +4868,17 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // route as that agent.  Measured 2026-10-02: the first message after a
     // restart went to the cloud and no reply came back.  The queue drains
     // once the agent is chosen.
-    const timeSinceLastMsg = Date.now() - lastMessageSentAtRef.current;
     const withinEngineBootGrace =
       Date.now() - chatMountAtRef.current < ENGINE_BOOT_GRACE_MS;
+    // The agent id a send to `agent` carries to HARTOS: 0 for the default
+    // assistant and for an orphan ghost, whose prompt is gone (the send
+    // below routes it as the default local agent).
+    const promptIdForBackend = (agent) =>
+      (agent?.type === 'orphan' || agent?._isOrphan) ? 0 : (agent?.prompt_id ?? 0);
+    const noTurnToJoin = !promptIdForBackend(currentAgent);
     if (
-      (loading && lastMessageSentAtRef.current > 0 && timeSinceLastMsg < 10000) ||
+      (noTurnToJoin && loading && lastMessageSentAtRef.current > 0 &&
+        Date.now() - lastMessageSentAtRef.current < DEFAULT_ASSISTANT_SEND_HOLD_MS) ||
       (!engineReady && withinEngineBootGrace) ||
       agentsLoading
     ) {
@@ -4845,7 +4943,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     lastMessageSentAtRef.current = sentAt;
     // Force-clear the textarea DOM value immediately.  React's controlled
     // rerender is enough in theory, but WKWebView occasionally ignores the
-    // rerender when another source (wake-listener, STT) writes to the same
+    // rerender when another source (STT) writes to the same
     // value in the same tick.  Direct DOM clear is belt-and-suspenders.
     // Not for an open-mic turn: the box holds what the person is typing.
     if (!openMic && textareaRef.current) {
@@ -4931,7 +5029,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // backend's "is this a real custom agent?" check
             // (chatbot_routes.py:2427-2439) doesn't try to read a
             // non-existent prompt file at PROMPTS_DIR/{prompt_id}.json.
-            const _promptIdForBackend = _isOrphan ? 0 : (turnAgent?.prompt_id ?? 0);
+            const _promptIdForBackend = promptIdForBackend(turnAgent);
             const localResult = await chatApi.chat({
               text: turnText,
               user_id: effectiveUserId,
@@ -4949,8 +5047,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               ...((mediaMode === 'video' || turnAgent?.create_agent) && turnAgent?.teacher_avatar_id
                 ? { teacher_avatar_id: turnAgent.teacher_avatar_id } : {}),
               // The creator's public/private choice, on creation turns only (HARTOS keeps
-              // it on the agent's record and sends it with the agent to central).
+              // it on the agent's record and sends it with the agent to central).  Public only
+              // when the create form chose it: a central or local list row still in Creation
+              // Mode carries is_public True by DEFAULT, and sent, central served that agent to
+              // every account (review rv_22c3 F1 of 22c32b191).  A row's False is private either
+              // way and still goes.
               ...(turnAgent?.create_agent && typeof turnAgent?.is_public === 'boolean'
+                && (turnAgent._publicChosen || turnAgent.is_public === false)
                 ? { is_public: turnAgent.is_public } : {}),
               create_agent: turnAgent?.create_agent || false,
               autonomous_creation: turnAgent?.autonomous_creation || false,
@@ -4960,8 +5063,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               // Local | Hybrid | Hive from the toggle: a Hive turn runs here
               // first and escalates (HARTOS speculative_dispatcher).
               intelligence_preference: intelligencePreference,
-              // Heard by the mic the page opened, nobody clicked: HARTOS
-              // (addressee) answers or stays silent from context.
+              // Heard by the mic the page opened, nobody clicked: a turn like a
+              // typed one.  HARTOS reads the mark only so it never answers an
+              // open-mic final "send the same message again".
               ...(openMic ? { open_mic: true } : {}),
             });
             // isRequestInFlight is cleared below, once the reply (or the
@@ -5147,18 +5251,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // no_content: the reply is pushed to this window later, as on the
             // cloud path, so the turn stays open for it (awaitPushedReply).
             const replyPushed = resultData.status === 'no_content';
-            // An open-mic turn the agent (HARTOS addressee) judged not meant
-            // for it: no reply, no voice, no failure.  The person's bubble
-            // stays, marked heard (shown muted, HEARD_NOT_FOR_ME), so the
-            // whole session is kept and the page shows what the agent decided.
-            const notAddressed = openMic && resultData.not_addressed === true;
-            if (openMic && !notAddressed) takeHeardTurnRef.current(msgId);
-            if (notAddressed) {
-              console.log('[STT] open mic: turn judged not addressed, no reply');
-              updateMessageStatus(msgId, {
-                status: 'sent', error: null, heard: true, heardReason: resultData.reason || '',
-              });
-            }
+            // An open-mic final is a turn of the person's session, like a typed
+            // message (owner 2026-11-30 / 12-01: no "is this for me?" judge).
+            // Its reply is HARTOS taking it up, so it takes the current turn:
+            // except a final heard while the person's own turn runs, answered
+            // at once with an acknowledgement (kept: the agent answers it when
+            // that turn is done) or a held reply (held).  Neither is
+            // the final being taken up, so the running answer stays current
+            // and keeps its voice, traces and clip (rv_36c0 F2 on 524b01f7).
+            if (openMic && !resultData.kept && !resultData.held) takeHeardTurnRef.current(msgId);
             if (!cardConsumedText && !replyPushed && responseText) {
               const assistantMessage = {
                 type: 'assistant',
@@ -5266,9 +5367,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   logger.warn('[TTS] local-reply speak failed:', err?.message || err);
                 });
               }
-            } else if (!cardConsumedText && !replyPushed && !notAddressed) {
+            } else if (!cardConsumedText && !replyPushed && !resultData.kept) {
               // A 200 with no text and no card: say so on the message
-              // rather than end the turn with nothing on screen.
+              // rather than end the turn with nothing on screen.  A kept ack
+              // has no text by design: its answer comes when the running
+              // turn is done, so it is not a failure.
               updateMessageStatus(msgId, { status: 'failed', error: EMPTY_REPLY_REASON });
             }
             // Auto-save after each response (survives force-quit)
@@ -5337,6 +5440,22 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const agentVoiceOn = tts.isSpeaking || isPlayingResponse;
   if (ttsActiveRef.current && !agentVoiceOn) agentVoiceEndedAtRef.current = Date.now();
   ttsActiveRef.current = agentVoiceOn;
+
+  // The idle face is silent.  Owner 12-04: "the idle videos sound cplayback shd be muted while the
+  // actual streaming playback shd be non muted and normal", then "right now i hear the breathing
+  // silent audio" (HARTOS makes the idle clip over quiet breathing and sighs, owner 12-02; this
+  // unmuted it at each loop start).  It is muted at each loop start and whenever the voice or the
+  // speaker change, so no browser's autoplay rule ever pauses it.  A live reply on the element is
+  // the live player's, unmuted (utils/liveAvatar).
+  const applyIdleSound = () => {
+    const v = videoRef.current;
+    if (!v || !isIdleVideo(videoUrl)) return;
+    v.muted = true;
+  };
+  useEffect(() => {
+    applyIdleSound(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoUrl, idleVideoUrl, ttsEnabled, agentVoiceOn]);
 
   // ── Manual retry for failed messages ──
   const handleRetryMessage = useCallback((messageId) => {
@@ -5870,6 +5989,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           setShowAgentsOverlay={setShowAgentsOverlay}
           LogOutUser={LogOutUser}
           toggleDropdown={toggleDropdown}
+          currentAgent={currentAgent}
+          currentPersona={newestPersona(messages, currentAgent?.prompt_id)}
+          onOpenAgent={(agent) => {
+            if (agent?.prompt_id != null && agent.prompt_id !== '') {
+              navigate(`/social/agent/${encodeURIComponent(agent.prompt_id)}`);
+            }
+          }}
         />
 
         <div className="flex flex-col h-screen bg-black w-full overflow-hidden">
@@ -5903,7 +6029,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           video silently hid the VoiceVisualizer.  Now
                           videoUrl is only consulted INSIDE the video
                           branch as the data to render. */}
-                      {mediaMode === 'video' && videoUrl ? (
+                      {mediaMode === 'video' && (videoUrl || liveFace) ? (
+                        <>
+                        {videoUrl && (
                         <video
                           src={videoUrl}
                           width={getVideoWidthforMobile()}
@@ -5916,32 +6044,47 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           autoPlay
                           ref={videoRef}
                           muted
+                          onPlay={() => applyIdleSound(true)}
                           controlsList="nodownload noplaybackrate"
                           controls={false}
                           onEnded={handleMediaEnded}
                           onError={handleVideoError}
                         />
+                        )}
+                        {liveFace && (
+                          /* The reply's face (#129): its own layer over the idle clip, in the same
+                             box; utils/liveAvatar owns its play, sound and end.  It fades in at its
+                             first frame and out at its end, so no switch is a cut or a gap. */
+                          <video
+                            ref={liveVideoRef}
+                            src={liveFace.url}
+                            width={getVideoWidthforMobile()}
+                            className={`${
+                              window.innerWidth <= 768
+                                ? 'absolute top-0 '
+                                : 'absolute bottom-44 right-5 '
+                            } object-contain rounded-lg transition-opacity duration-300 ${
+                              liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
+                            playsInline
+                            controlsList="nodownload noplaybackrate"
+                            controls={false}
+                            onPlaying={() => setLiveFace(faceShown)}
+                            onTransitionEnd={() => setLiveFace(faceFaded)}
+                          />
+                        )}
+                        </>
                       ) : mediaMode === 'video' ? (
                         /* Idle fallback: built-in/local agents carry NO filler
                            videos (fillers are a synced cloud-agent feature), so
                            videoUrl is null on /local and this branch used to
                            render nothing: an empty black column reported as
-                           "idle videos not loading" (2026-06-10). Show the agent
-                           portrait when available, else the voice orb.
-                           The built-in LOCAL_AGENTS/CLOUD_AGENTS expose their
-                           portrait as `avatar` (not `image_url`), while synced
-                           HARTOS agents use `image_url` — accept EITHER so the
-                           portrait shows for the default agent too, not just the
-                           orb. (Fix 2026-06-10: image_url-only check left every
-                           built-in agent on the bare orb.) */
+                           "idle videos not loading" (2026-06-10).  It shows the
+                           voice orb: owner 12-04, "it shd either be idle video if
+                           video avatar agent or idle voice wtf is this image" -
+                           never a still picture (a built-in's stock portrait,
+                           /static/media/local-bot.png, also 404'd in build #25
+                           and showed as a broken image). */
                         <div className="absolute top-0 inset-x-0 h-full flex justify-center items-center">
-                          {(currentAgent?.image_url || currentAgent?.avatar) ? (
-                            <img
-                              src={currentAgent.image_url || currentAgent.avatar}
-                              alt={currentAgent?.name || 'agent'}
-                              className="max-h-[80%] max-w-[70%] object-contain rounded-2xl opacity-90 animate-fade-in"
-                            />
-                          ) : (
                             <VoiceVisualizer
                               audioRef={audioRef}
                               isActive={isPlayingResponse || tts.isSpeaking}
@@ -6008,7 +6151,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                                  that path is bit-for-bit unchanged. */
                               idleGain={screenWidth <= 768 ? 1 : 1.36}
                             />
-                          )}
                         </div>
                       ) : mediaMode === 'audio' ? (
                         <>
@@ -6102,8 +6244,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                       } w-full flex flex-col items-center justify-between gap-4`}
                     >
                       <>
-                        {videoUrl ? (
-                          <div className="w-full">
+                        {(videoUrl || liveFace) ? (
+                          <div className="w-full relative">
+                            {videoUrl && (
                             <video
                               src={videoUrl}
                               width={getVideoWidthforMobile()}
@@ -6116,12 +6259,34 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                               autoPlay
                               ref={videoRef}
                               muted
+                              onPlay={() => applyIdleSound(true)}
                               controlsList="nodownload noplaybackrate"
                               controls={false}
                               onLoadedMetadata={handleLoadedMetadata}
                               onEnded={handleMediaEnded}
                               onError={handleVideoError}
                             />
+                            )}
+                            {liveFace && (
+                              /* The reply's face over the idle clip (#129), in the same box. */
+                              <video
+                                ref={liveVideoRef}
+                                src={liveFace.url}
+                                width={getVideoWidthforMobile()}
+                                height="auto"
+                                className={`${videoUrl ? 'absolute inset-0 ' : ''}${
+                                  window.innerWidth <= 768
+                                    ? 'h-[15vh]'
+                                    : 'h-[40vh]'
+                                } w-full object-contain rounded-lg transition-opacity duration-300 ${
+                                  liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
+                                playsInline
+                                controlsList="nodownload noplaybackrate"
+                                controls={false}
+                                onPlaying={() => setLiveFace(faceShown)}
+                                onTransitionEnd={() => setLiveFace(faceFaded)}
+                              />
+                            )}
                           </div>
                         ) : audioUrl ? (
                           <div className="w-full">
@@ -6456,7 +6621,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   animatingMessageIndex={animatingMessageIndex}
                   duration={duration}
                   isTextMode={isTextMode}
-                  videoUrl={videoUrl}
+                  videoUrl={liveFace ? liveFace.url : videoUrl}
                   idleVideoUrl={idleVideoUrl}
                   progress={progress}
                   messagesEndRef={messagesEndRef}
@@ -6523,14 +6688,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             onClipboardPaste={handleClipboardPaste}
             onCameraCapture={handleCameraCapture}
             onMemoryOpen={() => setMemoryPanelOpen(true)}
-            alwaysListening={alwaysListening}
-            onToggleAlwaysListening={() => {
-              const next = !alwaysListening;
-              setAlwaysListening(next);
-              localStorage.setItem('nunba_always_listen', next ? 'true' : 'false');
-              pushNotification({ type: next ? 'success' : 'info',
-                message: next ? 'Listening for "Hey Nunba"' : 'Stopped listening' });
-            }}
             showThinkingTraces={showThinkingTraces}
             onToggleShowThinkingTraces={toggleShowThinkingTraces}
             cameraOn={cameraOn}
@@ -6715,23 +6872,33 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         );
       })()}
 
-      {/* Agent UI Overlay — floating glass cards for agent-pushed components.
-          The open agent's own questions are this chat's messages instead
-          (chatAsks; owner 2026-11-23: "the question shd be part of chat"). */}
+      {/* Agent UI Overlay — notifications only in the main window: every card a
+          person answers is a message in its agent's chat, another agent's card
+          a notification with Open (cardsInChat; owner 2026-11-23 "the question
+          shd be part of chat", 2026-12-01 "all the questions shd be part of the
+          agent chat ... not floating on top of app"). */}
       <AgentOverlay
         navigate={navigate}
+        cardsInChat
         chatAsks={currentAgent?.prompt_id != null && currentAgent?.prompt_id !== ''
           ? {promptId: String(currentAgent.prompt_id), userId: String(effectiveUserId || '')}
           : null}
         onChatAsk={handleChatAsk}
         askIdsToCheck={askIdsToCheck}
         onInlineChatCard={(card) => {
-          setMessages((prev) => [...prev, {
-            type: 'agent_ui',
-            component: card,
-            timestamp: new Date(),
-            sender: 'agent',
-          }]);
+          // One row per card (by msg_id): sent again, it reopens its row.
+          // A put-off card reopened in place as the last row is not text
+          // chatEnd counts, so it asks for the follow, only while the reader
+          // is at the end: HARTOS sends a waiting ask again on every look and
+          // a reader who scrolled up is never pulled down (owner 11-29;
+          // #82/#111 review).  A new card adds a row and follows as any row.
+          const rows = messagesRef.current || [];
+          const last = rows[rows.length - 1];
+          const reopensLast = Boolean(card && card.msg_id && last
+            && last.type === 'agent_ui' && last.component
+            && last.component.msg_id === card.msg_id && last.cardState);
+          setMessages((prev) => chatMessagesAfterCard(prev, card));
+          if (reopensLast && chatAtEndRef.current) setShouldScroll(true);
         }}
       />
     </>
