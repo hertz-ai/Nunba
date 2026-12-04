@@ -35,7 +35,9 @@ import {animateScroll as scrollLibrary} from 'react-scroll';
 import autobahn from 'autobahn';
 import { classifyError, getBackoff, startTurn, mintHeardTurn, promoteHeardTurn, MAX_RETRIES, turnHasReply, EMPTY_REPLY_REASON, PUSHED_REPLY_MISSING_REASON, retryingText, gaveUpText, interruptedText } from '../utils/chatRetry';
 import { shouldSpeakLocalReply, isDraftReply, hasServerAudioPayload, shouldPlayPushedClip, speaksPushedText, initialTtsEnabled } from '../utils/ttsGuards';
-import { startLiveAvatar, stopLiveAvatar } from '../utils/liveAvatar';
+import {
+  startLiveAvatar, stopLiveAvatar, replyFace, addSentence, replySeconds, sentencesFrom,
+} from '../utils/liveAvatar';
 import { afterVideoError, idleLinkOf, sameMediaUrl } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
 import { mergeRestoredMessages } from '../utils/mergeRestoredMessages';
@@ -2342,24 +2344,37 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const mediaModeRef = useRef(mediaMode);
   useEffect(() => { mediaModeRef.current = mediaMode; }, [mediaMode]);
   const liveAvatarRef = useRef(null);
-  const lastAvatarClipRef = useRef(null);
+  // Each reply's face by its stream (utils/liveAvatar.replyFace): a reply spoken sentence by
+  // sentence brings one stream for all its sentences (#121), and SSE and WAMP bring each twice.
+  const replyFacesRef = useRef(new Map());
   const idleVideoUrlRef = useRef(null);
   useEffect(() => { idleVideoUrlRef.current = idleVideoUrl; }, [idleVideoUrl]);
   // One spoken message's face: starts the live stream in the agent's <video>, or,
   // when no stream can start, plays the message's audio in its place.
   const startFace = useCallback((data, stream) => {
     const id = data.request_id;
+    const rec = replyFace(replyFacesRef.current, stream);
+    // Its own audio takes its place in the turn: every sentence of the reply from where the face
+    // stopped (none of it seen: all of them), in order, and any sentence still to come is heard in
+    // its place too (#121 review C2: the fallback said only the first sentence).
+    const sayFrom = (startAt) => {
+      rec.fellBack = true;
+      sentencesFrom(rec, startAt).forEach(({data: d, startAt: at}) =>
+        playPushedTts(d, at === undefined ? {} : {startAt: at}));
+    };
     const live = startLiveAvatar({streamUrl: stream, seconds: data.video_seconds});
     if (!live) {
-      playPushedTts(data);
+      sayFrom();
       return;
     }
+    rec.live = live;
+    live.grow(replySeconds(rec)); // sentences that came while this face waited its turn
     faceStarted(id); // the turn is speaking until this face is over
     live.requestId = id;
     getTtsAudioElement().pause(); // another turn's clip yields to this face
     live.fallback = (startAt) => {
       faceEnded(id, {stopped: true});
-      playPushedTts(data, {startAt}); // its own audio takes its place in the turn
+      sayFrom(startAt);
     };
     live.onEarlyStop = () => { // stopped before the element took it
       if (liveAvatarRef.current === live) liveAvatarRef.current = null;
@@ -2395,8 +2410,17 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     if (stream && mediaModeRef.current === 'video'
         && shouldPlayPushedClip(data, requestIdRef.current, ttsEnabledRef.current,
           undefined, undefined, agentInFront())) {
-      if (lastAvatarClipRef.current === stream) return;
-      lastAvatarClipRef.current = stream;
+      const rec = replyFace(replyFacesRef.current, stream);
+      if (rec.sentences.size) {
+        // The same stream again: a later sentence of the reply this face says (one face per
+        // reply, #121), or a copy of one already here.  It grows that face and starts nothing
+        // (its words are in the stream); once the face has failed it is heard in its place.
+        if (!addSentence(rec, data)) return;
+        if (rec.fellBack) playPushedTts(data);
+        else if (rec.live) rec.live.grow(replySeconds(rec));
+        return;
+      }
+      addSentence(rec, data);
       if (!faceCameFor(data.request_id)) { // the page already said this message
         console.log('[TTS] Face after the page said it, not played:', data.request_id);
         return;

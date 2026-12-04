@@ -309,6 +309,29 @@ describe('the live player', () => {
     expect(onEnd).toHaveBeenCalledWith({natural: true, playedS: 3, cut: true});
   });
 
+  it('a reply that grew sentence by sentence is cut against its whole length (#121)', async () => {
+    // One face per reply: its later sentences tell the player the reply's length so far.
+    fetchWith(streamOf([new Uint8Array(30)], {failAfter: 1}));
+    const onEnd = jest.fn();
+    const {p, v} = start({onEnd}, 2);
+    p.grow(6);
+    p.grow(4); // a copy that came late never shortens it
+    await flush(30);
+    v.dispatchEvent(new Event('playing'));
+    v.currentTime = 3;
+    v.dispatchEvent(new Event('ended'));
+    expect(onEnd).toHaveBeenCalledWith({natural: true, playedS: 3, cut: true});
+  });
+
+  it("a reply that grew while it was spoken never sets this machine's face speed (#121, M2)", async () => {
+    // Its stream arrived as fast as the voice was made, not as fast as the GPU makes faces.
+    fetchWith(streamOf([new Uint8Array(30)]));
+    const {p} = start({}, 2);
+    p.grow(6);
+    await flush(30);
+    expect(localStorage.getItem('nunba_avatar_rate')).toBeNull();
+  });
+
   it('a face that played to its own length is not cut', async () => {
     fetchWith(streamOf([new Uint8Array(30)]));
     const onEnd = jest.fn();

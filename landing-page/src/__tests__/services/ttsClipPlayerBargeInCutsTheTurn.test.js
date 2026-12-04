@@ -211,6 +211,7 @@ describe("the page's barge-in on a reply spoken sentence by sentence", () => {
   const player = require('../../services/ttsClipPlayer');
   const guards = require('../../utils/ttsGuards');
   const {rememberOwnTurn} = require('../../utils/chatRetry');
+  const {replyFace, addSentence, replySeconds, sentencesFrom} = require('../../utils/liveAvatar');
   const R = 'desk-sentence-turn';
 
   function page(mode) {
@@ -232,10 +233,12 @@ describe("the page's barge-in on a reply spoken sentence by sentence", () => {
       setIsPlayingResponse: () => {},
       document: {addEventListener() {}, removeEventListener() {}},
       startLiveAvatar: ({streamUrl}) => {
-        const live = {url: `blob:${streamUrl}`, stream: streamUrl, attached: false, active: true};
+        const live = {url: `blob:${streamUrl}`, stream: streamUrl, attached: false, active: true,
+          grow() {}};
         faces.push(live);
         return live;
       },
+      replyFace, addSentence, replySeconds, sentencesFrom,
       queueForTurn: player.queueForTurn,
       faceCameFor: player.faceCameFor,
       faceStarted: player.faceStarted,
@@ -243,7 +246,7 @@ describe("the page's barge-in on a reply spoken sentence by sentence", () => {
       setVideoUrl: () => {},
       setTimeout: () => 0,
       mediaModeRef: {current: mode},
-      lastAvatarClipRef: {current: null},
+      replyFacesRef: {current: new Map()},
       liveAvatarRef: {current: null},
       idleVideoUrlRef: {current: '/idle.mp4'},
     };

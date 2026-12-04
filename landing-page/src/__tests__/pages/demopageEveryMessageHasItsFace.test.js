@@ -37,6 +37,7 @@ const ATTACH = cut('  useEffect(() => {\n    const live = liveAvatarRef.current;
 
 const player = require('../../services/ttsClipPlayer');
 const guards = require('../../utils/ttsGuards');
+const {replyFace, addSentence, replySeconds, sentencesFrom} = require('../../utils/liveAvatar');
 const {rememberOwnTurn} = require('../../utils/chatRetry');
 
 const TURN = 'desk-face-turn';
@@ -54,6 +55,7 @@ function page() {
   const el = audioElement();
   const faces = [];      // every live face the page started, in order
   const heard = [];      // every message the page played as audio
+  const clips = [];      // [audio url, startAt] of every clip the page played
   const refs = {
     mediaModeRef: {current: 'video'},
     requestIdRef: {current: TURN},
@@ -62,7 +64,7 @@ function page() {
     // What the page shows (#20-D): no agent's chat named, page visible.
     agentInFront: () => ({promptId: undefined, visible: true}),
     ttsEnabledRef: {current: true},
-    lastAvatarClipRef: {current: null},
+    replyFacesRef: {current: new Map()},
     liveAvatarRef: {current: null},
     idleVideoUrlRef: {current: '/idle.mp4'},
   };
@@ -73,17 +75,21 @@ function page() {
     startLiveAvatar: ({streamUrl}) => {
       const live = {
         url: `blob:${streamUrl}`, stream: streamUrl, attached: false, active: true, cbs: null,
+        grows: [],
+        grow(seconds) { this.grows.push(seconds); },
         attach(v, cbs) { this.attached = true; this.cbs = cbs; },
         stop() { this.active = false; if (this.cbs && this.cbs.onStop) this.cbs.onStop(); },
       };
       faces.push(live);
       return live;
     },
-    playPushedTts: (data) => {
+    playPushedTts: (data, opts) => {
       heard.push(data.request_id);
+      clips.push([data.generated_audio_url, opts && opts.startAt]);
       player.playTtsClip(el, data.generated_audio_url, {requestId: data.request_id});
     },
     shouldPlayPushedClip: guards.shouldPlayPushedClip,
+    replyFace, addSentence, replySeconds, sentencesFrom,
     getTtsAudioElement: () => el,
     queueForTurn: player.queueForTurn,
     faceCameFor: player.faceCameFor,
@@ -103,10 +109,18 @@ function page() {
   const attachFn = new Function(...names, 'videoUrl', 'videoRef', ATTACH);
   const attach = () => attachFn(...names.map((n) => scope[n]), videoUrl, {current: {}});
   return {
-    el, faces, heard, refs,
+    el, faces, heard, clips, refs,
     receive(id, stream, audio = `/tts/audio/${id}.wav`) {
       playReply({request_id: id, generated_video_url: stream, generated_audio_url: audio});
       attach(); // React runs the effect when videoUrl changes
+    },
+    // One sentence of a reply spoken sentence by sentence (HARTOS a36deb8d4): the reply's one
+    // face stream, its own clip, and the reply's length so far (#121).
+    sentence(i, seconds, final = false, id = TURN) {
+      playReply({request_id: id, generated_video_url: '/face/reply', video_seconds: seconds,
+        generated_audio_url: `/tts/audio/s${i}.wav`, sentence_index: i, sentence_final: final,
+        msg_id: `${id}:${i}${final ? ':final' : ''}`});
+      attach();
     },
     faceEnds(i) { faces[i].cbs.onEnd({natural: true}); attach(); },
     faceStoppedByPerson(i) { faces[i].stop(); attach(); },
@@ -183,4 +197,59 @@ test('off video mode a message with a face is heard, as before', () => {
   p.receive(`${TURN}-intermediate-1`, '/face/1');
   expect(p.faces).toEqual([]);
   expect(p.heard).toEqual([`${TURN}-intermediate-1`]);
+});
+
+// ── one face per spoken reply (#121 face half) ─────────────────────────────────
+// A reply spoken sentence by sentence (HARTOS a36deb8d4) brings each sentence in its own bundle,
+// all with the reply's ONE stream (HARTOS avatarforcing_tool.add_live_avatar), its own clip and
+// the reply's length so far.  The owner, 12-04: "I got three video with three abrupt transitions".
+
+test('a reply spoken sentence by sentence shows one face, which grows; no clip of it is played', () => {
+  const p = page();
+  p.sentence(0, 2);
+  p.sentence(1, 5);
+  p.sentence(2, 6, true);
+  expect(p.faces.map((f) => f.stream)).toEqual(['/face/reply']);
+  expect(p.faces[0].grows).toEqual([2, 5, 6]);
+  expect(p.clips).toEqual([]);
+});
+
+test('the same sentence brought twice (SSE and WAMP) grows the face once', () => {
+  const p = page();
+  p.sentence(0, 2);
+  p.sentence(1, 5);
+  p.sentence(1, 5);
+  expect(p.faces).toHaveLength(1);
+  expect(p.faces[0].grows).toEqual([2, 5]);
+});
+
+test('when the one face fails, every sentence is heard, in order (review C2)', () => {
+  const p = page();
+  p.sentence(0, 2);
+  p.sentence(1, 5);
+  p.faces[0].cbs.onFail();
+  p.sentence(2, 6, true); // came after the face failed: heard in its place
+  expect(p.clips).toEqual([
+    ['/tts/audio/s0.wav', undefined], ['/tts/audio/s1.wav', undefined],
+    ['/tts/audio/s2.wav', undefined]]);
+});
+
+test('a face cut mid-reply says the rest from where it stopped, then every later sentence', () => {
+  const p = page();
+  p.sentence(0, 2);
+  p.sentence(1, 5);
+  p.sentence(2, 6, true);
+  p.faces[0].cbs.onEnd({natural: false, playedS: 3, cut: true}); // stopped 1 s into sentence 1
+  expect(p.clips).toEqual([['/tts/audio/s1.wav', 1], ['/tts/audio/s2.wav', undefined]]);
+});
+
+test('sentences that came while the face waited its turn are in it when it starts', () => {
+  const p = page();
+  p.receive(`${TURN}-intermediate-1`, '/face/1');
+  p.sentence(0, 2);
+  p.sentence(1, 5);
+  expect(p.faces.map((f) => f.stream)).toEqual(['/face/1']);
+  p.faceEnds(0);
+  expect(p.faces.map((f) => f.stream)).toEqual(['/face/1', '/face/reply']);
+  expect(p.faces[1].grows).toEqual([5]);
 });

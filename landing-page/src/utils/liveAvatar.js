@@ -88,7 +88,8 @@ export function startLiveAvatar({streamUrl, seconds}) {
   const type = TYPES.find((t) => MediaSource.isTypeSupported(t));
   if (!type) return null;
   stopLiveAvatar();
-  const totalS = seconds || 0;
+  let totalS = seconds || 0; // the reply's length; grows as its later sentences come (grow)
+  let grown = false; // spoken sentence by sentence: its stream came as fast as its voice was made
   const ms = new MediaSource();
   const url = URL.createObjectURL(ms);
   const abort = new AbortController();
@@ -223,7 +224,8 @@ export function startLiveAvatar({streamUrl, seconds}) {
           else if (serverDone && ms.readyState === 'open') {
             closeStream();
             const took = (performance.now() - t0) / 1000;
-            if (totalS > 1 && took > 0) rememberRate(totalS / took);
+            // A reply that grew waited for its sentences: its arrival is not this machine's speed.
+            if (totalS > 1 && took > 0 && !grown) rememberRate(totalS / took);
           }
         };
         sb.addEventListener('updateend', pump);
@@ -262,7 +264,65 @@ export function startLiveAvatar({streamUrl, seconds}) {
     stop() {
       finish('onStop');
     },
+    // A reply spoken sentence by sentence (#121): its later sentences tell its length so far;
+    // a copy that comes late never shortens it.
+    grow(s) {
+      if (s > totalS) {
+        totalS = s;
+        grown = true;
+      }
+    },
   };
   current = player;
   return player;
+}
+
+/**
+ * One face per spoken reply (#121).  A reply spoken sentence by sentence (HARTOS a36deb8d4) brings
+ * each sentence in its own bundle, all carrying the reply's ONE stream (HARTOS
+ * avatarforcing_tool.add_live_avatar), with that sentence's clip and the reply's length so far
+ * (video_seconds).  The page keeps them per stream in ``faces`` (a Map): the one face grows with
+ * them, and when it fails or is cut every sentence from where it stopped is heard (review C2 of
+ * #121), not only the first.  A reply spoken whole is one sentence here.
+ */
+export function replyFace(faces, stream) {
+  if (!faces.has(stream)) {
+    faces.set(stream, {sentences: new Map(), live: null, fellBack: false});
+    while (faces.size > 8) faces.delete(faces.keys().next().value);
+  }
+  return faces.get(stream);
+}
+
+/** Adds one sentence's bundle; false for a copy of one already here (SSE and WAMP both bring it). */
+export function addSentence(rec, data) {
+  const i = Number.isInteger(data && data.sentence_index) ? data.sentence_index : 0;
+  if (rec.sentences.has(i)) return false;
+  rec.sentences.set(i, data);
+  return true;
+}
+
+/** The reply's length so far: the largest video_seconds any of its sentences carried. */
+export function replySeconds(rec) {
+  let s = 0;
+  rec.sentences.forEach((d) => { s = Math.max(s, Number(d.video_seconds) || 0); });
+  return s;
+}
+
+/**
+ * What is heard when the face stops at ``startAt`` seconds (undefined: none of it was seen):
+ * [{data, startAt}] for the sentence it stopped in, from where it stopped, then every later one
+ * whole, in order.  A sentence starts where the one before it ended (that one's video_seconds).
+ */
+export function sentencesFrom(rec, startAt) {
+  const out = [];
+  let begin = 0;
+  [...rec.sentences.keys()].sort((a, b) => a - b).forEach((i) => {
+    const d = rec.sentences.get(i);
+    const end = Number(d.video_seconds) || begin;
+    if (!(startAt > 0) || end > startAt) {
+      out.push({data: d, startAt: startAt > begin ? startAt - begin : undefined});
+    }
+    begin = end;
+  });
+  return out;
 }
