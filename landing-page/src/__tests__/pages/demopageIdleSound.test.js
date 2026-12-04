@@ -1,11 +1,11 @@
 /**
- * The idle face's own sound.  Owner 12-02: "we can add some sounds so that the agnet need not be fully
- * idle in idle video"; "just create an audio with some sighs and feeble audio and replace the silent
- * audio that gets sent" (HARTOS makes the idle clip over quiet breathing and sighs).  It is the agent's
- * own sound, like its speech (hevolve-66e6 12-02): played unmuted, off when the speaker is off, and
- * never under the agent's own voice; the always-open mic does not mute it (owner 12-02: "mic is
- * supposed to be always open").  Demopage is too large to render in a unit test, so the piece is cut
- * out of Demopage.js and run as written, the way the other Demopage tests do.
+ * The idle face is silent.  Owner 12-04: "the idle videos sound cplayback shd be muted while the
+ * actual streaming playback shd be non muted and normal", then "right now i hear the breathing silent
+ * audio" (HARTOS makes the idle clip over quiet breathing and sighs, owner 12-02; the page unmuted it
+ * at each loop start).  The idle <video> is muted at each loop start and whenever the voice or the
+ * speaker change; a reply plays on the live player, unmuted (utils/liveAvatar).  Demopage is too large
+ * to render in a unit test, so the piece is cut out of Demopage.js and run as written, the way the
+ * other Demopage tests do.
  */
 import fs from 'fs';
 import path from 'path';
@@ -23,7 +23,7 @@ function cut(start, end) {
 }
 
 const EFFECT_START = '  useEffect(() => {\n    applyIdleSound(false);';
-const APPLY = cut('  const applyIdleSound = (atLoopStart) => {', `\n${EFFECT_START}`);
+const APPLY = cut('  const applyIdleSound = () => {', `\n${EFFECT_START}`);
 
 /** A <video>: muted as rendered; ``blocksUnmute`` is a browser that pauses an element unmuted
  * without a click (Chrome's autoplay rule). */
@@ -54,10 +54,10 @@ function apply(v, {idle = true, ttsEnabled = true, agentVoiceOn = false,
 }
 
 describe("the idle face's own sound", () => {
-  it('is heard from the start of a loop', () => {
-    const v = video();
+  it('is never heard: a loop start with the speaker on and no voice leaves it muted, and it keeps moving', () => {
+    const v = video({muted: false}); // whatever it was left at
     apply(v)(true);
-    expect(v.muted).toBe(false);
+    expect(v.muted).toBe(true);
     expect(v.paused).toBe(false);
   });
 
@@ -67,13 +67,13 @@ describe("the idle face's own sound", () => {
     expect(v.muted).toBe(true);
   });
 
-  it('after the voice it comes back from the next loop start, never mid-sigh', () => {
+  it('stays silent after the voice too: no loop start brings it back', () => {
     const v = video();
     const applyIdleSound = apply(v);
     applyIdleSound(false);
     expect(v.muted).toBe(true);
     applyIdleSound(true);
-    expect(v.muted).toBe(false);
+    expect(v.muted).toBe(true);
   });
 
   it('is off while the speaker is off, like the agent\'s speech', () => {
@@ -82,6 +82,15 @@ describe("the idle face's own sound", () => {
     applyIdleSound(false);
     expect(v.muted).toBe(true);
     applyIdleSound(true);
+    expect(v.muted).toBe(true);
+  });
+
+  // Owner 12-04: "the idle videos sound cplayback shd be muted while the actual streaming playback shd
+  // be non muted and normal".  With the reply's face on its own layer (#129) the idle clip keeps
+  // looping under it; a loop that restarts while the reply streams stays silent.
+  it('an idle loop that restarts under a streaming reply stays muted', () => {
+    const v = video();
+    apply(v, {agentVoiceOn: true})(true);
     expect(v.muted).toBe(true);
   });
 
@@ -98,8 +107,8 @@ describe("the idle face's own sound", () => {
     expect(w.muted).toBe(true);
   });
 
-  it('a browser that will not unmute without a click keeps the idle face moving, muted, and tries '
-    + 'again only after a click (review of 2a90aba0 F2: it looped unmute-pause-play)', () => {
+  it("never unmutes, so a browser's autoplay rule never pauses the idle face (review of 2a90aba0 F2: "
+    + 'the unmute looped unmute-pause-play)', () => {
     const v = video({blocksUnmute: true});
     const clicks = [];
     const doc = {addEventListener: (ev, fn) => { if (ev === 'click') clicks.push(fn); }};
@@ -108,13 +117,8 @@ describe("the idle face's own sound", () => {
     applyIdleSound(true);
     expect(v.muted).toBe(true);
     expect(v.paused).toBe(false);
-    expect(v.plays).toBe(1);
-    expect(clicks.length).toBe(1);
-    clicks[0](); // the person clicks: the browser now lets the page unmute
-    v.blocksUnmute = false;
-    v.onplay = null;
-    applyIdleSound(true); // the next loop start
-    expect(v.muted).toBe(false);
+    expect(v.plays).toBe(0);
+    expect(clicks.length).toBe(0);
   });
 
   it('both idle <video>s apply it at each loop start; the voice or the speaker apply it at once', () => {

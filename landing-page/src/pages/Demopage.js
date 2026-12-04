@@ -5393,32 +5393,16 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   if (ttsActiveRef.current && !agentVoiceOn) agentVoiceEndedAtRef.current = Date.now();
   ttsActiveRef.current = agentVoiceOn;
 
-  // The idle face's own sound (owner 12-02: "replace the silent audio that gets sent"; HARTOS makes
-  // the idle clip over quiet breathing and sighs).  It is the agent's own sound, like its speech
-  // (hevolve-66e6 12-02): heard while the speaker is on, never under the agent's voice (one sound at
-  // a time, owner 11-30), and not muted by the always-open mic.  The voice or the speaker turning
-  // it off mutes it at once; it is heard again from the start of the clip's next loop, never
-  // mid-sigh.  A live reply on the element is the live player's (utils/liveAvatar).  A browser that
-  // will not unmute without a click pauses the element: then it is muted again, keeps moving, and
-  // is not tried again until the person clicks (playPushedTts's refused-play pattern; review of
-  // 2a90aba0 F2: retrying on the replay's own 'play' looped, 8,223 times in 5 s in Chrome).
-  const idleUnmuteRefusedRef = useRef(false);
-  const applyIdleSound = (atLoopStart) => {
+  // The idle face is silent.  Owner 12-04: "the idle videos sound cplayback shd be muted while the
+  // actual streaming playback shd be non muted and normal", then "right now i hear the breathing
+  // silent audio" (HARTOS makes the idle clip over quiet breathing and sighs, owner 12-02; this
+  // unmuted it at each loop start).  It is muted at each loop start and whenever the voice or the
+  // speaker change, so no browser's autoplay rule ever pauses it.  A live reply on the element is
+  // the live player's, unmuted (utils/liveAvatar).
+  const applyIdleSound = () => {
     const v = videoRef.current;
     if (!v || !isIdleVideo(videoUrl)) return;
-    if (!ttsEnabled || agentVoiceOn) {
-      v.muted = true;
-      return;
-    }
-    if (!atLoopStart || !v.muted || idleUnmuteRefusedRef.current) return;
-    v.muted = false;
-    if (v.paused) {
-      idleUnmuteRefusedRef.current = true;
-      v.muted = true;
-      v.play().catch(() => {});
-      document.addEventListener('click', () => { idleUnmuteRefusedRef.current = false; },
-        {once: true});
-    }
+    v.muted = true;
   };
   useEffect(() => {
     applyIdleSound(false);
