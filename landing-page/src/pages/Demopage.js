@@ -2178,9 +2178,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // the agent's record (_stamp_agent_face); a face agent opens in video.
         ...(fromForm && seed.teacher_avatar_id
           ? { teacher_avatar_id: seed.teacher_avatar_id } : {}),
-        // Public or private, as the form chose: named on each creation turn too.
+        // Public or private, as the form chose: named on each creation turn too.  The mark says
+        // the creator chose it here (a list row's is_public is a default, never a choice).
         ...(fromForm && typeof seed.is_public === 'boolean'
-          ? { is_public: seed.is_public } : {}),
+          ? { is_public: seed.is_public, _publicChosen: true } : {}),
       };
 
       if (currentAgent?.prompt_id && messages.length > 0) {
@@ -4998,8 +4999,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               ...((mediaMode === 'video' || turnAgent?.create_agent) && turnAgent?.teacher_avatar_id
                 ? { teacher_avatar_id: turnAgent.teacher_avatar_id } : {}),
               // The creator's public/private choice, on creation turns only (HARTOS keeps
-              // it on the agent's record and sends it with the agent to central).
+              // it on the agent's record and sends it with the agent to central).  Public only
+              // when the create form chose it: a central or local list row still in Creation
+              // Mode carries is_public True by DEFAULT, and sent, central served that agent to
+              // every account (review rv_22c3 F1 of 22c32b191).  A row's False is private either
+              // way and still goes.
               ...(turnAgent?.create_agent && typeof turnAgent?.is_public === 'boolean'
+                && (turnAgent._publicChosen || turnAgent.is_public === false)
                 ? { is_public: turnAgent.is_public } : {}),
               create_agent: turnAgent?.create_agent || false,
               autonomous_creation: turnAgent?.autonomous_creation || false,
