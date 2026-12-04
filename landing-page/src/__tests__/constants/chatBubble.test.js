@@ -89,8 +89,9 @@ describe('isOtherTurnEnvelope: whose turn an envelope belongs to', () => {
 test('every envelope reader in the main window consults the one rule', () => {
   // Source guard: Demopage cannot be rendered cheaply in jsdom.  The Status
   // and Thinking branches must each ask isOtherTurnEnvelope with the RAW id
-  // and the live ref (the clip player asks through ttsGuards.
-  // shouldPlayPushedClip, guarded in utils/__tests__/demopagePerTurnRequestId),
+  // and the live ref (whose clip plays is ttsGuards.shouldPlayPushedClip,
+  // which does not use this rule; its wiring is guarded in
+  // utils/__tests__/demopagePerTurnRequestId),
   // and none may compare request ids by hand: a second copy of the rule is
   // how the daemon case was missed before (a fresh window, no turn yet, let
   // daemon traces into the conversation).
@@ -108,7 +109,7 @@ test('every envelope reader in the main window consults the one rule', () => {
   expect(src.slice(thinking, thinking + 1500))
     .toMatch(/if \(isOtherTurnEnvelope\(parsed\.request_id, currentReqId\)\) \{/);
   const rules = src.match(/isOtherTurnEnvelope\(/g) || [];
-  expect(rules.length).toBe(2); // the two trace branches; the player goes through ttsGuards
+  expect(rules.length).toBe(2); // the two trace branches; the clip player does not use this rule
   expect(src).not.toMatch(/request_id !== requestIdRef\.current/);
   expect(src).not.toMatch(/!== cur(rent)?ReqId\)/);
 });

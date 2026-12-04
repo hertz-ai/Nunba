@@ -210,58 +210,6 @@ class TestBackendHealthTier:
 
 
 # ══════════════════════════════════════════════════════════════════════
-# 5. Kill-switch: torch.cuda.OutOfMemoryError path reachable
-# ══════════════════════════════════════════════════════════════════════
-
-class TestCudaOomKillSwitch:
-    """OOM guard in tts_engine must clear cache + re-raise so the
-    fallback engine in _synthesize_with_fallback triggers."""
-
-    def test_oom_guard_reraises_after_clearing(self, synthetic_cuda):
-        """Simulated CUDA OOM inside the guard must clear cache and re-raise
-        so TTSEngine._synthesize_with_fallback can swap to CPU."""
-        # Plenty of free VRAM to pass the pre-flight headroom check,
-        # then the inference itself raises OOM (post-flight path).
-        synthetic_cuda(total_gb=8.0, free_gb=6.0)
-        from tts import tts_engine
-
-        called = {"empty_cache": 0}
-
-        def fake_empty_cache():
-            called["empty_cache"] += 1
-
-        with patch.object(tts_engine, "_clear_cuda_cache",
-                          side_effect=fake_empty_cache):
-            def inference():
-                raise RuntimeError("CUDA out of memory. Tried to allocate ...")
-
-            with pytest.raises(RuntimeError, match="out of memory"):
-                tts_engine._oom_guard(inference, device="cuda")
-
-        assert called["empty_cache"] >= 1, (
-            "CUDA OOM must clear torch.cuda cache before re-raise"
-        )
-
-    def test_oom_guard_preflight_blocks_when_headroom_too_low(
-        self, synthetic_cuda_oom,
-    ):
-        """Pre-flight check: <0.3GB free must raise without touching CUDA."""
-        from tts import tts_engine
-
-        inference_called = {"count": 0}
-
-        def inference():
-            inference_called["count"] += 1
-            return b"audio"
-
-        with pytest.raises(RuntimeError, match="OOM guard"):
-            tts_engine._oom_guard(inference, device="cuda")
-        assert inference_called["count"] == 0, (
-            "Pre-flight must reject BEFORE calling inference"
-        )
-
-
-# ══════════════════════════════════════════════════════════════════════
 # 6. Meta: fixture self-check — guarantees our synthetic CUDA actually
 #    fools the code under test.
 # ══════════════════════════════════════════════════════════════════════

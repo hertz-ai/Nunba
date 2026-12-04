@@ -122,6 +122,46 @@ def _no_real_voice_venvs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_background_cut(monkeypatch):
+    """An avatar a test uploads is never handed to the real background model.
+
+    /upload/image cuts the background away through HARTOS's model
+    (integrations/vision/bg_remove, #122).  For real, that asks model setup
+    for 176 MB of weights and, once they are on the machine, loads and runs
+    the network on every test upload, so what a test stores would depend on
+    the machine.  Here no cut-out comes back, and the photo is stored as
+    sent; a test of the cut gives its own remover.
+    """
+    try:
+        from integrations.vision import bg_remove
+        monkeypatch.setattr(bg_remove, 'remove_background', lambda src: None)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gender_question(request, monkeypatch):
+    """An avatar a test uploads is never shown to the real image model.
+
+    After answering, /upload/image asks the image model on a background
+    thread whether the face is a man's or a woman's (#128,
+    upload_routes._learn_avatar_gender).  For real, that is a request to
+    whatever LLM this machine runs, so here the question is never asked.  A
+    module that tests the question sets REAL_GENDER_QUESTION = True and gives
+    its own model.
+    """
+    if not getattr(request.module, 'REAL_GENDER_QUESTION', False):
+        try:
+            from routes import upload_routes
+            monkeypatch.setattr(upload_routes, '_learn_avatar_gender',
+                                lambda path, avatar_id: None, raising=False)
+        except Exception:
+            pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _private_weights_cache(tmp_path, monkeypatch):
     """Point setup's weights cache at this test's tmp dir unless the test
     gave a home folder of its own.

@@ -150,7 +150,9 @@ class TestLlamaLoader(unittest.TestCase):
         with patch('llama.llama_config.LlamaConfig', return_value=mock_config):
             result = self.loader.load(_make_entry(), run_mode='gpu')
         self.assertTrue(result)
-        self.assertEqual(mock_config.config['use_gpu'], True)
+        # The mode reaches the spawn as said (D3); set_run_mode writes use_gpu
+        # from it (tests/test_a_chat_model_mode_has_one_flag_set.py).
+        mock_config.set_run_mode.assert_called_once_with('gpu')
         self.assertEqual(mock_config.config['llm_mode'], 'local')
         self.assertEqual(mock_config.config['selected_model_index'], 2)
         mock_config._save_config.assert_called_once()
@@ -166,7 +168,7 @@ class TestLlamaLoader(unittest.TestCase):
         with patch('llama.llama_config.LlamaConfig', return_value=mock_config):
             result = self.loader.load(_make_entry(), run_mode='cpu')
         self.assertTrue(result)
-        self.assertEqual(mock_config.config['use_gpu'], False)
+        mock_config.set_run_mode.assert_called_once_with('cpu')
 
     @patch('models.orchestrator.LlamaLoader._resolve_preset_and_index')
     def test_load_no_preset_returns_false(self, mock_resolve):
