@@ -239,6 +239,42 @@ function engineText(doc) {
 }
 
 /**
+ * Whose piece a Checkers square holds: 'red', 'black' or 'empty'.
+ *
+ * Classified by hue rather than by an exact string. The men are
+ * rgb(229,57,53) and rgb(51,51,51), but a crowned king need not paint itself
+ * the same shade, and matching exact colours would quietly stop seeing a
+ * piece the moment it is promoted.
+ *
+ * The square may BE the piece. The cell list holds the innermost clickable
+ * element, so on an occupied square that can be the piece itself rather than
+ * a cell wrapping one -- reading only children[0] then reports every square
+ * as empty, which is what left the board frozen at five pieces a side.
+ */
+function occupantOf(cell, win) {
+  const kindOf = (bg) => {
+    const m = /rgb\((\d+), (\d+), (\d+)\)/.exec(bg || '');
+    if (!m) return null;
+    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    if (r > 140 && g < 120 && b < 120) return 'red';
+    if (r < 90 && g < 90 && b < 90) return 'black';
+    return null;
+  };
+  const own = kindOf(win.getComputedStyle(cell.el).backgroundColor);
+  if (own) return own;
+  for (const kid of cell.el.children) {
+    const k = kindOf(win.getComputedStyle(kid).backgroundColor);
+    if (k) return k;
+  }
+  return 'empty';
+}
+
+/** One character per square: r, b or . — enough to tell if the board moved. */
+function occupancySig(cell, win) {
+  return { red: 'r', black: 'b', empty: '.' }[occupantOf(cell, win)];
+}
+
+/**
  * Pick a legal Checkers move for Red, reading the board off the screen.
  *
  * Clicking a source and then its diagonals cannot finish this game. Random
@@ -263,67 +299,22 @@ function engineText(doc) {
  * 47068212498) the board sat at Red 6, Black 4, on Red's turn, with one
  * candidate, unchanged for 573 rounds until the 600 s budget ran out.
  */
-/** One character per square: r, b or . — enough to tell if the board moved. */
-function occupancySig(cell, win) {
-  const kindOf = (bg) => {
-    const m = /rgb\((\d+), (\d+), (\d+)\)/.exec(bg || '');
-    if (!m) return null;
-    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    if (r > 140 && g < 120 && b < 120) return 'r';
-    if (r < 90 && g < 90 && b < 90) return 'b';
-    return null;
-  };
-  const own = kindOf(win.getComputedStyle(cell.el).backgroundColor);
-  if (own) return own;
-  for (const kid of cell.el.children) {
-    const k = kindOf(win.getComputedStyle(kid).backgroundColor);
-    if (k) return k;
-  }
-  return '.';
-}
-
 function chooseCheckersMove(rc, win) {
   const at = (r, c) => rc.find((x) => x.row === r && x.col === c);
-
-  // Classify by hue rather than by an exact string. The men are
-  // rgb(229,57,53) and rgb(51,51,51), but a crowned king need not paint itself
-  // the same shade, and matching exact colours would quietly stop seeing a
-  // piece the moment it is promoted.
-  const kindOf = (bg) => {
-    const m = /rgb\((\d+), (\d+), (\d+)\)/.exec(bg || '');
-    if (!m) return null;
-    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    if (r > 140 && g < 120 && b < 120) return 'red';
-    if (r < 90 && g < 90 && b < 90) return 'black';
-    return null;
-  };
-
-  // The square may BE the piece. This list holds the innermost clickable
-  // element, so on an occupied square that can be the piece itself rather than
-  // a cell wrapping one -- reading only children[0] then reports every square
-  // as empty, which is what left the board frozen at five pieces a side.
-  const occupantOf = (cell) => {
-    if (!cell) return 'off';
-    const own = kindOf(win.getComputedStyle(cell.el).backgroundColor);
-    if (own) return own;
-    for (const kid of cell.el.children) {
-      const k = kindOf(win.getComputedStyle(kid).backgroundColor);
-      if (k) return k;
-    }
-    return 'empty';
-  };
+  // Off the board is neither a piece nor a square to land on.
+  const occupant = (cell) => (cell ? occupantOf(cell, win) : 'off');
 
   const captures = [];
   const quiet = [];
   rc.forEach((cell) => {
-    if (occupantOf(cell) !== 'red') return;
+    if (occupant(cell) !== 'red') return;
     [-1, 1].forEach((dr) => {
       [-1, 1].forEach((dc) => {
         const step = at(cell.row + dr, cell.col + dc);
         const land = at(cell.row + 2 * dr, cell.col + 2 * dc);
-        if (occupantOf(step) === 'black' && occupantOf(land) === 'empty') {
+        if (occupant(step) === 'black' && occupant(land) === 'empty') {
           captures.push([cell, land]);
-        } else if (occupantOf(step) === 'empty') {
+        } else if (occupant(step) === 'empty') {
           // Forward first: a man can only go that way, and a king can do both.
           if (dr === -1) quiet.unshift([cell, step]);
           else quiet.push([cell, step]);
@@ -353,10 +344,10 @@ describe('Every game is driven to completion', () => {
     // it; boards need enough turns for a real game against the bot; Pong and
     // Endless Runner are simply the slowest arcade games to reach a death.
     const budgetMs = g.id === 'match3' ? 200000
-      // Checkers is simply a long game: 12 pieces a side, and once kings
-      // appear it can run much further. Screenshots show the driver playing a
-      // genuine game down to ~6 pieces a side with a king crowned, so what it
-      // needed was time to reach a terminal position, not different moves.
+      // Checkers is a long game: 12 pieces a side, and once kings appear it
+      // can run much further. Time alone did not finish it, though: the
+      // chooser also had to offer the quiet moves behind an illegal "capture"
+      // (see chooseCheckersMove).
       : g.id === 'checkers' ? 600000
       : g.kind === 'board' ? 200000
       : g.kind === 'word' ? 150000
@@ -808,22 +799,22 @@ describe('Every game is driven to completion', () => {
                     }
                     // Try several candidates per round, not one.
                     //
-                    // Some of what this generates is not legal: a man offered
-                    // a backward square, or a quiet move while a capture the
-                    // reader missed is forced. Playing exactly one candidate a
-                    // round means an unlucky pick stalls the game — measured,
-                    // a won position of seven against three sat unchanged for
-                    // 1,190 rounds. A rejected move costs two clicks and
-                    // changes nothing, so it is cheap to keep trying.
+                    // Some of what the chooser offers is not legal: it cannot
+                    // tell a man from a king, so a man is offered a backward
+                    // step or a backward "capture", and quiet moves are listed
+                    // even while a capture is forced. Playing exactly one
+                    // candidate a round means an unlucky pick stalls the game
+                    // — measured, a won position of seven against three sat
+                    // unchanged for 1,190 rounds. A rejected move costs two
+                    // clicks and changes nothing, so it is cheap to keep
+                    // trying.
+                    //
                     // If the position has not moved for a few rounds, stop
-                    // sampling and play EVERY candidate. The generator can be
-                    // wrong about legality — a man offered a backward square,
-                    // or a quiet move while a capture it did not see is forced
-                    // — and in the endgame there may be exactly one legal move
-                    // on the board. Sampling four a round then left won
-                    // positions (seven against three, five against five)
-                    // untouched for over a thousand rounds. A rejected move
-                    // costs two clicks and changes nothing.
+                    // sampling and play EVERY candidate: in the endgame there
+                    // may be exactly one legal move on the board, and
+                    // sampling four a round left won positions (seven against
+                    // three, five against five) untouched for over a thousand
+                    // rounds.
                     const sig = rc.map((c) => occupancySig(c, doc.defaultView)).join('');
                     if (sig === lastBoardSig) {
                       stuckRounds += 1;
@@ -854,92 +845,9 @@ describe('Every game is driven to completion', () => {
                       if (t) targets.push(t);
                     });
 
-                  // Click the source, then only pay for destinations if that
-                  // source actually selected something. Checkers has 12 movable
-                  // pieces among 40 clickable squares, so most sources are
-                  // dead — spending the whole round's clicks on their
-                  // destinations wasted the budget on squares that could never
-                  // move. Checking the board's own markup after the source
-                  // click makes the search several times faster.
-                  // Only Checkers moves in two steps (pick a piece, then a
-                  // square). Reversi and Mancala are SINGLE-CLICK games where
-                  // the source click IS the move, so skipping their follow-up
-                  // clicks on an unchanged board threw away legal moves —
-                  // Reversi had been completing and stopped the moment this
-                  // check was applied to it.
+                  // Reversi and Mancala are single-click games: the source
+                  // click IS the move, so every target is clicked each round.
                   const src0 = targets[0];
-                  const before = root.innerHTML;
-
-                  if (g.id === 'checkers') {
-                    // Let the GAME name the legal destinations, and play a whole
-                    // board pass per round.
-                    //
-                    // Selecting a piece makes CheckersBoard mark its legal
-                    // squares (it computes them with its own getValidMoves), so
-                    // the cells whose markup changes after a source click ARE
-                    // the legal moves — verified: selecting a red piece lights
-                    // 1-3 squares, and clicking one flips the turn and changes
-                    // the piece counts.
-                    //
-                    // One source per round was the problem: only about a third
-                    // of squares hold a movable red piece, so most rounds made
-                    // no move at all and a full game never fitted in the
-                    // budget. Sweeping every square each round plays many moves
-                    // per round instead.
-                    // Re-read the cells before EVERY source click.
-                    //
-                    // Each move re-renders the board and replaces these
-                    // elements, so a list captured once goes stale part-way
-                    // through the pass — and getBoundingClientRect() on a
-                    // detached node returns zeros, sending every later click to
-                    // (0,0). That is why the game advanced a few moves and then
-                    // appeared frozen: the same defect as the word-search
-                    // sweep, in a different game.
-                    const liveCells = () => {
-                      const all = Array.from(root.querySelectorAll('*')).filter((d) => {
-                        const k = Object.keys(d).find((x) => x.startsWith('__reactProps$'));
-                        return k && typeof d[k].onClick === 'function';
-                      });
-                      return all
-                        .filter((d) => !all.some((o) => o !== d && d.contains(o)))
-                        .filter((d) => {
-                          const r = d.getBoundingClientRect();
-                          return r.width > 8 && r.height > 8 && r.top >= 0;
-                        });
-                    };
-
-                    leaves.forEach((_ignored, idx) => {
-                      chain = chain.then(() => {
-                        const cur = liveCells();
-                        const cellEl = cur[idx];
-                        if (!cellEl) return null;
-                        const snap = cur.map((el) => el.outerHTML);
-                        const b = cellEl.getBoundingClientRect();
-                        if (!b.width) return null;
-                        return clickApp(map, b.left + b.width / 2, b.top + b.height / 2)
-                          .then(() => {
-                            const after = liveCells();
-                            const lit = after
-                              .map((el, i) => ({ el, i }))
-                              .filter(({ el, i }) => el.outerHTML !== snap[i] && i !== idx);
-                            if (!lit.length) return null;
-                            // Prefer a jump. Captures take material off the
-                            // board, which is what drives a game toward an
-                            // ending; always taking the first highlighted
-                            // square converges very slowly. Cells run 8 to a
-                            // row, so a jump lands 16 indices away.
-                            const jump = lit.find(({ i }) => Math.abs(i - idx) >= 15);
-                            const target = (jump || lit[0]).el;
-                            const t = target.getBoundingClientRect();
-                            if (!t.width) return null;
-                            return clickApp(map, t.left + t.width / 2,
-                                                 t.top + t.height / 2);
-                          });
-                      });
-                    });
-                    return chain.then(() => cy.wait(400, { log: false })).then(() => false);
-                  }
-
                   chain = chain.then(() => clickApp(map,
                     src0.r.left + src0.r.width / 2, src0.r.top + src0.r.height / 2));
                   chain = chain.then(() => {
