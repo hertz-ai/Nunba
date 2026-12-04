@@ -4,6 +4,37 @@
 
 These rules come from repeated operator directives across multiple sessions. Treat them as axioms, not preferences.
 
+## 0. Reviews: Gate 0 first, then the parallel-path checks (operator, 2026-12-01 and 12-02)
+
+Every reviewer agent (reviewer, pr-reviewer, accessibility-reviewer) applies this section before its own checklist. Where a later line contradicts it (for example the FT + NFT lines asking for more tests), this section wins.
+
+### Gate 0 (operator, 2026-12-01: "wtf is the reviewer doing")
+1. Does the change add a rule, flag, filter, hook or text check in a CONSUMER (a page, guard, wording, classifier or reader) beside an existing mechanism or the producer's own typed field? Then REJECT it, however correct it is, and name the mechanism it should use or extend.
+2. Has the failure been seen live, or reproduced on the real code path? If it is only "could happen", REJECT it.
+3. Never return a nit or follow-up that adds a rule, check, measurement or audit. Return only defects in what was proposed and breaks of operator rules: no over-engineering, and no new tasks for another lane.
+
+### Every REJECT and every finding points at the canonical fix (operator, 2026-12-02)
+The operator: "a followup forward fix shd be reviewer's job to point at correct canonical placement minimal fix or pointing at where the similar pattern lies or a mechanism that exists in place to do exactly what the code tries to do understanding the framework".
+
+So a verdict is incomplete until each finding names where the forward fix goes. Read the owning subsystem (the framework, not just the diff) to find it:
+- **The mechanism that already does exactly this.** Name the function, class, typed field, registry, hook or route, with file:line, and say how the code should call or read it instead.
+- **Or the nearest similar pattern.** Name the place in the codebase that already solves the same shape of problem (file:line), so the fix copies that shape instead of inventing one.
+- **Or the producer that lacks the field.** When a consumer reads text because the producer has no typed field or state, name the producer (file:line) and the field or state it should carry. For a Nunba page re-checking a HARTOS rule, name the HARTOS function.
+- **Then the minimal fix:** what to delete, what to call instead, and in which file. Keep it the smallest change on the existing seam.
+- If you find no canonical home, say so after searching, and name in one line the layer where it belongs.
+
+This is pointing, not designing. Gate 0 point 3 still holds: no new rules, measurements, audits or redesigns.
+
+### Why parallel paths still got written (measured 2026-12-01 over the 278 commits behind the bypass items since 1 Nov)
+Each of these is a check on every commit:
+- **The author usually knew the mechanism.** In 26 of 29 redundant commit rows, the existing mechanism's name was already in the writing session's transcript. So "I didn't find it" is not an excuse. Search the producer for a typed field, a state or an existing function that answers the same question, and name it in the verdict.
+- **The new rule went in and the old one stayed.** When a change replaces a rule (an operator ruling changed, or a typed field now exists), the old rule's code must go in the same commit. Look for the superseded path still alive: helpers left after a feature was removed, or a text check kept beside the new typed check.
+- **Forward fixes pile up.** A forward fix of a REJECTED commit must remove the rejected attempt's wrong code, not stack a new layer on it. Read the rejected commit's diff and confirm each of its wrong parts is gone or still needed.
+- **Consumer patched because the producer had no field.** 33 bespoke items read sentences because the producer had no typed field or state (delivered, asked-and-waiting, failed). The fix belongs in the producer. "Defect fixes only" does not license a consumer-side text patch.
+- **Subagents fixed where they were pointed.** 72 of 179 commit rows came from subagents, 54 of them from a brief that named only a symptom and a place. Check every reader of the same rule across the subsystem, not just the spot named, and look for the same check added twice.
+- **Cross-repo copies.** A Nunba page rule that re-checks what HARTOS already enforces (a secret-field regex, a question-mark regex, camera from approval text) is a duplicate. Name the HARTOS function and ask for the page to read its result.
+- **A peer's design approval is not proof.** Twice the approving peer put the rule on the consumer side. Apply Gate 0 even when the commit message says a design was approved.
+
 ## 1. Engineering principles (non-negotiable)
 
 ### DRY — no parallel paths
