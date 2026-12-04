@@ -259,6 +259,11 @@ function InlineAgentCard({message, setMessages}) {
   );
 }
 
+// Whether a message is drawn above the conversation, not in its place: the
+// setup progress cards (why: the draw order in ChatMessageList below).
+// Demopage's chat follow skips them too (chatEnd, #82/#111).
+export const drawnAbove = (message) => message.type === 'setup_progress';
+
 const ChatMessageList = ({
   messages,
   setMessages,
@@ -311,8 +316,7 @@ const ChatMessageList = ({
   // with the reply text and adds no other reply.  Moved up, the answer and
   // its Auto Setup button sat above the whole history and the last thing on
   // screen was the person's own question (review of da19a7f9).  It stays
-  // under its question.
-  const drawnAbove = (message) => message.type === 'setup_progress';
+  // under its question.  (drawnAbove, above the component.)
   const indexed = messages.map((message, index) => [message, index]);
   const drawOrder = [
     ...indexed.filter(([message]) => drawnAbove(message)),
