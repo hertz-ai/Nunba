@@ -112,7 +112,7 @@ describe('Habit Features', () => {
 
     it('has no wake-word toggle (the mic is always open)', () => {
       // Wait for the bar itself, then look for the toggle.
-      cy.get('button[title="Memories"]', { timeout: 300000 }).should('exist');
+      cy.get('button[title="Memories"]', { timeout: 30000 }).should('exist');
       cy.get('button[title*="Hey Nunba"]').should('not.exist');
     });
   });
