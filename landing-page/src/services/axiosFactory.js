@@ -36,6 +36,19 @@ function _getClearTokenWriter() {
   return _clearAccessTokenForExpiry;
 }
 
+// The path the error banner is told about (and keys its dedup on).
+function _pathOf(config) {
+  return (config?.baseURL || '') + (config?.url || '');
+}
+
+// #112 (owner: the floating window repeated "Network glitch"): paths whose
+// last request got no answer at all (status 0: a timeout, no connection) and
+// have not answered since.  The banner's 5 s dedup cannot span a 30 s poll
+// (SocialContext's unread poll), so every tick of one outage said it again.
+// A path says it once per outage; any answer on it, an HTTP error too, ends
+// the outage.  One set for every client on this page.
+const _unansweredPaths = new Set();
+
 export function createApiClient(
   baseURL,
   {timeout = 15000, handle401 = true, cache = true} = {}
@@ -119,6 +132,8 @@ export function createApiClient(
   instance.interceptors.response.use(
     (response) => {
       const data = response.data;
+      // An answer on this path ends its no-answer outage (#112).
+      _unansweredPaths.delete(_pathOf(response.config));
 
       if (cache) {
         const config = response.config || {};
@@ -193,8 +208,17 @@ export function createApiClient(
           const silenced = Array.isArray(silent)
             ? silent.some((s) => Number(s) === status)
             : Boolean(silent);
-          if (!silenced) {
-            const url = (error.config.baseURL || '') + (error.config.url || '');
+          const url = _pathOf(error.config);
+          // #112: no answer (status 0) is said once per outage of its path;
+          // an HTTP error is an answer, so it ends that outage.
+          let saidThisOutage = false;
+          if (status !== 0) {
+            _unansweredPaths.delete(url);
+          } else if (!silenced) {
+            saidThisOutage = _unansweredPaths.has(url);
+            _unansweredPaths.add(url);
+          }
+          if (!silenced && !saidThisOutage) {
             const method = String(error.config.method || 'get').toUpperCase();
             window.dispatchEvent(new CustomEvent('hevolve:api-error', {
               detail: {status, path: url, method},
