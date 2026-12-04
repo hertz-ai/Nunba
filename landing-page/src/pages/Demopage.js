@@ -37,6 +37,7 @@ import { classifyError, getBackoff, startTurn, mintHeardTurn, promoteHeardTurn, 
 import { shouldSpeakLocalReply, isDraftReply, hasServerAudioPayload, shouldPlayPushedClip, speaksPushedText, initialTtsEnabled } from '../utils/ttsGuards';
 import {
   startLiveAvatar, stopLiveAvatar, replyFace, addSentence, replySeconds, sentencesFrom,
+  faceShown, faceHidden, faceFaded,
 } from '../utils/liveAvatar';
 import { afterVideoError, idleLinkOf, sameMediaUrl } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
@@ -277,6 +278,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const [pdffileUrl, setpdfFileUrl] = useState(null);
   const [pdfFile, setPdfFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState();
+  // The reply's face on its own layer over the idle clip (#129): {url, shown} | null, moved only by
+  // utils/liveAvatar's faceShown/faceHidden/faceFaded.  The idle clip keeps playing underneath.
+  const [liveFace, setLiveFace] = useState(null);
+  const liveVideoRef = useRef(null);
 
   const [currentThinkingId, setCurrentThinkingId] = useState(null);
   const [thinkingStartTime, setThinkingStartTime] = useState(null);
@@ -2080,6 +2085,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // A live avatar reply lives in the video element this change replaces (its onStop
     // clears the speaking state); the mode's own video choice below then applies.
     stopLiveAvatar();
+    // Its layer goes at once (#129 review M1): the new mode may not render the layer, so its
+    // fade-out would never end and a face agent with no idle clip would lose its voice orb.
+    setLiveFace(null);
 
     if (newMode === 'text') {
       // Text mode: stop all media
@@ -2103,7 +2111,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     } else if (newMode === 'video') {
       // Full video mode: restore THIS agent's idle face, by the one pick (utils/idleFace).  Not the
       // idleVideoUrl state: in the commit that opens another agent it still holds the last one's.
-      // An open agent with no clip yet shows none (its portrait), never the page's default agent's
+      // An open agent with no clip yet shows none (the voice orb), never the page's default agent's
       // (owner 12-02: Einstein, opened in video, played another agent's idle clip).
       const idleLink = idleLinkOf(currentAgent || agentData, failedIdleUrlsRef.current);
       if (idleLink) {
@@ -2381,17 +2389,19 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       if (liveAvatarRef.current === live) liveAvatarRef.current = null;
       faceEnded(id, {stopped: true});
       setIsPlayingResponse(false);
-      setVideoUrl(idleVideoUrlRef.current || null);
+      setLiveFace((f) => faceHidden(f, live.url));
     };
     liveAvatarRef.current = live;
     setIsPlayingResponse(true);
-    setVideoUrl(live.url);
+    // Its own layer, see-through until its first frame plays: the idle clip keeps playing under
+    // it, so the wait for the first frames is never a blank (#129).
+    setLiveFace({url: live.url, shown: false});
     // The element must take the stream soon; if it never does, the message is heard.
     setTimeout(() => {
       if (!live.attached && live.active && liveAvatarRef.current === live) {
         live.stop();
         liveAvatarRef.current = null;
-        setVideoUrl(idleVideoUrlRef.current || null);
+        setLiveFace((f) => faceHidden(f, live.url));
         live.fallback();
       }
     }, 2500);
@@ -2432,42 +2442,44 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
     playPushedTts(data);
   }, [playPushedTts, startFace]);
+  const liveFaceUrl = liveFace ? liveFace.url : null;
   useEffect(() => {
     const live = liveAvatarRef.current;
-    if (live && !live.attached && videoUrl === live.url && videoRef.current) {
+    if (live && !live.attached && liveFaceUrl === live.url && liveVideoRef.current) {
       const done = () => {
         if (liveAvatarRef.current === live) liveAvatarRef.current = null;
         setIsPlayingResponse(false);
+        // The face fades out over the idle clip, which never stopped (#129).
+        setLiveFace((f) => faceHidden(f, live.url));
       };
-      live.attach(videoRef.current, {
-        onEnd: ({natural, playedS, cut} = {}) => {
+      live.attach(liveVideoRef.current, {
+        onEnd: ({playedS, cut} = {}) => {
           done();
-          // Ended early (no 'ended' event): handleMediaEnded will not bring the idle face back.
-          if (!natural || cut) setVideoUrl(idleVideoUrlRef.current || null);
           if (cut) {
             // The stream stopped before the reply did (the model evicted or failed mid-reply):
             // the rest of it is heard from where the face stopped (critic review, 29 Nov).
             live.fallback(playedS);
             return;
           }
+          // The reply's text shows whole (formatted), as when its face's end ran the page's
+          // handleMediaEnded on the shared element before #129.
+          setAnimatingMessageIndex(null);
           faceEnded(live.requestId); // the turn's next message, if one is waiting
         },
         onFail: () => {
-          // Nothing of it could play: back to the idle face, and the message is heard.
+          // Nothing of it could play: the idle face is still there, and the message is heard.
           done();
-          setVideoUrl(idleVideoUrlRef.current || null);
           live.fallback();
         },
         onStop: () => {
           // Stopped (barge-in, speaker off, a new reply, a switch): not speaking any more,
-          // and the face goes back to idle instead of freezing mid-word.
+          // and the face fades back to idle instead of freezing mid-word.
           done();
-          setVideoUrl(idleVideoUrlRef.current || null);
           faceEnded(live.requestId, {stopped: true});
         },
       });
     }
-  }, [videoUrl]);
+  }, [liveFaceUrl]);
   // Leaving the page stops a live reply (and its generation on the server).
   useEffect(() => () => stopLiveAvatar(), []);
 
@@ -3589,17 +3601,16 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   };
 
   const handleVideoError = (e) => {
-    // A live avatar reply handles its own errors (utils/liveAvatar falls back to the audio).
+    // A live avatar reply plays on its own layer and handles its own errors (utils/liveAvatar
+    // falls back to the audio, #129); this element holds the idle clip or a reply's clip.
     // Nothing is hidden for good any more: that left video mode with no face for every later
-    // reply (owner 27 Nov).  A failed idle face falls back to the portrait and is not retried;
+    // reply (owner 27 Nov).  A failed idle face falls back to the voice orb and is not retried;
     // a failed clip goes back to the idle face (utils/idleFace).
     const next = afterVideoError({
       failedSrc: e.target.src,
       idleUrl: idleVideoUrlRef.current,
-      liveUrl: liveAvatarRef.current ? liveAvatarRef.current.url : null,
       failedIdle: failedIdleUrlsRef.current,
     });
-    if (next.ignore) return;
     if (next.clearIdle) setIdleVideoUrl(null);
     setVideoUrl(next.videoUrl);
   };
@@ -3636,10 +3647,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       if (targetIdleUrl && mediaMode === 'video') {
         logger.log('🎥 Setting idle video:', targetIdleUrl);
         setTimeout(() => {
-          // A face's end already started the turn's next face on this element (a reply
-          // spoken sentence by sentence, each sentence its own face: HARTOS a36deb8d4):
-          // the idle clip must not take its src, or that sentence falls back to audio.
-          if (liveAvatarRef.current) return;
+          // A live face plays on its own layer (#129), so the idle clip restarts under it too:
+          // the face then fades out onto a moving idle clip, not a frozen frame.
           setVideoUrl(targetIdleUrl);
 
           if (videoRef.current) {
@@ -4637,10 +4646,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const handleLoadedMetadata = (event) => {
     if (videoRef.current) {
-      setDuration(videoRef.current.duration);
-      // A live avatar reply decides itself when to play (utils/liveAvatar: only once what
-      // is buffered covers the rest of the reply).
-      if (liveAvatarRef.current && videoUrl === liveAvatarRef.current.url) return;
+      const el = videoRef.current;
+      // The idle clip restarts under a live face (#129): its few seconds are not the reply's
+      // length, which the subtitle types over.  (A live face plays on its own layer, never here.)
+      if (!sameMediaUrl(el.currentSrc || el.src, idleVideoUrlRef.current)) setDuration(el.duration);
       handlePlay();
     }
   };
@@ -5981,7 +5990,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           video silently hid the VoiceVisualizer.  Now
                           videoUrl is only consulted INSIDE the video
                           branch as the data to render. */}
-                      {mediaMode === 'video' && videoUrl ? (
+                      {mediaMode === 'video' && (videoUrl || liveFace) ? (
+                        <>
+                        {videoUrl && (
                         <video
                           src={videoUrl}
                           width={getVideoWidthforMobile()}
@@ -6000,27 +6011,41 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           onEnded={handleMediaEnded}
                           onError={handleVideoError}
                         />
+                        )}
+                        {liveFace && (
+                          /* The reply's face (#129): its own layer over the idle clip, in the same
+                             box; utils/liveAvatar owns its play, sound and end.  It fades in at its
+                             first frame and out at its end, so no switch is a cut or a gap. */
+                          <video
+                            ref={liveVideoRef}
+                            src={liveFace.url}
+                            width={getVideoWidthforMobile()}
+                            className={`${
+                              window.innerWidth <= 768
+                                ? 'absolute top-0 '
+                                : 'absolute bottom-44 right-5 '
+                            } object-contain rounded-lg transition-opacity duration-300 ${
+                              liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
+                            playsInline
+                            controlsList="nodownload noplaybackrate"
+                            controls={false}
+                            onPlaying={() => setLiveFace(faceShown)}
+                            onTransitionEnd={() => setLiveFace(faceFaded)}
+                          />
+                        )}
+                        </>
                       ) : mediaMode === 'video' ? (
                         /* Idle fallback: built-in/local agents carry NO filler
                            videos (fillers are a synced cloud-agent feature), so
                            videoUrl is null on /local and this branch used to
                            render nothing: an empty black column reported as
-                           "idle videos not loading" (2026-06-10). Show the agent
-                           portrait when available, else the voice orb.
-                           The built-in LOCAL_AGENTS/CLOUD_AGENTS expose their
-                           portrait as `avatar` (not `image_url`), while synced
-                           HARTOS agents use `image_url` — accept EITHER so the
-                           portrait shows for the default agent too, not just the
-                           orb. (Fix 2026-06-10: image_url-only check left every
-                           built-in agent on the bare orb.) */
+                           "idle videos not loading" (2026-06-10).  It shows the
+                           voice orb: owner 12-04, "it shd either be idle video if
+                           video avatar agent or idle voice wtf is this image" -
+                           never a still picture (a built-in's stock portrait,
+                           /static/media/local-bot.png, also 404'd in build #25
+                           and showed as a broken image). */
                         <div className="absolute top-0 inset-x-0 h-full flex justify-center items-center">
-                          {(currentAgent?.image_url || currentAgent?.avatar) ? (
-                            <img
-                              src={currentAgent.image_url || currentAgent.avatar}
-                              alt={currentAgent?.name || 'agent'}
-                              className="max-h-[80%] max-w-[70%] object-contain rounded-2xl opacity-90 animate-fade-in"
-                            />
-                          ) : (
                             <VoiceVisualizer
                               audioRef={audioRef}
                               isActive={isPlayingResponse || tts.isSpeaking}
@@ -6087,7 +6112,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                                  that path is bit-for-bit unchanged. */
                               idleGain={screenWidth <= 768 ? 1 : 1.36}
                             />
-                          )}
                         </div>
                       ) : mediaMode === 'audio' ? (
                         <>
@@ -6181,8 +6205,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                       } w-full flex flex-col items-center justify-between gap-4`}
                     >
                       <>
-                        {videoUrl ? (
-                          <div className="w-full">
+                        {(videoUrl || liveFace) ? (
+                          <div className="w-full relative">
+                            {videoUrl && (
                             <video
                               src={videoUrl}
                               width={getVideoWidthforMobile()}
@@ -6202,6 +6227,27 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                               onEnded={handleMediaEnded}
                               onError={handleVideoError}
                             />
+                            )}
+                            {liveFace && (
+                              /* The reply's face over the idle clip (#129), in the same box. */
+                              <video
+                                ref={liveVideoRef}
+                                src={liveFace.url}
+                                width={getVideoWidthforMobile()}
+                                height="auto"
+                                className={`${videoUrl ? 'absolute inset-0 ' : ''}${
+                                  window.innerWidth <= 768
+                                    ? 'h-[15vh]'
+                                    : 'h-[40vh]'
+                                } w-full object-contain rounded-lg transition-opacity duration-300 ${
+                                  liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
+                                playsInline
+                                controlsList="nodownload noplaybackrate"
+                                controls={false}
+                                onPlaying={() => setLiveFace(faceShown)}
+                                onTransitionEnd={() => setLiveFace(faceFaded)}
+                              />
+                            )}
                           </div>
                         ) : audioUrl ? (
                           <div className="w-full">
@@ -6536,7 +6582,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   animatingMessageIndex={animatingMessageIndex}
                   duration={duration}
                   isTextMode={isTextMode}
-                  videoUrl={videoUrl}
+                  videoUrl={liveFace ? liveFace.url : videoUrl}
                   idleVideoUrl={idleVideoUrl}
                   progress={progress}
                   messagesEndRef={messagesEndRef}

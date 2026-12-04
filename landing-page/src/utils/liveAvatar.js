@@ -146,6 +146,7 @@ export function startLiveAvatar({streamUrl, seconds}) {
       v.autoplay = false;
       v.pause(); // the element's autoplay would start before the buffer rule allows
       v.muted = false; // the stream carries the reply's speech
+      v.volume = 1; // at normal volume (owner 12-04: "non muted and normal")
       const t0 = performance.now();
       let firstData = null;
       let refused = 0;
@@ -325,4 +326,30 @@ export function sentencesFrom(rec, startAt) {
     begin = end;
   });
   return out;
+}
+
+/*
+ * The reply-face layer (#129, owner 12-03: "no gap between playbACKS").  A reply's face plays on
+ * its own <video> over the idle clip, which keeps looping underneath; the page holds the layer as
+ * {url, shown} | null and moves it only through these three steps (setLiveFace(fn)).  While the face
+ * buffers the layer is see-through (shown false), so the idle clip is what the person sees: no gap.
+ */
+
+/** The face's first frame plays: the layer fades in. */
+export function faceShown(f) {
+  return f && !f.shown ? {url: f.url, shown: true} : f;
+}
+
+/**
+ * The face at ``url`` ended, failed or was stopped: a shown layer fades out (``hiding``) over the
+ * idle clip; one never shown goes at once.  Another face's end leaves the layer alone.
+ */
+export function faceHidden(f, url) {
+  if (!f || f.url !== url) return f;
+  return f.shown ? {url: f.url, shown: false, hiding: true} : null;
+}
+
+/** The layer's fade finished: a hiding face goes; a face that took the layer since stays. */
+export function faceFaded(f) {
+  return f && f.hiding ? null : f;
 }
