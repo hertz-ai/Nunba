@@ -233,20 +233,25 @@ def _register_nunba_populators(catalog: ModelCatalog):
     _populators_registered = True
 
 
-# Cache enforcement against the catalog's mutation counter so we don't
-# walk every entry on every get_catalog() call. ModelCatalog increments
-# a counter on register/update; we re-run only when it advances.
+# Cache enforcement so we don't walk every entry on every get_catalog()
+# call.  HARTOS's ModelCatalog has no mutation counter, so the guard keys on
+# the entry count: it re-runs only when that changes.
 _business_rules_enforced_at: int = -1
 
 
 def _enforce_nunba_business_rules(catalog: ModelCatalog) -> None:
     """Apply Nunba-owned business rules AFTER all populators have run.
 
-    HARTOS is upstream; its populators (e.g. MakeItTalk TTS, the 11
-    sherpa/faster-whisper STT variants) don't know Nunba's local-first
-    tagging convention. We normalise in a single pass rather than force
-    every HARTOS populator to import Nunba conventions. Invariant guarded
-    by `test_has_local_tag` against every exposed entry.
+    Two of them, behind one entry-count guard:
+
+    * Re-apply Nunba's media-gen overrides (populate_media_gen), which a
+      HARTOS built-in undoes on a fresh catalog; see the comment below.
+    * Tag every entry 'local'.  HARTOS is upstream; its populators (e.g.
+      MakeItTalk TTS, the 11 sherpa/faster-whisper STT variants) don't know
+      Nunba's local-first tagging convention.  We normalise in a single
+      pass rather than force every HARTOS populator to import Nunba
+      conventions.  Invariant guarded by `test_has_local_tag` against every
+      exposed entry.
     """
     global _business_rules_enforced_at
     version = getattr(catalog, '_mutation_count',
@@ -257,6 +262,18 @@ def _enforce_nunba_business_rules(catalog: ModelCatalog) -> None:
         version = len(catalog.list_all())
     if version == _business_rules_enforced_at:
         return
+    # populate_media_gen again, now that HARTOS's built-ins have run.  App
+    # populators run FIRST in populate_from_subsystems, and on a fresh
+    # catalogue HARTOS's _populate_audiogen_models then deletes every
+    # audio_gen-* row without capabilities -- the one Nunba just registered
+    # -- and registers its own narrower audio_gen-acestep.  Measured on an
+    # empty NUNBA_DATA_DIR: first boot tags ['local', 'audio_gen'], second
+    # boot adds 'music'/'generative' through populate_media_gen's override
+    # branch.  This run takes that branch on the first boot too.
+    # TODO(remove when HARTOS's _populate_audiogen_models skips the ids an
+    # app populator claimed in the same run, self._claimed_this_run): then
+    # Nunba's row survives the first boot and this second run is redundant.
+    populate_media_gen(catalog)
     for entry in catalog.list_all():
         tags = list(entry.tags or [])
         if 'local' not in tags:
