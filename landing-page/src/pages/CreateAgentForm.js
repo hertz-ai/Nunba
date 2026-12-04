@@ -103,15 +103,11 @@ const CreateAgentForm = ({onClose, onSubmit, userId}) => {
       // the page's own conversational creation, seeded with this form's name and
       // description and the face just uploaded, which HARTOS keeps on the agent's record.
       // It reaches central by that creation's own sync, as every desktop agent does.
-      // NOT CARRIED YET: voice_clone (the local creation has no field for it; a recording
-      // speaks through the face of the same request_id).
       onSubmit({
         fromCreateForm: true,
         name: agentName,
         prompt: prompt,
         is_public: isPublic,
-        media: teacherAvatarId ? 'video' : 'voice',
-        voice_clone: Boolean(voice),
         ...(teacherAvatarId ? {teacher_avatar_id: teacherAvatarId} : {}),
       });
 

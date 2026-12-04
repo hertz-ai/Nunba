@@ -7,8 +7,8 @@
  *   - a live talking-face reply handles its own errors (utils/liveAvatar falls back to its audio);
  *   - a failed IDLE video is remembered and not tried again until the next agent listing (no retry
  *     loop: the page returns to idle after every reply; a new listing may carry a clip made since),
- *     and the page shows the agent's portrait, exactly as for an agent that has no idle video;
- *   - any other clip that fails goes back to the idle face, or to the portrait when there is none.
+ *     and the page shows the voice orb, exactly as for an agent that has no idle video;
+ *   - any other clip that fails goes back to the idle face, or to the voice orb when there is none.
  */
 
 function absolute(url, base) {
@@ -30,13 +30,10 @@ export function isFailedIdle(url, failedIdle, base = window.location.href) {
 }
 
 /**
- * The page's next step after its <video> failed to load `failedSrc`:
- * {ignore: true} (a live reply's own stream) or {clearIdle, videoUrl}.
+ * The page's next step after its idle <video> failed to load `failedSrc`: {clearIdle, videoUrl}.
+ * A live reply plays on its own layer and handles its own errors (utils/liveAvatar, #129).
  */
-export function afterVideoError({failedSrc, idleUrl, liveUrl, failedIdle, base = window.location.href}) {
-  if (liveUrl && failedSrc === liveUrl) {
-    return {ignore: true};
-  }
+export function afterVideoError({failedSrc, idleUrl, failedIdle, base = window.location.href}) {
   if (idleUrl && sameMediaUrl(failedSrc, idleUrl, base)) {
     failedIdle.add(absolute(idleUrl, base));
     return {clearIdle: true, videoUrl: null};
