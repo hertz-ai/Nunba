@@ -255,7 +255,13 @@ function engineText(doc) {
  * nothing because the engine rejects it.
  *
  * Captures are forced in this game -- movePiece returns INVALID_MOVE for a
- * quiet move while any capture exists -- so captures are returned first.
+ * quiet move while any capture exists -- so captures are returned first, and
+ * the quiet moves after them, never instead of them. A man captures forward
+ * only, and the reader cannot tell a man from a king, so a red man with a
+ * black piece diagonally behind it reads as a capture the game refuses.
+ * Returning only the captures then hid every legal move: on CI (run
+ * 47068212498) the board sat at Red 6, Black 4, on Red's turn, with one
+ * candidate, unchanged for 573 rounds until the 600 s budget ran out.
  */
 /** One character per square: r, b or . — enough to tell if the board moved. */
 function occupancySig(cell, win) {
@@ -325,7 +331,7 @@ function chooseCheckersMove(rc, win) {
       });
     });
   });
-  return captures.length ? captures : quiet;
+  return captures.concat(quiet);
 }
 
 const results = {};
