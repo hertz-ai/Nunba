@@ -156,6 +156,27 @@ describe('ChatMessageList', () => {
     expect(bubble).toHaveStyle({color: '#FFFFFF'});
   });
 
+  // Owner 2026-11-30 19:34 IST / 2026-12-01 ("i still see Heard - not for me,
+  // i thought we already removed as per yesterday's discussion"): every final
+  // the open mic sends is the person's turn, like a typed message.  A row
+  // saved while HARTOS still judged open-mic speech keeps heard + heardReason;
+  // it is drawn as the person's own bubble.
+  it('a row the open mic heard renders as the person\'s own bubble: no "Heard - not for me", not muted', () => {
+    const {container} = renderList({
+      messages: [
+        {type: 'user', content: 'what is the weather', heard: true, heardReason: 'talking to the audience'},
+        {type: 'user', content: 'say ball'},
+      ],
+    });
+    expect(screen.queryByText(/not for me/i)).not.toBeInTheDocument();
+    expect(container.querySelector('[title="talking to the audience"]')).toBeNull();
+    const bubbles = container.querySelectorAll('.rounded-lg.p-6');
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles[0].style.opacity).toBe('');
+    expect(bubbles[0].style.opacity).toBe(bubbles[1].style.opacity);
+    expect(bubbles[0]).toHaveTextContent(/^what is the weather$/);
+  });
+
   it('applies slide-in-right animation for user messages', () => {
     const {container} = renderList({
       messages: [{type: 'user', content: 'Test'}],
