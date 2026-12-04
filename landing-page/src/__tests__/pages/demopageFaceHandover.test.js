@@ -5,7 +5,8 @@
  * setting the element's src.  In those 200 ms the face's own end (utils/liveAvatar onEnd -> faceEnded
  * -> the turn's queue) has already started the next sentence's face on the same element; overwriting
  * its src cut it, and that sentence fell back to audio: every other sentence lost its face (read
- * 2026-12-03, hevolve-66e6 asked).  The idle clip now comes back only when no face holds the element.
+ * 2026-12-03, hevolve-66e6 asked).  #121 made a reply one face, and #129 moved the face to its own
+ * layer over the idle clip: the idle element never holds a face, so it simply restarts when it ends.
  * Demopage is too large to render in a unit test, so the handler is cut out of Demopage.js and run as
  * written, the way the other Demopage tests do.
  */
@@ -63,17 +64,17 @@ describe("a face's end hands the element to the turn's next face", () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  it("the next sentence's face started in the 200 ms keeps the element", () => {
-    const liveAvatarRef = {current: null};
-    const {handleMediaEnded, el, calls} = page(liveAvatarRef);
-    handleMediaEnded();
-    // liveAvatar's own 'ended' -> faceEnded -> the turn's queue starts the next face
-    liveAvatarRef.current = {url: 'blob:face-2'};
-    el.src = 'blob:face-2';
+  // #129: a live face plays on its own layer over the idle clip (the idle element is never handed
+  // to a face), so the old guard that skipped the idle clip's restart while a face was live now only
+  // froze the idle clip under the face (it has no `loop`): the face faded out onto a still frame.
+  it('an idle clip that ends under a live face restarts, so the face fades back onto it moving', () => {
+    const {handleMediaEnded, el, calls} = page({current: {url: 'blob:face-2'}});
+    el.src = new URL(IDLE, window.location.href).href;
+    handleMediaEnded({target: el});
     jest.advanceTimersByTime(250);
-    expect(el.src).toBe('blob:face-2');
-    expect(el.loads).toBe(0);
-    expect(calls.videoUrl).not.toContain(IDLE);
+    expect(el.loads).toBe(1);
+    expect(el.src).toBe(IDLE);
+    expect(calls.playing).toEqual([]); // the reply under way is not ended by the idle clip
   });
 
   it('with no face after it, the idle clip comes back as before', () => {
@@ -106,5 +107,42 @@ describe("the idle clip's own loop end is not the end of a reply", () => {
     const {handleMediaEnded, el, calls} = page({current: null});
     handleMediaEnded({target: el}); // el.src is the reply's face stream
     expect(calls.playing).toEqual([false]);
+  });
+});
+
+// #129 (g): the idle clip now restarts under a live face (above), and each restart loads its
+// metadata again.  The subtitle's typing time is the reply's (its estimate when it came, or its
+// audio's length); the idle clip's few seconds overwrote it on every loop.  The idle clip still plays.
+describe("the idle clip's metadata is not the reply's length", () => {
+  const LOADED = cut('  const handleLoadedMetadata = (', '\n  const handleLoadedMetadataaudio');
+
+  function loaded(src) {
+    const calls = {duration: [], plays: 0};
+    const el = {duration: 4.2, src, currentSrc: src};
+    const scope = {
+      videoRef: {current: el},
+      setDuration: (d) => calls.duration.push(d),
+      handlePlay: () => { calls.plays += 1; },
+      idleVideoUrlRef: {current: IDLE},
+      sameMediaUrl,
+    };
+    const names = Object.keys(scope);
+    // eslint-disable-next-line no-new-func
+    const fn = new Function(...names, `${LOADED}\nreturn handleLoadedMetadata;`)(
+      ...names.map((n) => scope[n]));
+    fn({target: el});
+    return calls;
+  }
+
+  it("the idle clip's restart leaves the subtitle's time alone and still plays", () => {
+    const calls = loaded(new URL(IDLE, window.location.href).href);
+    expect(calls.duration).toEqual([]);
+    expect(calls.plays).toBe(1);
+  });
+
+  it("a reply's own video still sets the subtitle's time", () => {
+    const calls = loaded('https://cdn.example/reply-7.mp4');
+    expect(calls.duration).toEqual([4.2]);
+    expect(calls.plays).toBe(1);
   });
 });

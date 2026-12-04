@@ -30,13 +30,10 @@ export function isFailedIdle(url, failedIdle, base = window.location.href) {
 }
 
 /**
- * The page's next step after its <video> failed to load `failedSrc`:
- * {ignore: true} (a live reply's own stream) or {clearIdle, videoUrl}.
+ * The page's next step after its idle <video> failed to load `failedSrc`: {clearIdle, videoUrl}.
+ * A live reply plays on its own layer and handles its own errors (utils/liveAvatar, #129).
  */
-export function afterVideoError({failedSrc, idleUrl, liveUrl, failedIdle, base = window.location.href}) {
-  if (liveUrl && failedSrc === liveUrl) {
-    return {ignore: true};
-  }
+export function afterVideoError({failedSrc, idleUrl, failedIdle, base = window.location.href}) {
   if (idleUrl && sameMediaUrl(failedSrc, idleUrl, base)) {
     failedIdle.add(absolute(idleUrl, base));
     return {clearIdle: true, videoUrl: null};

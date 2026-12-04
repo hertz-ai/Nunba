@@ -33,11 +33,12 @@ function cut(startText, endText) {
 const FACE_AND_REPLY = cut('  const startFace = useCallback((data, stream) => {',
   '  }, [playPushedTts, startFace]);');
 const ATTACH = cut('  useEffect(() => {\n    const live = liveAvatarRef.current;',
-  '  }, [videoUrl]);');
+  '  }, [liveFaceUrl]);');
 
 const player = require('../../services/ttsClipPlayer');
 const guards = require('../../utils/ttsGuards');
-const {replyFace, addSentence, replySeconds, sentencesFrom} = require('../../utils/liveAvatar');
+const {replyFace, addSentence, replySeconds, sentencesFrom,
+  faceShown, faceHidden, faceFaded} = require('../../utils/liveAvatar');
 const {rememberOwnTurn} = require('../../utils/chatRetry');
 
 const TURN = 'desk-face-turn';
@@ -68,7 +69,11 @@ function page() {
     liveAvatarRef: {current: null},
     idleVideoUrlRef: {current: '/idle.mp4'},
   };
-  let videoUrl = null;
+  // The idle element plays the idle clip; a reply's face plays on its own layer over it (#129).
+  let videoUrl = '/idle.mp4';
+  const videoUrlSets = []; // every link the page put on the idle element
+  let liveFace = null;     // the reply-face layer: {url, shown} | null
+  const liveEl = {};       // the layer's own <video>
   const scope = {
     useCallback: (fn) => fn,
     useEffect: (fn) => fn(),
@@ -77,7 +82,7 @@ function page() {
         url: `blob:${streamUrl}`, stream: streamUrl, attached: false, active: true, cbs: null,
         grows: [],
         grow(seconds) { this.grows.push(seconds); },
-        attach(v, cbs) { this.attached = true; this.cbs = cbs; },
+        attach(v, cbs) { this.attached = true; this.cbs = cbs; this.el = v; },
         stop() { this.active = false; if (this.cbs && this.cbs.onStop) this.cbs.onStop(); },
       };
       faces.push(live);
@@ -89,14 +94,16 @@ function page() {
       player.playTtsClip(el, data.generated_audio_url, {requestId: data.request_id});
     },
     shouldPlayPushedClip: guards.shouldPlayPushedClip,
-    replyFace, addSentence, replySeconds, sentencesFrom,
+    replyFace, addSentence, replySeconds, sentencesFrom, faceShown, faceHidden, faceFaded,
     getTtsAudioElement: () => el,
     queueForTurn: player.queueForTurn,
     faceCameFor: player.faceCameFor,
     faceStarted: player.faceStarted,
     faceEnded: player.faceEnded,
     setIsPlayingResponse: () => {},
-    setVideoUrl: (u) => { videoUrl = u; },
+    setVideoUrl: (u) => { videoUrl = u; videoUrlSets.push(u); },
+    setLiveFace: (u) => { liveFace = typeof u === 'function' ? u(liveFace) : u; },
+    setAnimatingMessageIndex: () => {},
     setTimeout: () => 0,
     console: {log: () => {}},
     ...refs,
@@ -106,10 +113,16 @@ function page() {
   const build = new Function(...names, `${FACE_AND_REPLY}\nreturn {startFace, playReply};`);
   const {playReply} = build(...names.map((n) => scope[n]));
   // eslint-disable-next-line no-new-func
-  const attachFn = new Function(...names, 'videoUrl', 'videoRef', ATTACH);
-  const attach = () => attachFn(...names.map((n) => scope[n]), videoUrl, {current: {}});
+  const attachFn = new Function(...names, 'liveFaceUrl', 'liveVideoRef', ATTACH);
+  const attach = () => attachFn(...names.map((n) => scope[n]), liveFace ? liveFace.url : null,
+    {current: liveEl});
   return {
-    el, faces, heard, clips, refs,
+    el, faces, heard, clips, refs, liveEl, videoUrlSets,
+    idleLink: () => videoUrl,
+    layer: () => liveFace,
+    // The layer's own <video> events (Demopage's onPlaying / onTransitionEnd on it).
+    layerPlays() { liveFace = faceShown(liveFace); },
+    layerFaded() { liveFace = faceFaded(liveFace); },
     receive(id, stream, audio = `/tts/audio/${id}.wav`) {
       playReply({request_id: id, generated_video_url: stream, generated_audio_url: audio});
       attach(); // React runs the effect when videoUrl changes
@@ -252,4 +265,61 @@ test('sentences that came while the face waited its turn are in it when it start
   p.faceEnds(0);
   expect(p.faces.map((f) => f.stream)).toEqual(['/face/1', '/face/reply']);
   expect(p.faces[1].grows).toEqual([5]);
+});
+
+// #129 (owner 12-03): "the video end start are abrupt while switching from idle to playback and
+// vice versa ... no gap between playbACKS".  A reply's face plays on its own layer over the idle clip;
+// the idle element is never handed to a face, so it never goes blank waiting for the face's first
+// frames and never reloads from frame 0 when the face ends.
+describe("a reply's face plays on its own layer over the idle clip (#129)", () => {
+  test('the face takes its own layer, and the idle link is never replaced', () => {
+    const p = page();
+    p.receive(`${TURN}-intermediate-1`, '/face/1');
+    expect(p.faces).toHaveLength(1);
+    expect(p.faces[0].attached).toBe(true);
+    expect(p.faces[0].el).toBe(p.liveEl);
+    expect(p.layer()).toEqual({url: p.faces[0].url, shown: false}); // see-through while it buffers
+    expect(p.videoUrlSets).toEqual([]);
+    expect(p.idleLink()).toBe('/idle.mp4');
+  });
+
+  test('it fades in at its first frame, out at its end, and the idle clip never stopped', () => {
+    const p = page();
+    p.receive(`${TURN}-intermediate-1`, '/face/1');
+    p.layerPlays();
+    expect(p.layer().shown).toBe(true);
+    p.faceEnds(0);
+    expect(p.layer()).toEqual({url: p.faces[0].url, shown: false, hiding: true}); // fading out
+    p.layerFaded();
+    expect(p.layer()).toBe(null);
+    expect(p.videoUrlSets).toEqual([]);
+  });
+
+  test('stopped by the person: the face fades out over the idle clip, no reload', () => {
+    const p = page();
+    p.receive(`${TURN}-intermediate-1`, '/face/1');
+    p.layerPlays();
+    p.faceStoppedByPerson(0);
+    expect(p.layer().shown).toBe(false);
+    expect(p.videoUrlSets).toEqual([]);
+  });
+
+  test('a face that fails before its first frame leaves at once and the message is heard', () => {
+    const p = page();
+    p.receive(`${TURN}-intermediate-1`, '/face/1');
+    p.faces[0].cbs.onFail();
+    expect(p.layer()).toBe(null);
+    expect(p.heard).toContain(`${TURN}-intermediate-1`);
+    expect(p.videoUrlSets).toEqual([]);
+  });
+});
+
+// #129 code review M1: a mode change mid-reply stops the face, and the new mode may not render
+// the layer, so its fade-out would never end; the layer goes at once with the stop.
+test('a mode change mid-reply removes the face layer at once', () => {
+  const MODE = cut('  const changeMediaMode = (newMode', "    if (newMode === 'text') {");
+  const stopAt = MODE.indexOf('stopLiveAvatar();');
+  const clearAt = MODE.indexOf('setLiveFace(null);');
+  expect(stopAt).toBeGreaterThan(0);
+  expect(clearAt).toBeGreaterThan(stopAt);
 });
