@@ -2,12 +2,13 @@
 import TypeWriterForSubtitle from './TypeWriterSubtitle';
 
 import hourglassAnimation from '../../assets/hourglass-lottie.json';
-import {OverlayContent, askClosedText, dismissAskEverywhere} from '../../components/AgentOverlay/AgentOverlay';
+import {OverlayContent, askClosedText, closedWithAnswer, dismissAskEverywhere} from '../../components/AgentOverlay/AgentOverlay';
 import RelativeTime from '../../components/Common/RelativeTime';
+import {CONSENT_ANSWER_TYPES, answerCoversAsk} from '../../constants/consentAsks';
+import realtimeService from '../../services/realtimeService';
 import {isReplyMessage} from '../../utils/chatRetry';
 import {timeOf} from '../../utils/mergeRestoredMessages';
 import {formatTier} from '../../utils/tier';
-import {HEARD_NOT_FOR_ME} from '../../hooks/useSpeechRecognition';
 
 import Lottie from 'lottie-react';
 import {FileText} from 'lucide-react';
@@ -207,6 +208,57 @@ function ElapsedTimer({active}) {
  *  - onDeleteMessage    Callback to delete/cancel a message
  *  - setCodeContent     Callback to display code in the code viewer
  */
+// An agent's card as a message in this chat (AgentOverlay hands it over with
+// cardsInChat; owner 2026-12-01: cards live in the chat, not over it).  Drawn
+// by the overlay's own renderer.  Its state is the row's (`cardState`, saved
+// with the chat, so a reload keeps it: rv_36c0 on 17a3d4e2, F2):
+//  - 'done': answered (a consent granted or declined, a decision, a form or
+//    files sent, a post confirmed: the card's close says so, ANSWERED), or
+//    a consent answered anywhere; it says so instead of offering its buttons.
+//  - 'put_off': closed with no answer ("Not now", Cancel, the close).  It is
+//    not "Answered here." (F1): the agent asking again reopens this row
+//    (AgentOverlay.chatMessagesAfterCard).
+function InlineAgentCard({message, setMessages}) {
+  const component = message.component;
+  const state = message.cardState;
+  const setState = (next) => {
+    if (!setMessages) return;
+    setMessages((prev) => prev.map((m) => (m === message ? {...m, cardState: next} : m)));
+  };
+  // A consent card answered anywhere (another device, or words in the chat:
+  // hevolve-66e6's #20-E) closes here too, on the overlay's own rule
+  // (constants/consentAsks.answerCoversAsk over the consent answer events).
+  // Only what this page answered says "Answered here." (rv_36c0 on 48e50aab,
+  // F1): one answered on another device, or covered by a revoke, is closed.
+  useEffect(() => {
+    if (state === 'done' || state === 'elsewhere' || !component
+        || component.type !== 'consent.request') return undefined;
+    const offs = CONSENT_ANSWER_TYPES.map((t) => realtimeService.on(t, (answer) => {
+      if (answerCoversAsk(answer, component)) setState('elsewhere');
+    }));
+    return () => offs.forEach((off) => { if (typeof off === 'function') off(); });
+  }, [component, state]);
+  if (state === 'done' || state === 'elsewhere') {
+    return (
+      <div data-testid="chat-card-done" style={{opacity: 0.75}}>
+        {component.title ? `${component.title}: ` : ''}
+        {askClosedText(state === 'done' ? 'here' : 'elsewhere')}
+      </div>
+    );
+  }
+  if (state === 'put_off') {
+    return (
+      <div data-testid="chat-card-put-off" style={{opacity: 0.6}}>
+        {component.title ? `${component.title}: ` : ''}Put off. It comes back here when asked again.
+      </div>
+    );
+  }
+  return (
+    <OverlayContent data={component} inChat
+      onDismiss={(how) => setState(closedWithAnswer(how) ? 'done' : 'put_off')} />
+  );
+}
+
 const ChatMessageList = ({
   messages,
   setMessages,
@@ -626,7 +678,7 @@ const ChatMessageList = ({
                 <>
                   {question.title && <div style={{fontWeight: 600, marginBottom: 4}}>{question.title}</div>}
                   <div style={{opacity: 0.75}}>
-                    {askClosedText(message.closed || (live && live.state), message.closedReason)}
+                    {askClosedText(message.closed || (live && live.state))}
                   </div>
                 </>
               )}
@@ -645,7 +697,7 @@ const ChatMessageList = ({
               className="rounded-lg p-6 shadow-sm animate-slide-in-left"
               style={{maxWidth: '100%', backgroundColor: '#212A31', color: '#FFFFFF'}}
             >
-              <OverlayContent data={message.component} />
+              <InlineAgentCard message={message} setMessages={setMessages} />
             </div>
           );
         }
@@ -659,8 +711,6 @@ const ChatMessageList = ({
                 backgroundColor:
                   message.type === 'user' ? '#EFEAAA' : '#212A31',
                 color: message.type === 'user' ? '#000000' : '#FFFFFF',
-                // Open-mic speech the agent judged not for it: kept, muted.
-                opacity: message.heard ? 0.6 : undefined,
                 animationDelay: `${Math.min(index * 30, 300)}ms`,
                 animationFillMode: 'both',
               }}
@@ -676,11 +726,6 @@ const ChatMessageList = ({
                   {message.type === 'user' && (
                     <div className="space-y-2">
                       <div>{message.content}</div>
-                      {message.heard && (
-                        <div className="text-xs font-normal" title={message.heardReason || undefined}>
-                          {HEARD_NOT_FOR_ME}
-                        </div>
-                      )}
 
                       {message.pdf && (
                         <div className="flex flex-col gap-2 mt-2">

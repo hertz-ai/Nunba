@@ -70,7 +70,7 @@ function chatPage({signedIn = true, guest = false} = {}) {
 }
 
 const SEED = {fromCreateForm: true, name: 'Maxwell', prompt: 'Explains electromagnetism as a story.',
-              is_public: false, media: 'video', voice_clone: false, teacher_avatar_id: 1000000017};
+              is_public: false, teacher_avatar_id: 1000000017};
 
 describe('the create form makes the agent here', () => {
   test('the page mounts the click handler as the form\'s submit', () => {
@@ -82,7 +82,7 @@ describe('the create form makes the agent here', () => {
     page.run(`${CLICK}\nreturn handleCreateAgentClick;`)(SEED);
     expect(page.open).toMatchObject({name: 'Maxwell', type: 'local', create_agent: true,
                                      agent_status: 'Creation Mode', teacher_avatar_id: 1000000017,
-                                     is_public: false});
+                                     is_public: false, _publicChosen: true});
     expect(page.input).toBe('Create an agent named "Maxwell". Explains electromagnetism as a story.');
     expect(page.formShown).toBe(false);
     expect(page.urls).toEqual([]); // nothing made on central, no page to go to yet
@@ -124,7 +124,7 @@ describe('the create form makes the agent here', () => {
   test('a seed with no face makes an agent with none', async () => {
     const page = chatPage();
     const {teacher_avatar_id, ...noFace} = SEED;
-    page.run(`${CLICK}\nreturn handleCreateAgentClick;`)({...noFace, media: 'voice'});
+    page.run(`${CLICK}\nreturn handleCreateAgentClick;`)(noFace);
     expect(page.open.create_agent).toBe(true);
     expect(page.open).not.toHaveProperty('teacher_avatar_id');
   });
@@ -182,9 +182,20 @@ describe("a turn names the agent's face", () => {
 
   test("a creation turn names the creator's public/private choice, and only a creation turn", () => {
     expect(fields('audio', {create_agent: true, is_public: false})).toEqual({is_public: false});
-    expect(fields('video', {create_agent: true, is_public: true, ...face}))
+    expect(fields('video', {create_agent: true, is_public: true, _publicChosen: true, ...face}))
       .toEqual({...face, is_public: true});
     expect(fields('video', {is_public: false, ...face})).toEqual(face); // a made agent's turn
     expect(fields('audio', {create_agent: true, is_public: 'no'})).toEqual({}); // not a choice
+  });
+
+  test("a list row's public default is never sent as the creator's choice (rv_22c3 F1 of #41)", () => {
+    // A central or local list row still in Creation Mode carries is_public True by default
+    // (Hevolve_Database Prompt.is_public; HARTOS /prompts reports no choice as public).  Sent, it
+    // was stamped on the record and central served that agent to every account (22c32b191).
+    expect(fields('audio', {create_agent: true, is_public: true})).toEqual({});
+    expect(fields('audio', {create_agent: true, is_public: true, _isLocal: true})).toEqual({});
+    // A row's False is private either way: still sent.
+    expect(fields('audio', {create_agent: true, is_public: false, _isLocal: true}))
+      .toEqual({is_public: false});
   });
 });

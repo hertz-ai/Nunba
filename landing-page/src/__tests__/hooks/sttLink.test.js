@@ -101,14 +101,21 @@ describe('openSttLink', () => {
     expect(order).toEqual(['config', 2, 3, 4]);
   });
 
-  test('finish asks for the last words and does not reconnect', () => {
+  test('finish asks for the last words, closes when the server says the flush is done, and does not reconnect', () => {
     const then = jest.fn();
-    const link = openSttLink('ws://x', {});
+    const onMessage = jest.fn();
+    const link = openSttLink('ws://x', {onMessage});
     sockets[0].open();
-    link.finish(500, then);
+    link.finish(then);
     expect(controls(sockets[0])).toContainEqual({control: 'final'});
-    jest.advanceTimersByTime(500);
+    // No client timer: the server bounds the flush.
+    jest.advanceTimersByTime(60000);
+    expect(then).not.toHaveBeenCalled();
+    expect(sockets[0].readyState).toBe(1);
+    sockets[0].onmessage({data: JSON.stringify({flushed: true})});
     expect(then).toHaveBeenCalledTimes(1);
+    expect(sockets[0].readyState).toBe(3);
+    expect(onMessage).not.toHaveBeenCalled();
     jest.advanceTimersByTime(60000);
     expect(sockets).toHaveLength(1);
   });

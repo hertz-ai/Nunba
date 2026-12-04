@@ -1366,8 +1366,12 @@ def tts_synthesize():
                 engine = get_tts_engine()
                 if engine and hasattr(engine, '_active_backend'):
                     backend = engine._active_backend
-                    device = 'gpu' if getattr(engine, '_prefer_gpu', False) else 'cpu'
-                    get_orchestrator().notify_loaded(ModelType.TTS, backend, device=device)
+                    # Where the voice says it spoke ('cuda', 'cpu'), never a
+                    # guess; HARTOS notify_loaded reads 'cuda' as the GPU.
+                    # Not said yet: nothing is reported.
+                    device = engine.speaks_on(backend)
+                    if device:
+                        get_orchestrator().notify_loaded(ModelType.TTS, backend, device=device)
             except Exception:
                 pass
             return send_file(
@@ -2140,11 +2144,12 @@ def voice_stt_stream_port():
 def voice_diarize():
     """
     POST /voice/diarize
-    Speaker diarization — REST batch wrapper that proxies to the
-    WebSocket diarization sidecar (port 8004).
-
-    For real-time use, connect directly to ws://localhost:8004.
-    This REST endpoint is for one-shot / pre-recorded audio analysis.
+    How many voices a clip holds, for one-shot / pre-recorded audio.
+    Counted by HARTOS's speech worker (speaker_turns.speaker_count, C3
+    12-02): Nemotron's offline call on the worker the open mic's speech
+    gate uses.  Until 12-02 this proxied to the pyannote sidecar's socket
+    (port 8004), which needs whisperx; the installed app does not ship it,
+    so every call answered 503.
 
     Expects multipart form upload with 'audio' file (WAV).
 
@@ -2165,47 +2170,20 @@ def voice_diarize():
         audio_file.save(tmp.name)
         tmp.close()
 
-        import asyncio
-
         import numpy as np
+        from integrations.audio import speaker_turns, voiceprint
 
-        # Read audio file
-        try:
-            import soundfile as sf
-            audio_data, sr = sf.read(tmp.name, dtype='int16')
-        except ImportError:
-            # Fallback: read raw WAV with wave module
-            import wave
-            with wave.open(tmp.name, 'rb') as wf:
-                sr = wf.getframerate()
-                frames = wf.readframes(wf.getnframes())
-                audio_data = np.frombuffer(frames, dtype=np.int16)
-
-        # Resample to 16kHz if needed (diarization server expects 16kHz mono)
-        if sr != 16000:
-            try:
-                from scipy.signal import resample
-                num_samples = int(len(audio_data) * 16000 / sr)
-                audio_data = resample(audio_data, num_samples).astype(np.int16)
-            except ImportError:
-                # Simple decimation fallback
-                ratio = sr // 16000
-                if ratio > 1:
-                    audio_data = audio_data[::ratio]
-
-        port = int(os.environ.get('HEVOLVE_DIARIZATION_PORT', 8004))
-
-        async def _diarize():
-            import websockets
-            async with websockets.connect(f'ws://localhost:{port}') as ws:
-                await ws.send(json.dumps({
-                    'user_id': 'rest_api_batch',
-                    'chunk': audio_data.tobytes().hex(),
-                }))
-                resp = await asyncio.wait_for(ws.recv(), timeout=30)
-                return json.loads(resp)
-
-        result = asyncio.run(_diarize())
+        # HARTOS's one clip reader (voiceprint.read_audio): any channel
+        # count mixed down, any rate at 16 kHz, any sample width (rv_c3
+        # N-R1); this route kept a reader of its own until 12-02.
+        samples = voiceprint.read_audio(tmp.name)
+        pcm = np.clip(np.round(samples * 32768.0), -32768, 32767).astype('<i2').tobytes()
+        voices = speaker_turns.speaker_count(pcm)
+        if voices is None:
+            # No mode of the worker runs here, or it gave no answer.
+            return jsonify({"success": False,
+                            "error": "the speech worker gave no answer"}), 503
+        result = {'no_of_speaker': voices, 'stop_mic': voices > 1}
 
         # Emit speaker diarization event
         try:
@@ -2256,9 +2234,12 @@ def voice_diarize():
 # two surfaces describe the same agent the same way.  ORIGIN_PEER is reserved,
 # not dead: /prompts has no peer fan-out yet (see task #457), and when it gains
 # one the label is already defined rather than invented at that call site.
-ORIGIN_LOCAL = 'local'   # runs on this machine (built-in or HARTOS-created)
+# The label is where the agent's RECORD comes from, not where its turn runs: a
+# central agent listed through HARTOS's merge is 'hive' though its turn may run
+# here (_chat_turn's _resolve_agent decides that, not this label or the row's type).
+ORIGIN_LOCAL = 'local'   # made on this machine (built-in or HARTOS-created)
 ORIGIN_PEER = 'peer'     # reserved: another node in the hive, not yet a source
-ORIGIN_HIVE = 'hive'     # cloud / hosted, not on this machine
+ORIGIN_HIVE = 'hive'     # central's list (cloud / hosted), not made on this machine
 
 LOCAL_AGENTS = [
     {
@@ -2733,11 +2714,16 @@ def get_prompts_route():
                         agent['available'] = True
                         if not agent.get('type'):
                             agent['type'] = 'local'
-                        # Created through HARTOS on THIS machine, so still
-                        # local by origin.  `type` cannot carry this: it is
-                        # forced to 'local' two lines up and also feeds
-                        # local_count/cloud_count below.
-                        agent['origin'] = ORIGIN_LOCAL
+                        # Where the agent lives, from the row's own source:
+                        # HARTOS merges central's list into this one and
+                        # marks central's rows 'cloud' (owner 12-02:
+                        # "central agents are not shown in nunba desktop";
+                        # every row wore the local badge).  Any other row
+                        # was made on THIS machine.  `type` cannot carry
+                        # this: it is forced to 'local' above, the chat turn
+                        # reads it, and it feeds local_count/cloud_count.
+                        agent['origin'] = (ORIGIN_HIVE if agent.get('source') == 'cloud'
+                                           else ORIGIN_LOCAL)
                         agents.append(agent)
                     logger.debug(f'Fetched {len(hartos_agents)} agents from HARTOS')
         except Exception as e:
@@ -3006,9 +2992,10 @@ def _run_chat_turn(data):
     intelligence_preference = data.get('intelligence_preference')
     if intelligence_preference not in ('local_only', 'auto', 'hive_preferred'):
         intelligence_preference = None
-    # open_mic: the page's always-on mic heard this, nobody clicked it.
-    # Forwarded to HARTOS, which decides from context whether the agent
-    # answers or stays silent (owner 2026-11-24: no keyword gate).
+    # open_mic: the page's always-on mic heard this, nobody clicked it.  It is
+    # a turn of the person's session like a typed message (owner 2026-11-30 /
+    # 12-01: no "is this for me?" judge).  Forwarded to HARTOS, which never
+    # answers an open-mic final "send the same message again".
     open_mic = data.get('open_mic') is True
     # Honor the body, then fall back to the canonical persisted reader — the
     # same shape as preferred_lang below.  The bare 'auto' default overrode a
@@ -3125,7 +3112,11 @@ def _run_chat_turn(data):
                     if _starting:
                         from core.ai_sensing import allowed as _sense_allowed
                         _starting = bool(_sense_allowed('camera'))
-                except Exception:
+                except Exception as _consent_err:
+                    # No wait then, as before; said, so a consent store that
+                    # cannot be read is seen (plan_1202 B5, F-D6-7).
+                    logger.warning(f"video turn: camera consent unreadable, not waiting "
+                                   f"for a first frame: {_consent_err!r}")
                     _starting = False
                 for _ in range(10 if _starting else 0):
                     time.sleep(0.15)
@@ -3551,10 +3542,13 @@ def _run_chat_turn(data):
             llm_missing = any(m['model_type'] == 'llm' for m in missing_models)
 
             if llm_missing:
-                # LLM not loaded — try auto_load before giving up
-                llm_entry_obj = orch.auto_load('llm')
-                if llm_entry_obj and llm_entry_obj.loaded:
-                    logger.info(f'LLM auto-loaded on first chat: {llm_entry_obj.id}')
+                # LLM not loaded — start the saved choice before giving up, as
+                # main.py's boot does (LlamaConfig.start_server: one place decides
+                # the main model; auto_load('llm') picked by free VRAM and saved
+                # that pick as the choice, #323 rv_323n)
+                from llama.llama_config import LlamaConfig
+                if LlamaConfig().start_server():
+                    logger.info('Main model started on first chat')
                     missing_models = [m for m in missing_models if m['model_type'] != 'llm']
                     llm_missing = False
 
@@ -3746,23 +3740,26 @@ def _run_chat_turn(data):
                     # buffer is now diag-only; not attached to HTTP responses.
                     return jsonify(error_response)
 
-                # An open-mic turn HARTOS judged not meant for the agent: the
-                # agent stays silent.  No reply, no TTS, and NOT the raw-llama
-                # fallback below, which would answer the room's words.  The
-                # agent's own verdict and its one-line reason go to the page,
-                # which shows the bubble as heard.
-                if open_mic and result.get('not_addressed'):
-                    logger.info(f'open-mic turn judged not addressed '
-                                f'(request_id={request_id}), no reply')
+                # A final HARTOS KEPT for the turn that is running: an
+                # acknowledgement, not an answer.  The agent answers the kept
+                # words when that turn ends.  So no reply, no TTS and NOT the
+                # raw-llama fallback below, which would answer the room's
+                # words with no agent behind them (rv_36c0 F1 on 524b01f7:
+                # a bare model answer, spoken in audio mode; "send your
+                # message again" with the engine down).  The page reads
+                # `kept` too: neither a failure nor the turn taking over.
+                if result.get('kept'):
+                    logger.info(f'final kept for the running turn '
+                                f'(request_id={request_id}), no reply yet')
                     return jsonify({
                         'text': '',
                         'agent_id': agent_id,
                         'agent_type': 'local',
                         'source': 'langchain_local',
                         'success': True,
-                        'addressed': False,
-                        'not_addressed': True,
+                        'kept': True,
                         'reason': result.get('reason') or '',
+                        'request_id': request_id,
                     })
 
                 response_text = result.get('text') or result.get('response')
@@ -3815,6 +3812,12 @@ def _run_chat_turn(data):
                         'node_tier': os.environ.get(
                             'HEVOLVE_NODE_TIER', 'flat'),
                     }
+                    # HARTOS's held reply (a message the running turn could
+                    # not keep: "...say it again once that answer arrives").
+                    # Its words carry no marker, so the page reads this mark
+                    # to keep the running turn current (HARTOS 781b4c432).
+                    if result.get('held'):
+                        response_json['held'] = True
                     # Boot window: the adapter refuses to let the generic
                     # fallback answer AS a named agent (8b60a24e) and returns
                     # loading:true + source='hartos_loading'.  Both are dropped
@@ -4249,10 +4252,17 @@ def _run_chat_turn(data):
             'Firing ensure_loaded_async + starting-up stub.'
         )
         try:
-            from models.orchestrator import get_orchestrator
-            get_orchestrator().ensure_loaded_async('llm', caller=f'chat:{user_id}')
+            # The saved choice, on its own thread so this answer goes out now,
+            # as main.py's boot starts it (LlamaConfig.start_server: one place
+            # decides the main model; ensure_loaded_async('llm') picked by free
+            # VRAM and saved that pick as the choice, #323 rv_323n).
+            import threading as _threading
+
+            from llama.llama_config import LlamaConfig
+            _threading.Thread(target=lambda: LlamaConfig().start_server(), daemon=True,
+                              name='main-model-start').start()
         except ImportError:
-            logger.warning('Orchestrator unavailable — cannot auto-start LLM')
+            logger.warning('LlamaConfig unavailable — cannot auto-start LLM')
         return jsonify({
             'text': (
                 "Starting the local AI engine for you now. "

@@ -8,7 +8,7 @@
  * 2. Memory API endpoints (recent, search, delete)
  * 3. Voice input (mic button exists)
  * 4. Camera capture (camera button exists)
- * 5. Wake word toggle (ear button exists)
+ * 5. No wake-word toggle (the mic is always open, no wake word; owner 12-03)
  * 6. Notification toast system
  */
 
@@ -108,9 +108,10 @@ describe('Habit Features', () => {
         .should('exist');
     });
 
-    it('has wake word toggle button', () => {
-      cy.get('button[title*="Hey Nunba"], button[title*="listening"]', { timeout: 300000 })
-        .should('exist');
+    it('has no wake-word toggle (the mic is always open)', () => {
+      // Wait for the bar itself, then look for the toggle.
+      cy.get('button[title="Memories"]', { timeout: 300000 }).should('exist');
+      cy.get('button[title*="Hey Nunba"]').should('not.exist');
     });
   });
 
