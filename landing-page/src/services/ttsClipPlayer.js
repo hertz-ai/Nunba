@@ -25,11 +25,18 @@
  * HARTOS's cache hands both the same file, so a url-only check dropped the
  * second (rv_voice F11).
  *
- * A message HARTOS said it would speak itself (`voiced`) is left to its clip;
- * when no clip has come for it within the page's audio race, the page says it
- * itself (claimForPage) and a clip that comes later for that message is not
- * played, so it is heard once either way (rv_voice gap c: a synth failure
- * after the message was marked voiced was silent everywhere).
+ * A message HARTOS said it would speak itself (`voiced`) is left to its own
+ * voice, on no clock (awaitVoice): its clips, or HARTOS telling the page that
+ * the message, or one sentence of it, is not said (voiceFailed, HARTOS
+ * _tts_synthesize_and_publish voiced).  A sentence told is said by the page in
+ * that clip's place, and the sentences after it play their own clips; the
+ * whole message told is said by the page (claimForPage), and a clip that
+ * comes later for it is not played, so it is heard once either way (rv_voice
+ * gap c: a synth failure after the message was marked voiced was silent
+ * everywhere).  With no push connection left to carry its clips, the page
+ * says what it still waits on (clipsUnreachable).  The page used to claim
+ * the message when a 5 s race ended, and so dropped clips that were only slow
+ * (live 12-03: sentences of 5.5 s and 12.4 s, both faces dropped).
  *
  * One turn's speech is one queue: its clips, its talking faces (each spoken
  * message of a video turn carries its own, played in the video element, not
@@ -55,6 +62,15 @@ let waiting = [];
 const arrived = new Map();   // message id -> a clip came for it
 const pageSpoke = new Map(); // message id -> the page said it itself
 const played = new Map();    // url + id -> when that clip started (dedup)
+// A message spoken sentence by sentence (HARTOS a36deb8d4) is open from a
+// sentence that is not its last until its final; a barge-in cuts the open
+// message being said (cutSpeakingTurn).
+const openIds = new Map();   // message id -> its last sentence seen is not final
+const cutIds = new Map();    // message id -> a barge-in cut it: no more of it is said
+// A voiced message the page waits on: message id -> {sayAll, say} (awaitVoice).
+const voiceWaits = new Map();
+// Tells that came before their message, kept until it is waited on.
+const toldEarly = new Map(); // message id -> [tell, ...]
 // The face playing now, {turn, id}; a step the turn is waiting on (the page's
 // own speech, until its promise settles); the element the queue runs on.
 let facePlaying = null;
@@ -66,6 +82,38 @@ function remember(marks, id, value = true) {
   marks.delete(id);
   marks.set(id, value);
   while (marks.size > MARKS_KEPT) marks.delete(marks.keys().next().value);
+}
+
+/**
+ * Whether a clip or face of message ``id`` belongs to a message a barge-in cut.  A later sentence
+ * of it does (sentence_index > 0), and its final ends the cut.  A new message under the same id
+ * -- sentence 0, or a whole bundle with no sentence -- ends the cut and is said: a background
+ * agent's fixed daemon_<goal> id speaks again at its next push, and a message whose final never
+ * comes (be54d6a25: a silent last sentence sends nothing) cuts nothing later.  A call with no
+ * ``place`` at all is the page's own saying of the cut message (its 5 s voiced hand-off), so it is
+ * cut too; a face of a whole bundle carries a place with no sentence, and is a new message
+ * (review of aabc143e F2).
+ */
+function isCut(id, place) {
+  if (!id || !cutIds.has(id)) return false;
+  if (!place) return true;
+  const i = place.sentenceIndex;
+  if (Number.isInteger(i) && i > 0) {
+    if (place.sentenceFinal) {
+      cutIds.delete(id);
+      openIds.delete(id);
+    }
+    return true;
+  }
+  cutIds.delete(id);
+  return false;
+}
+
+/** Note whether message ``id`` is open after this sentence (its last seen is not final). */
+function noteSentence(id, place) {
+  if (!id) return;
+  if (place.sentenceFinal) openIds.delete(id);
+  else remember(openIds, id);
 }
 
 function isPlaying(el) {
@@ -144,17 +192,26 @@ function start(el, url, hooks, turn, now, id = '') {
  *        (constants/chatBubble.turnIdOf, the send mark cut off) waits its turn.
  *        `startAt`: seconds into the clip to start from (a face that ended early).
  * @param {number} [now]              injectable clock (tests)
- * @returns {'played'|'queued'|'duplicate'|'spoken-by-page'|'no-element'|'no-url'}
+ * @returns {'played'|'queued'|'duplicate'|'spoken-by-page'|'cut'|'no-element'|'no-url'}
  */
 export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
   if (!el) return 'no-element';
   if (!url) return 'no-url';
   element = el;
   const id = hooks.requestId || '';
-  if (id && pageSpoke.has(id)) return 'spoken-by-page';
+  // The other transport's copy of a clip already seen -- said, queued or cut -- is a
+  // duplicate before anything else: a second copy must never end or reopen a cut (review
+  // of aabc143e F1: the final's first copy ended the cut and its second copy was said).
   const startedAt = played.get(`${id}\n${url}`);
   if (startedAt !== undefined && now - startedAt < DEDUP_MS) return 'duplicate';
   if (waiting.some((w) => w.url === url && w.id === id)) return 'duplicate';
+  if (isCut(id, hooks)) {
+    remember(played, `${id}\n${url}`, now);
+    return 'cut';
+  }
+  if (Number.isInteger(hooks.sentenceIndex)) noteSentence(id, hooks);
+  else openIds.delete(id); // a whole message: nothing of it is left to come
+  if (id && pageSpoke.has(id)) return 'spoken-by-page';
   remember(arrived, id);
   const turn = turnIdOf(id);
   if (turn && turn === lastClip.turn && speakingNow(el)) {
@@ -180,11 +237,13 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
  * saying a message itself); a face holds it from faceStarted to faceEnded.
  * Another turn's step replaces what was left of the last one, as its clip
  * would.
- * @returns {'ran'|'queued'|'no-element'}
+ * @returns {'ran'|'queued'|'cut'|'no-element'}
  */
-export function queueForTurn(el, requestId, run) {
+export function queueForTurn(el, requestId, run, place) {
   if (!el) return 'no-element';
   element = el;
+  if (isCut(requestId || '', place)) return 'cut';
+  if (place && Number.isInteger(place.sentenceIndex)) noteSentence(requestId || '', place);
   const turn = turnIdOf(requestId);
   const step = { run, turn, id: requestId || '' };
   if (turn && turn === lastClip.turn && speakingNow(el)) {
@@ -232,14 +291,29 @@ export function faceEnded(requestId, { stopped = false } = {}) {
   if (!stopped) runNext(element);
 }
 
+/**
+ * A barge-in (Demopage cutEarlierSpeech: a typed or addressed send, or an open-mic final HARTOS
+ * takes up).  What is said now stops: what is waiting is dropped, and the clip being said ends
+ * through its own end path, so its onEnd runs and the page stops counting the agent as speaking
+ * (the open mic's echo gate, agentVoiceOn, opens again; a paused clip never reports an end).
+ *
+ * The message being said is cut only while it is open -- a reply spoken sentence by sentence
+ * (HARTOS a36deb8d4) whose last sentence seen is not final -- so its later sentences and faces,
+ * sent after the person cut in, are not said (rv_a36d F3).  Nothing else is: another message of
+ * the turn (a typed follow-up's joined answer, owner D5), a finished message, and the next message
+ * under the same id all play (review of c5756875 #1; isCut).
+ */
+export function cutSpeakingTurn() {
+  if (lastClip.id && openIds.has(lastClip.id)) remember(cutIds, lastClip.id);
+  waiting = [];
+  facePlaying = null;
+  stepRunning = null;
+  if (element && typeof element.onended === 'function') element.onended();
+}
+
 /** Whether a face of ``requestId``'s turn is playing now. */
 export function turnFaceIsPlaying(requestId) {
   return Boolean(facePlaying) && facePlaying.turn === turnIdOf(requestId);
-}
-
-/** Whether a clip has come for the message ``requestId``. */
-export function clipArrivedFor(requestId) {
-  return Boolean(requestId) && arrived.has(requestId);
 }
 
 /**
@@ -254,14 +328,90 @@ export function claimForPage(requestId) {
   return true;
 }
 
+/** The page says a told message, or one sentence of it, in its place in the turn. */
+function sayTold(el, id, sayers, tell) {
+  const i = tell.sentence_index;
+  if (Number.isInteger(i)) {
+    const place = {sentenceIndex: i, sentenceFinal: Boolean(tell.sentence_final)};
+    // Its voice comes part by part: the page never says the whole of it.
+    remember(arrived, id);
+    if (place.sentenceFinal) voiceWaits.delete(id);
+    const words = tell.words;
+    return queueForTurn(el, id, () => (words ? sayers.say(words) : undefined), place);
+  }
+  voiceWaits.delete(id);
+  // As the page's own saying of a voiced message always was: no place, so a
+  // barge-in's cut of it holds (isCut).
+  return queueForTurn(el, id, () => (claimForPage(id) ? sayers.sayAll() : undefined));
+}
+
 /**
- * Whether the turn of ``requestId`` is saying something (a clip, a face, the
- * page's own speech) or has something waiting.
+ * The page waits for the voice of the voiced message ``requestId``: its clips,
+ * or HARTOS telling it what of the message is not said (voiceFailed).  No clock:
+ * a clip that comes after any time plays.  ``sayAll()`` is the page saying the
+ * whole message, ``say(words)`` one sentence's words; each returns its promise.
+ * @returns {'waiting'|'ran'|'queued'|'cut'|'no-element'}
  */
-export function turnIsSpeaking(el, requestId) {
-  const turn = turnIdOf(requestId);
-  return Boolean(turn) && Boolean(el) && turn === lastClip.turn
-    && (speakingNow(el) || waiting.length > 0);
+export function awaitVoice(el, requestId, sayers) {
+  if (el) element = el;
+  if (!requestId) {
+    // Nothing can be told for a message with no id: said, as it always was.
+    return queueForTurn(el, requestId, () => sayers.sayAll());
+  }
+  remember(voiceWaits, requestId, sayers);
+  const early = toldEarly.get(requestId);
+  if (!early) return 'waiting';
+  toldEarly.delete(requestId);
+  let outcome = 'waiting';
+  early.forEach((tell) => {
+    if (voiceWaits.has(requestId)) outcome = sayTold(el, requestId, sayers, tell);
+  });
+  return outcome;
+}
+
+/**
+ * HARTOS tells the page that a voiced message, or one sentence of it
+ * (``sentence_index``, ``sentence_final``, its ``words``), is not said.  The
+ * same tell over the other transport is a duplicate; one that comes before
+ * its message waits for it (awaitVoice); one for a message this page does not
+ * say (another device's turn) is never said.
+ * @param {HTMLAudioElement|null} el  the shared element
+ * @param {{request_id:string,sentence_index?:number,sentence_final?:boolean,words?:string}} tell
+ * @returns {'ran'|'queued'|'cut'|'duplicate'|'early'|'no-id'|'no-element'}
+ */
+export function voiceFailed(el, tell, now = Date.now()) {
+  const id = (tell && tell.request_id) || '';
+  if (!id) return 'no-id';
+  if (el) element = el;
+  const i = tell.sentence_index;
+  const key = `${id}\nvoice_failed:${Number.isInteger(i) ? i : 'all'}`;
+  const seenAt = played.get(key);
+  if (seenAt !== undefined && now - seenAt < DEDUP_MS) return 'duplicate';
+  remember(played, key, now);
+  const sayers = voiceWaits.get(id);
+  if (!sayers) {
+    remember(toldEarly, id, [...(toldEarly.get(id) || []), tell]);
+    return 'early';
+  }
+  return sayTold(el, id, sayers, tell);
+}
+
+/**
+ * No push connection is left to carry clips: every voiced message nothing has
+ * come for is said by the page, once.  A message whose clips or tells have begun
+ * is left to them.
+ * @returns {string[]} the message ids the page took over
+ */
+export function clipsUnreachable(el) {
+  if (el) element = el;
+  const taken = [];
+  [...voiceWaits].forEach(([id, sayers]) => {
+    if (arrived.has(id)) return;
+    voiceWaits.delete(id);
+    taken.push(id);
+    queueForTurn(el, id, () => (claimForPage(id) ? sayers.sayAll() : undefined));
+  });
+  return taken;
 }
 
 /** Tests only. */
@@ -271,6 +421,10 @@ export function _resetTtsClipPlayer() {
   arrived.clear();
   pageSpoke.clear();
   played.clear();
+  openIds.clear();
+  cutIds.clear();
+  voiceWaits.clear();
+  toldEarly.clear();
   facePlaying = null;
   stepRunning = null;
   element = null;

@@ -705,14 +705,19 @@ class TestTheCaptionServerIsNeverAdoptedAsMain:
         propagate.assert_not_called()
         assert result is False
 
-    def test_another_apps_server_is_still_reused(self, tmp_config_dir, monkeypatch):
-        """The scan's original purpose: reuse a llama-server another app
-        (trueflow) already runs, instead of starting a second one."""
+    def test_another_apps_server_is_left_alone_and_not_taken(self, tmp_config_dir, monkeypatch):
+        """#323 (owner 12-02: "llama config shd have the model it last
+        started"): a llama-server another app runs on :8080 (trueflow, or the
+        stray Qwen3-VL-2B of 12-02) is not Nunba's start, so it is not taken
+        for the main model.  It is left running, server_port stays Nunba's,
+        no LLM URL points at it, and the start goes on to its own (no binary
+        in this test, so it returns False before a spawn)."""
         monkeypatch.delenv('HEVOLVE_VLM_CAPTION_PORT', raising=False)
-        cfg, result, propagate = self._start(tmp_config_dir, alive={8080})
-        assert result is True
-        assert cfg.config['server_port'] == 8080
-        propagate.assert_called_once_with('http://127.0.0.1:8080/v1')
+        with patch('core.resource_governor._listen_rows', return_value=[]):
+            cfg, result, propagate = self._start(tmp_config_dir, alive={8080})
+        assert result is False
+        assert cfg.config['server_port'] == self._UNUSED_PORT
+        propagate.assert_not_called()
 
     def test_a_server_port_left_on_the_caption_port_moves_off_it(self, tmp_config_dir, monkeypatch):
         """The residue: server_port rewritten to the caption server's port.  As

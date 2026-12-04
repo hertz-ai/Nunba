@@ -174,7 +174,7 @@ def test_a_real_not_importable_is_still_kept(eng):
     assert [eng.e._can_run_backend('mms_tts') for _ in range(3)] == [False] * 3
     assert len(eng.st['calls']) == 1
     assert eng.te.TTSEngine._import_check_cache == {'transformers': False}
-    assert not eng.tp.probe_unfinished('mms_tts')
+    assert 'mms_tts' not in eng.tp._unfinished
 
 
 def test_a_voice_that_already_spoke_is_used_while_its_probe_is_unfinished(eng, monkeypatch):

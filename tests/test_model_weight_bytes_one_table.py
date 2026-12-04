@@ -87,8 +87,8 @@ MEASURED_BYTES = {
     'Qwen3.5-2B-UD-Q4_K_XL.gguf':           1_339_752_704,
     'Qwen3.5-0.8B-UD-Q4_K_XL.gguf':           558_772_480,
     'Qwen3-VL-2B-Instruct-UD-Q4_K_XL.gguf': 1_129_709_248,
-    # HARTOS 64a0d090 (2026-09-22): HF Content-Length and the downloaded
-    # file's size agree; its row says 'MEASURED: ...'.
+    # MEASURED 2026-09-22 too, as HF Content-Length and the size on disk
+    # after the fetch (HARTOS states it 'MEASURED: ...').
     'Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL.gguf': 22_749_880_160,
 }
 
@@ -98,6 +98,13 @@ MEASURED_BYTES = {
 # preset.  The caption start's free-disk check reads the 0.8B's.
 MEASURED_PROJECTOR_BYTES = {
     'mmproj-Qwen3.5-0.8B-F16.gguf':           204_987_232,
+    # MEASURED 2026-12-02 (HARTOS ec0f27a7e, eaa7bd775): the main models'
+    # projectors, which the room check before a main model's download reads
+    # (llama_config.model_files_room, #323).
+    'mmproj-Qwen3.5-4B-F16.gguf':             672_423_616,
+    'mmproj-Qwen3.5-2B-F16.gguf':             668_227_264,
+    'mmproj-Qwen3-VL-2B-F16.gguf':            819_395_232,
+    'mmproj-Tiel-Coder-35B-A3B-MTP-BF16.gguf': 902_822_016,
 }
 
 # The literals that were typed twice, once per repo.  Neither table may
@@ -226,7 +233,7 @@ def test_the_two_populators_spell_the_llama_backend_the_same_way():
 
 @pytest.mark.parametrize('file_name,expected', sorted(MEASURED_BYTES.items()))
 def test_measured_rows_carry_the_files_exact_byte_count(file_name, expected):
-    """These rows were measured from their files; their size is not an estimate."""
+    """The measured rows: their size is not an estimate."""
     preset = _preset_for(file_name)
     assert preset.size_bytes == expected
 
@@ -280,7 +287,8 @@ def test_unmeasured_rows_declare_the_unit_they_were_typed_in():
         assert isinstance(nbytes, int) and nbytes > 0, file_name
         assert provenance, f'{file_name} declares no provenance'
         if file_name in measured:
-            # lower(): the Tiel-Coder MTP row spells it 'MEASURED:'.
+            # Read as HARTOS's setup_plan reads it (prov.lower()): one row
+            # says 'MEASURED: ...'.
             assert provenance.lower().startswith('measured'), file_name
             assert nbytes == measured[file_name], file_name
         else:

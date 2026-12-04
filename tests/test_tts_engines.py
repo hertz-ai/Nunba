@@ -582,13 +582,13 @@ class TestGetLangPreferenceCatalogIntegration:
         )
         assert pref.index(BACKEND_INDIC_PARLER) <= 1, pref
 
-    def test_hi_preference_starts_with_indic_parler(self):
-        """Hindi (hi), another Indic lang, must also prefer Indic Parler first
-        among the specialists."""
-        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference
+    def test_hi_preference_starts_with_dvitts_nano(self):
+        """Hindi (hi) starts with DviTTS-Nano (#127, owner 12-03: "DviTTS-Nano on CPU for
+        speed"), the catalog's first rung; it was omnivoice's before that change, and this test
+        was red then."""
+        from tts.tts_engine import BACKEND_DVITTS_NANO, _get_lang_preference
         pref = _get_lang_preference('hi')
-        assert self._specialists(pref)[0] == BACKEND_INDIC_PARLER, pref
-        assert pref.index(BACKEND_INDIC_PARLER) <= 1, pref
+        assert pref[0] == BACKEND_DVITTS_NANO
 
     def test_en_preference_starts_with_chatterbox_or_f5(self):
         """English must prefer Chatterbox Turbo or F5-TTS as the first choice."""

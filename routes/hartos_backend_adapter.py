@@ -969,9 +969,11 @@ def chat(
     goal_tags = turn_goal_tags(goal_tags)
     if goal_tags:
         payload["goal_tags"] = goal_tags
-    # Heard by the page's always-on mic, nobody clicked: HARTOS /chat decides
-    # from context whether the agent answers or stays silent (not_addressed).
-    # Sent only when true, so every other caller's body is unchanged.
+    # Heard by the page's always-on mic, nobody clicked: a turn like a typed
+    # one (owner 2026-11-30 / 12-01: no "is this for me?" judge).  HARTOS
+    # reads the mark only so an open-mic final is never answered "send the
+    # same message again".  Sent only when true, so every other caller's body
+    # is unchanged.
     if open_mic is True:
         payload["open_mic"] = True
     # Per-request draft override: HARTOS /chat honours `draft_first` in the
