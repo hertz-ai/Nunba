@@ -41,7 +41,7 @@ class TestTTSEngineExports:
         '_capable_backends_for', '_publish_lang_unsupported',
         '_get_engine_registry', '_registry_key_to_catalog_id',
         '_entry_to_legacy_caps', '_get_engine_capabilities',
-        '_get_lang_preference', '_run_with_timeout', '_oom_guard',
+        '_get_lang_preference',
         '_clear_cuda_cache', '_suggest_device',
         'PreSynthCache', 'SentencePipeline', 'TTSEngine',
         '_is_venv_backend', '_probe_backend_runnable',

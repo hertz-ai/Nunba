@@ -50,7 +50,7 @@ const TEXT_MODE = cut('      if (isTextMode) {', '      const hasText = !!extrac
 const TEXT_ONLY = cut('      if (hasText && !hasAudio) {', '      if (hasAudio) {');
 const WITH_AUDIO = cut('      if (hasAudio) {', '      if (parsed.page_image_url) {');
 const REPLY = `${cut('if (!cardConsumedText && !replyPushed && responseText) {',
-  '} else if (!cardConsumedText && !replyPushed && !notAddressed) {')}}`;
+  '} else if (!cardConsumedText && !replyPushed && !resultData.kept) {')}}`;
 const MIRROR = cut('    return subscribeChatNew((row) => {', '\n  }, []);');
 // The page's other turns that end with a /chat reply: an autonomous creation
 // step (CREATE), the new agent's auto-executed task and a plan run of the
@@ -106,6 +106,8 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     // turn; the speech it would cut and the state it would set are not
     // part of what these tests count.
     takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
+    // What the page shows (#20-D): this agent's chat, page visible.
+    agentInFront: () => ({promptId: AGENT, visible: true}),
   };
   const names = Object.keys(scope);
   const values = names.map((n) => scope[n]);

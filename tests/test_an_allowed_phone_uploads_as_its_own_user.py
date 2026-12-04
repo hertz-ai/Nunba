@@ -96,11 +96,10 @@ def seen(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, 'hart_intelligence', types.SimpleNamespace(
         _evaluate_audio_watchers=lambda uid, text: filed.append(('watchers', uid))))
 
-    def _diarized(coroutine):
-        coroutine.close()
-        return {'no_of_speaker': 2, 'stop_mic': False}
-    import asyncio
-    monkeypatch.setattr(asyncio, 'run', _diarized)
+    # The route counts voices with HARTOS's speech worker (C3, 12-02), no
+    # longer through asyncio.run on the sidecar's socket.
+    from integrations.audio import speaker_turns
+    monkeypatch.setattr(speaker_turns, 'speaker_count', lambda pcm: 2, raising=False)
 
     def _no_catalog():
         raise RuntimeError('no model catalog in this test')
