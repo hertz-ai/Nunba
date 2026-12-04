@@ -106,8 +106,8 @@ def test_a_stereo_clip_is_counted_as_one_mono_channel(route):
 
 def test_the_clip_is_read_by_hartos_one_reader(route, monkeypatch):
     """rv_c3 N-R1: the route kept a WAV reader of its own beside HARTOS's
-    voiceprint.read_audio, the one AudioProcessor counts a clip with.  The
-    count is of the samples that reader gives.  RED at 1c027303: the route
+    one clip reader, voiceprint.read_audio.  The count is of the samples
+    that reader gives.  RED at 1c027303: the route
     read the clip itself (no request to the shared reader, 2 s counted)."""
     import numpy as np
     from integrations.audio import voiceprint

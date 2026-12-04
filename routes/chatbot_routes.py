@@ -2170,9 +2170,8 @@ def voice_diarize():
         from integrations.audio import speaker_turns, voiceprint
 
         # HARTOS's one clip reader (voiceprint.read_audio): any channel
-        # count mixed down, any rate at 16 kHz, any sample width.  The same
-        # read and conversion AudioProcessor counts a clip with (rv_c3 N-R1);
-        # this route kept a reader of its own until 12-02.
+        # count mixed down, any rate at 16 kHz, any sample width (rv_c3
+        # N-R1); this route kept a reader of its own until 12-02.
         samples = voiceprint.read_audio(tmp.name)
         pcm = np.clip(np.round(samples * 32768.0), -32768, 32767).astype('<i2').tobytes()
         voices = speaker_turns.speaker_count(pcm)
