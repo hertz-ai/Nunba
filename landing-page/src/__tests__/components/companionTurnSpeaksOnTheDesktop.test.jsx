@@ -77,6 +77,13 @@ function desktopWindow() {
   const requestIdRef = {current: null};
   const scope = {
     stopLiveAvatar: () => false, // utils/liveAvatar: the page's cut code stops a live avatar reply (none here)
+    // The open-mic refs the cut code reads (Demopage 07ebe6b9; same stubs as
+    // e84f3380 gave the five Demopage slice suites).
+    cutEarlierSpeechRef: {current: () => {}},
+    takeHeardTurnRef: {current: () => {}},
+    // What the page shows (#20-D, Demopage agentInFront): no agent's chat
+    // named, page visible.
+    agentInFront: () => ({promptId: undefined, visible: true}),
     ...mods.guards,
     ...mods.player,
     getTtsAudioElement: () => el,
@@ -191,7 +198,9 @@ describe('the companion\'s quick prompt is a turn of this desktop', () => {
     expect(a).not.toBe(b);
   });
 
-  test('a turn typed in the main window after the companion\'s: the companion\'s late clip does not speak over it (case 3)', async () => {
+  // Owner 2026-12-02 (D5): "only the page's current turn speaks" is removed,
+  // so a late clip of a turn this desktop sent plays, as the next one does.
+  test('a turn typed in the main window after the companion\'s: the companion\'s late clip still plays (case 3)', async () => {
     const sentIds = companionBridge();
     const desktop = desktopWindow();
     render(<VoiceOrbPage />);
@@ -200,7 +209,7 @@ describe('the companion\'s quick prompt is a turn of this desktop', () => {
     const pageTurn = desktop.send();
     desktop.playPushedTts(clip(companionTurn, '/tts/audio/late.wav'));
     desktop.playPushedTts(clip(pageTurn, '/tts/audio/now.wav'));
-    expect(desktop.played()).toBe(1);
+    expect(desktop.played()).toBe(2);
   });
 
   test('control: another device\'s turn still does not play on the desktop after a companion turn', async () => {
@@ -316,11 +325,15 @@ describe('every page-side chat send names its turn', () => {
   });
 
   test('each of Demopage\'s sends starts its turn as handleSend does (chatRetry.startTurn)', () => {
+    // handleSend's own id: a typed send starts its turn, an open-mic final is
+    // minted as a heard turn the page takes up when it runs (873f5a06; still
+    // the person's turn, Nunba 524b01f7).  Every other send starts its turn.
     const src = read('pages', 'Demopage.js');
     callsOf(src).forEach((call) => {
       const id = (call.match(/\brequest_id: (\w+)/) || [])[1];
       expect(id).toBeTruthy();
-      expect(src).toContain(`const ${id} = startTurn(requestIdRef);`);
+      expect(src).toMatch(new RegExp(
+        `const ${id} = (?:openMic \\? mintHeardTurn\\(\\) : )?startTurn\\(requestIdRef\\);`));
     });
   });
 });
