@@ -30,7 +30,7 @@
  * half: whether a clip the server pushed (SSE 'tts' or WAMP) plays at all.
  */
 
-import {isBackgroundRequest, isOtherTurnEnvelope, turnIdOf} from '../constants/chatBubble';
+import {isBackgroundRequest, turnIdOf} from '../constants/chatBubble';
 import {lastTurnStartedHere, turnsStartedHere} from './chatRetry';
 
 
@@ -52,11 +52,13 @@ export function hasServerAudioPayload(resultData) {
 
 /**
  * Whether a server-pushed clip plays: only while the speaker toggle is on,
- * only a clip with a url, and only the current turn's.  Each turn carries its
- * own request id (chatRetry.startTurn), so an earlier turn's clip that lands
- * after the next send is not spoken over it, and a background agent's clip
- * never plays.  The one rule for whose turn an envelope is lives in
- * constants/chatBubble.isOtherTurnEnvelope.
+ * only a clip with a url, and only a turn this device sent (below), or no
+ * person's turn.  A background agent's clip never plays unless it is that
+ * agent's own push and its chat is in front (#20-D).  An earlier turn's clip
+ * that lands after the next send plays too (owner 2026-12-02, D5: the page's
+ * "only the current turn speaks" rule is removed); the clip player
+ * (services/ttsClipPlayer) lets another turn's clip take over from what is
+ * playing, as it always did.
  *
  * `ttsEnabled` is required, not defaulted: the server synthesises every
  * reply and pushes it whatever the toggle says, so this is the only place the
@@ -74,19 +76,52 @@ export function hasServerAudioPayload(resultData) {
  * (no id, or one naming nothing: '', None, null, undefined) plays as before.
  * Only the voice: the reply's words show on every device.
  *
- * The device is the desktop, not one window of it.  The last turn the
- * desktop sent (`lastHere`, chatRetry.lastTurnStartedHere, written by
- * whichever window sent it) is its current turn too: a quick prompt typed in
- * the floating companion, which plays no audio, is spoken by this window
- * even while this page is on an earlier turn of its own.  A turn this page
- * sends after it moves both on, so the companion's late clip is then an
- * earlier turn's.
+ * The device is the desktop, not one window of it.  The turns the desktop
+ * sent (`sentHere`) and the last of them (`lastHere`,
+ * chatRetry.lastTurnStartedHere) are written by whichever window sent them:
+ * a quick prompt typed in the floating companion, which plays no audio, is
+ * spoken by this window.
  */
 export function shouldPlayPushedClip(data, currentRequestId, ttsEnabled,
-  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere()) {
+  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere(), front = null) {
   if (ttsEnabled !== true) return false;
   if (!data || !data.generated_audio_url) return false;
+  if (isAgentPush(data.request_id, data.prompt_id)) return agentPushPlaysHere(data.prompt_id, front);
   return isTurnVoicedHere(data.request_id, currentRequestId, sentHere, lastHere);
+}
+
+/**
+ * Whether an agent's own push is heard on this page (#20-D).  Owner
+ * 2026-12-01 ~12:5x IST: "for autonomous push from agent it shd be across all
+ * devices with same persona , when it plays video or speaks as long as the
+ * agent is running in foreground or send notification".  So a push is heard
+ * where its agent's chat is in front of a visible page, and is a notification
+ * elsewhere (AgentOverlay).
+ *
+ * `front` is what this page shows: {promptId, visible}.  A caller that gives
+ * none (the floating window, the embed) hears no agent push.
+ */
+export function agentPushPlaysHere(promptId, front) {
+  if (!namesAgent(promptId) || !front || front.visible !== true) return false;
+  return namesAgent(front.promptId) && String(front.promptId).trim() === String(promptId).trim();
+}
+
+/**
+ * A push of no person's turn that names its agent: an empty request id (the
+ * owner's scheduled agents, HARTOS /time_agent) or a background goal's
+ * ('daemon_<goal>', any of its sends), with a prompt_id.  One that names no
+ * agent (an older server) is decided as before this rule.
+ */
+export function isAgentPush(requestId, promptId) {
+  if (!namesAgent(promptId)) return false;
+  const turn = clipTurnOf(requestId);
+  return !turn || isBackgroundRequest(turn);
+}
+
+function namesAgent(promptId) {
+  if (promptId === undefined || promptId === null) return false;
+  const id = String(promptId).trim();
+  return Boolean(id) && !NO_ID_WORDS.has(id.toLowerCase());
 }
 
 /**
@@ -103,10 +138,14 @@ export function shouldPlayPushedClip(data, currentRequestId, ttsEnabled,
 export function isTurnVoicedHere(requestId, currentRequestId,
   sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere()) {
   const turn = clipTurnOf(requestId);
-  if (turn && turn === lastHere && !isBackgroundRequest(turn)) return true;
-  if (isOtherTurnEnvelope(turn, currentRequestId)) return false;
   if (!turn) return true;
-  return turn === currentRequestId || Boolean(sentHere && sentHere.has(turn));
+  if (isBackgroundRequest(turn)) return false;
+  // Any turn this device sent speaks, not only the page's current one.
+  // Owner 2026-12-02 (D5): the "only the page's current turn speaks" check
+  // that stood here is removed ("remove things that breaks things"); it
+  // skipped all 15 clips the desktop skipped that day, among them the joined
+  // answer HARTOS published under the first message's id.
+  return turn === currentRequestId || turn === lastHere || Boolean(sentHere && sentHere.has(turn));
 }
 
 /**
@@ -120,9 +159,15 @@ export function isTurnVoicedHere(requestId, currentRequestId,
  * alone no device spoke a reminder at all; the tablet plays clips only).  A
  * clip of a background turn still never plays (shouldPlayPushedClip), as
  * before.
+ *
+ * #20-D (owner 2026-12-01): a message of no person's turn that names its
+ * agent (`promptId`) is spoken only where that agent is in front of a visible
+ * page (agentPushPlaysHere, `front` as there); it spoke in any chat, and with
+ * the window minimised.
  */
 export function speaksPushedText(requestId, currentRequestId,
-  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere()) {
+  sentHere = turnsStartedHere(), lastHere = lastTurnStartedHere(), {promptId, front} = {}) {
+  if (isAgentPush(requestId, promptId)) return agentPushPlaysHere(promptId, front);
   const turn = clipTurnOf(requestId);
   if (turn && isBackgroundRequest(turn)) return true;
   return isTurnVoicedHere(requestId, currentRequestId, sentHere, lastHere);

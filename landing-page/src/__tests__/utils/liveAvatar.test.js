@@ -168,9 +168,9 @@ describe('the live player', () => {
       return Promise.resolve(typeof stream === 'function' ? stream() : stream);
     });
   };
-  const start = (cbs = {}, seconds = 4) => {
+  const start = (cbs = {}, seconds = 4, element = {}) => {
     const p = startLiveAvatar({streamUrl: STREAM, seconds});
-    const v = fakeVideo(p.url);
+    const v = Object.assign(fakeVideo(p.url), element);
     lastMS.video = v;
     p.attach(v, cbs);
     return {p, v};
@@ -182,6 +182,15 @@ describe('the live player', () => {
     expect(startLiveAvatar({streamUrl: STREAM, seconds: 4})).toBeNull();
     window.MediaSource = {isTypeSupported: () => false};
     expect(startLiveAvatar({streamUrl: STREAM, seconds: 4})).toBeNull();
+  });
+
+  // Owner 12-04: "the actual streaming playback shd be non muted and normal": the reply's face is
+  // heard unmuted at full volume, whatever an element was left at before.
+  it('plays the reply unmuted at normal volume', () => {
+    fetchWith(neverEnding);
+    const {v} = start({}, 4, {volume: 0.2});
+    expect(v.muted).toBe(false);
+    expect(v.volume).toBe(1);
   });
 
   it("turns the element's autoplay off and undoes anyone else's play()", () => {
@@ -309,6 +318,29 @@ describe('the live player', () => {
     expect(onEnd).toHaveBeenCalledWith({natural: true, playedS: 3, cut: true});
   });
 
+  it('a reply that grew sentence by sentence is cut against its whole length (#121)', async () => {
+    // One face per reply: its later sentences tell the player the reply's length so far.
+    fetchWith(streamOf([new Uint8Array(30)], {failAfter: 1}));
+    const onEnd = jest.fn();
+    const {p, v} = start({onEnd}, 2);
+    p.grow(6);
+    p.grow(4); // a copy that came late never shortens it
+    await flush(30);
+    v.dispatchEvent(new Event('playing'));
+    v.currentTime = 3;
+    v.dispatchEvent(new Event('ended'));
+    expect(onEnd).toHaveBeenCalledWith({natural: true, playedS: 3, cut: true});
+  });
+
+  it("a reply that grew while it was spoken never sets this machine's face speed (#121, M2)", async () => {
+    // Its stream arrived as fast as the voice was made, not as fast as the GPU makes faces.
+    fetchWith(streamOf([new Uint8Array(30)]));
+    const {p} = start({}, 2);
+    p.grow(6);
+    await flush(30);
+    expect(localStorage.getItem('nunba_avatar_rate')).toBeNull();
+  });
+
   it('a face that played to its own length is not cut', async () => {
     fetchWith(streamOf([new Uint8Array(30)]));
     const onEnd = jest.fn();
@@ -375,5 +407,47 @@ describe('the live player', () => {
     v.dispatchEvent(new Event('ended'));
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(deletes).toEqual([]);
+  });
+});
+
+// #129 (owner 12-03): "the video end start are abrupt while switching from idle to playback and
+// vice versa ... no gap between playbACKS".  The reply's face plays on its own layer over the idle
+// clip, which keeps looping underneath: the layer fades in at the face's first frame and out at its
+// end, so the idle clip is never torn down for a reply.  These are the layer's state steps
+// ({url, shown} | null) the page hands to setLiveFace.
+describe('the reply face layer over the idle clip (#129)', () => {
+  const {faceShown, faceHidden, faceFaded} = require('../../utils/liveAvatar');
+  const waiting = {url: 'blob:face-1', shown: false};
+
+  it('stays see-through while the face buffers, so the idle clip shows: no gap', () => {
+    expect(waiting.shown).toBe(false);
+    expect(faceShown(null)).toBe(null);
+  });
+
+  it("fades in at the face's first frame", () => {
+    expect(faceShown(waiting)).toEqual({url: 'blob:face-1', shown: true});
+  });
+
+  it('fades out at its end, then goes once faded', () => {
+    const fading = faceHidden({url: 'blob:face-1', shown: true}, 'blob:face-1');
+    expect(fading.shown).toBe(false);
+    expect(fading.url).toBe('blob:face-1');
+    expect(faceFaded(fading)).toBe(null);
+  });
+
+  it('a face that never showed goes at once (nothing to fade)', () => {
+    expect(faceHidden(waiting, 'blob:face-1')).toBe(null);
+  });
+
+  it("another face's end leaves the layer alone", () => {
+    const other = {url: 'blob:face-2', shown: true};
+    expect(faceHidden(other, 'blob:face-1')).toBe(other);
+  });
+
+  it("the next face that took the layer mid-fade is not dropped when the old fade ends", () => {
+    const next = {url: 'blob:face-2', shown: false};
+    expect(faceFaded(next)).toBe(next);
+    const shown = {url: 'blob:face-2', shown: true};
+    expect(faceFaded(shown)).toBe(shown); // a fade-in's own end
   });
 });
