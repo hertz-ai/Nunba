@@ -6,7 +6,7 @@ import {afterVideoError, isFailedIdle, sameMediaUrl} from '../../utils/idleFace'
 const BASE = 'http://127.0.0.1:5000/agents/x';
 
 describe('idleFace.afterVideoError', () => {
-  it('a failed idle video drops to the portrait and is never tried again', () => {
+  it('a failed idle video drops to the voice orb and is never tried again', () => {
     const failedIdle = new Set();
     const next = afterVideoError({failedSrc: 'http://127.0.0.1:5000/avatar/idle/7.mp4',
       idleUrl: '/avatar/idle/7.mp4', liveUrl: null, failedIdle, base: BASE});
@@ -21,7 +21,7 @@ describe('idleFace.afterVideoError', () => {
     expect(next).toEqual({clearIdle: false, videoUrl: '/i.mp4'});
   });
 
-  it('a failed reply clip with a failed or no idle face goes to the portrait', () => {
+  it('a failed reply clip with a failed or no idle face goes to the voice orb', () => {
     const failedIdle = new Set(['http://127.0.0.1:5000/i.mp4']);
     expect(afterVideoError({failedSrc: 'https://cdn.test/r.mp4', idleUrl: '/i.mp4', liveUrl: null,
       failedIdle, base: BASE}).videoUrl).toBeNull();

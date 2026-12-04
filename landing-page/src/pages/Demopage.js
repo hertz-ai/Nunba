@@ -2086,7 +2086,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // clears the speaking state); the mode's own video choice below then applies.
     stopLiveAvatar();
     // Its layer goes at once (#129 review M1): the new mode may not render the layer, so its
-    // fade-out would never end and a face agent with no idle clip would lose its portrait.
+    // fade-out would never end and a face agent with no idle clip would lose its voice orb.
     setLiveFace(null);
 
     if (newMode === 'text') {
@@ -2111,7 +2111,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     } else if (newMode === 'video') {
       // Full video mode: restore THIS agent's idle face, by the one pick (utils/idleFace).  Not the
       // idleVideoUrl state: in the commit that opens another agent it still holds the last one's.
-      // An open agent with no clip yet shows none (its portrait), never the page's default agent's
+      // An open agent with no clip yet shows none (the voice orb), never the page's default agent's
       // (owner 12-02: Einstein, opened in video, played another agent's idle clip).
       const idleLink = idleLinkOf(currentAgent || agentData, failedIdleUrlsRef.current);
       if (idleLink) {
@@ -3604,7 +3604,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // A live avatar reply plays on its own layer and handles its own errors (utils/liveAvatar
     // falls back to the audio, #129); this element holds the idle clip or a reply's clip.
     // Nothing is hidden for good any more: that left video mode with no face for every later
-    // reply (owner 27 Nov).  A failed idle face falls back to the portrait and is not retried;
+    // reply (owner 27 Nov).  A failed idle face falls back to the voice orb and is not retried;
     // a failed clip goes back to the idle face (utils/idleFace).
     const next = afterVideoError({
       failedSrc: e.target.src,
@@ -6039,22 +6039,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                            videos (fillers are a synced cloud-agent feature), so
                            videoUrl is null on /local and this branch used to
                            render nothing: an empty black column reported as
-                           "idle videos not loading" (2026-06-10). Show the agent
-                           portrait when available, else the voice orb.
-                           The built-in LOCAL_AGENTS/CLOUD_AGENTS expose their
-                           portrait as `avatar` (not `image_url`), while synced
-                           HARTOS agents use `image_url` — accept EITHER so the
-                           portrait shows for the default agent too, not just the
-                           orb. (Fix 2026-06-10: image_url-only check left every
-                           built-in agent on the bare orb.) */
+                           "idle videos not loading" (2026-06-10).  It shows the
+                           voice orb: owner 12-04, "it shd either be idle video if
+                           video avatar agent or idle voice wtf is this image" -
+                           never a still picture (a built-in's stock portrait,
+                           /static/media/local-bot.png, also 404'd in build #25
+                           and showed as a broken image). */
                         <div className="absolute top-0 inset-x-0 h-full flex justify-center items-center">
-                          {(currentAgent?.image_url || currentAgent?.avatar) ? (
-                            <img
-                              src={currentAgent.image_url || currentAgent.avatar}
-                              alt={currentAgent?.name || 'agent'}
-                              className="max-h-[80%] max-w-[70%] object-contain rounded-2xl opacity-90 animate-fade-in"
-                            />
-                          ) : (
                             <VoiceVisualizer
                               audioRef={audioRef}
                               isActive={isPlayingResponse || tts.isSpeaking}
@@ -6121,7 +6112,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                                  that path is bit-for-bit unchanged. */
                               idleGain={screenWidth <= 768 ? 1 : 1.36}
                             />
-                          )}
                         </div>
                       ) : mediaMode === 'audio' ? (
                         <>

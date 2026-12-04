@@ -39,7 +39,7 @@ const AGENT_A = {prompt_id: 1, name: 'A', teacher_avatar_id: 7,
 const AGENT_B = {prompt_id: 2, name: 'B'};  // a voice agent: no face, no idle filler
 
 describe('Demopage idle face (page level)', () => {
-  it('a broken idle video never hides the element; it drops to the portrait and is not retried', () => {
+  it('a broken idle video never hides the element; it drops to the voice orb and is not retried', () => {
     const calls = {idle: [], video: []};
     const failed = new Set();
     const handler = run(ERROR_HANDLER, {
@@ -127,7 +127,7 @@ describe('Demopage idle face (page level)', () => {
   // Owner 12-02 08:2x IST, "is einstein image used": Einstein (a face agent with no idle clip yet)
   // opened in video and the page played ANOTHER agent's idle clip (a bride), because each pick fell
   // back to the page's agentData prop whenever the open agent had none.  The page's agent stands in
-  // only while no agent is open; an open agent shows its own clip, or none (its portrait).
+  // only while no agent is open; an open agent shows its own clip, or none (the voice orb).
   const BRIDE = '/avatar/idle/9.mp4';
   const PAGE_AGENT = {prompt_id: 9, name: 'Page', teacher_avatar_id: 9,
     fillers: [{type: 'idle', video_link: 'http://192.168.0.10:5000/avatar/idle/9.mp4', page_link: BRIDE}]};
@@ -144,7 +144,7 @@ describe('Demopage idle face (page level)', () => {
   }
 
   it("video mode never shows the page's agent's clip for an open agent without one", () => {
-    expect(videoMode(EINSTEIN, PAGE_AGENT)).toEqual([]);           // his portrait, not the bride
+    expect(videoMode(EINSTEIN, PAGE_AGENT)).toEqual([]);           // the voice orb, not the bride
     expect(videoMode(AGENT_A, PAGE_AGENT)).toEqual([IDLE_A]);       // an agent's own clip wins
     expect(videoMode(null, PAGE_AGENT)).toEqual([BRIDE]);          // no agent open: the page's
   });
