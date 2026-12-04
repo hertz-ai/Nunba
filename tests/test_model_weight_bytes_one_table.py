@@ -70,6 +70,7 @@ window.
 import ast
 import os
 import sys
+import textwrap
 
 import pytest
 
@@ -163,8 +164,14 @@ def test_neither_repo_restates_the_duplicated_literals():
 
     import llama.llama_installer as installer_mod
 
-    hartos_ladder = inspect.getsource(ModelCatalog._populate_llm_models)
-    restated = [lit for lit in DUPLICATED_LITERALS if lit in hartos_ladder]
+    # Integer constants, like the MODEL_PRESETS half below -- not a substring
+    # search: HARTOS 64a0d090 explains the 22938 estimate in a COMMENT in
+    # this method, and prose that explains a number does not restate it.
+    hartos_ladder = ast.parse(textwrap.dedent(
+        inspect.getsource(ModelCatalog._populate_llm_models)))
+    ladder_ints = {str(n.value) for n in ast.walk(hartos_ladder)
+                   if isinstance(n, ast.Constant) and isinstance(n.value, int)}
+    restated = [lit for lit in DUPLICATED_LITERALS if lit in ladder_ints]
     assert restated == [], (
         f'HARTOS _populate_llm_models still states weight literals {restated} '
         f'instead of reading MODEL_WEIGHT_BYTES'
