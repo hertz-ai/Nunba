@@ -22,7 +22,9 @@ THE RULE
     per_call_s + per_char_s * chars and the audio made per char.  The values
     are kept per voice, language and the device the voice spoke on, in
     tts_state.json, the file setup already writes.  A voice set up before
-    this has none; the boot warm-up runs the same verify for it, silently.
+    this has none; the boot warm-up runs the same measure for it, silently.
+    A measure that fails leaves the voice unmeasured, never failed (tests in
+    test_the_first_reply_in_an_agents_language_finds_its_voice_warm.py).
   * SentencePipeline reads them.  The first clip takes the next whole
     sentence while that delays the first audio by no more than one call's
     own cost; each later clip takes sentences while making it takes no
@@ -227,7 +229,7 @@ def test_a_voice_that_cannot_say_where_it_ran_is_not_put_on_file(monkeypatch):
 
 def test_a_voice_set_up_before_is_measured_once_and_silently(monkeypatch):
     """The boot warm-up's call: a voice with nothing on file runs setup's
-    verify (no card, nothing played); with values on file it does not."""
+    measure (no card, nothing played); with values on file it does not."""
     shown, played = [], []
     monkeypatch.setattr(tts_handshake, '_broadcast', shown.append)
     monkeypatch.setattr(tts_handshake, '_play_locally', played.append)

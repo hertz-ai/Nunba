@@ -2731,8 +2731,13 @@ class TTSEngine:
 
         ``language``: the line's (default: the engine's).  ``elapsed_s``:
         how long the failed start took, for the log.
+
+        A line of setup's speed measure (measure_line) counts against
+        nobody: it leaves a voice unmeasured, never failed.
         """
         if not backend or backend == BACKEND_PIPER or backend == BACKEND_NONE:
+            return
+        if getattr(self._line, 'measure', False):
             return
         structural = self._is_structural_error(error)
         key_refused = bool(getattr(error, 'key_refused', False))
@@ -3339,23 +3344,37 @@ class TTSEngine:
         return row
 
     def measure_voice_if_unmeasured(self, backend, language) -> bool:
-        """Run setup's check, which measures a voice once it passes
-        (tts_handshake.run_handshake), for ``backend`` in ``language`` when
-        nothing is on file for it on the device it runs on: a voice set up
-        before setup measured.  Silent: no card, nothing played.  The boot
-        warm-up calls it after the voice's greeting, so the voice is loaded
-        and has said where it runs.  A language with no greeting of its own
-        is not measured: the check would speak the English one.  True when
-        the check ran."""
+        """Run setup's speed measure (tts_handshake.measure_speech_cost) for
+        ``backend`` in ``language`` when nothing is on file for it on the
+        device it runs on: a voice set up before setup measured.  The boot
+        warm-up calls it after the voice's greeting, so the voice is loaded,
+        has spoken, and has said where it runs; setup's pass/fail check is
+        not run again here.  Silent: no card, nothing played.  A measure that
+        fails or runs out of time leaves the voice unmeasured and nothing
+        else (owner 11-25: one failure never switches off a voice that
+        worked): the next boot measures it again.  A language with no
+        greeting of its own is not measured.  True when it was measured."""
         from core.constants import GREETINGS
 
         from tts import tts_handshake
         if (not self.speaks_on(backend) or language not in GREETINGS
                 or self.speech_cost_on_file(backend, language)):
             return False
-        tts_handshake.run_handshake(self, backend, lang=language,
-                                    broadcast=False, play_audio=False)
-        return True
+        return tts_handshake.measure_speech_cost(self, backend, language)
+
+    def measure_line(self, backend, text, output_path, language=None):
+        """One line of setup's speed measure, said by ``backend`` the way
+        the verifier's probe is (verify_synth_via_backend).  A failure of it
+        counts against nobody: no failure is counted, the voice is not
+        unloaded or set aside, nothing is said in its place, and an error is
+        raised to the measure, which leaves the voice unmeasured.  Returns
+        the audio path, or None when the line gave no audio."""
+        self._line.measure = True
+        try:
+            return self.verify_synth_via_backend(backend, text, output_path,
+                                                 language=language)
+        finally:
+            self._line.measure = False
 
     @classmethod
     def restore_voices_waiting_for(cls, key_name: str) -> list[str]:
@@ -4791,6 +4810,8 @@ class TTSEngine:
                 if result:
                     return result
             except Exception as e:
+                if getattr(self._line, 'measure', False):
+                    raise  # a speed-measure line (measure_line): counts against nobody
                 # Transient GPU failure (CUDA OOM in subprocess, worker
                 # crash, stdout desync) is signaled by the subprocess
                 # adapter attaching `.transient = True` to the RuntimeError.
@@ -4862,7 +4883,10 @@ class TTSEngine:
                     text, output_path, voice, language, **kwargs)
 
             # No audio: it counts against the engine, and the ladder speaks
-            # the line with the next engine for the language.
+            # the line with the next engine for the language.  A
+            # speed-measure line (measure_line) counts against nobody.
+            if getattr(self._line, 'measure', False):
+                return None
             self._record_backend_failure(
                 self._active_backend,
                 RuntimeError(f"{self._active_backend}: synthesize returned no audio"),

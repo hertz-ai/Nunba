@@ -213,33 +213,49 @@ def _suggest_fallbacks(failed_backend: str) -> tuple[str, ...]:
     return tuple(b for b in _FALLBACK_LADDER if b != failed_backend)
 
 
-def _measure_speech_cost(engine, backend: str, lang: str, phrase: str,
-                         budget_s: float, log) -> None:
-    """Time ``backend`` warm, right after it passed, so a reply is cut into
-    clips by what a line costs this voice here (tts_engine.SentencePipeline;
-    owner 2026-12-04: "this shd be at model setup time").  Kept on the
-    engine (record_speech_cost) for this voice, language and the device it
-    ran on.
+# The check's wall-clock budget (run_handshake's timeout_s), which also
+# bounds setup's speed measure.
+CHECK_BUDGET_S: int = 60
 
-    It says ``phrase`` (the greeting just checked), then the greeting said
-    2, 4, 8 ... times, until a line takes at least twice the greeting's
-    time (the part of a call that grows with length has caught up with the
-    part every call pays: the length the splitter decides around), or the
-    next line would give more audio, or take more time, than the check's
-    budget ``budget_s`` leaves.  A straight line through those times gives
+
+def measure_speech_cost(engine, backend: str, lang: str, phrase: str | None = None,
+                        budget_s: float = CHECK_BUDGET_S, log=logger) -> bool:
+    """Time ``backend`` warm, so a reply is cut into clips by what a line
+    costs this voice here (tts_engine.SentencePipeline; owner 2026-12-04:
+    "this shd be at model setup time").  run_handshake runs it after a pass;
+    the boot warm-up runs it for a voice set up before setup measured
+    (TTSEngine.measure_voice_if_unmeasured).  Kept on the engine
+    (record_speech_cost) for this voice, language and the device it ran on.
+    True when kept.
+
+    It says ``phrase`` (the language's greeting when None), then the
+    greeting said 2, 4, 8 ... times, until a line takes at least twice the
+    greeting's time (the part of a call that grows with length has caught up
+    with the part every call pays: the length the splitter decides around),
+    or the next line would give more audio, or take more time, than
+    ``budget_s`` leaves.  A straight line through those times gives
     per_call_s and per_char_s (a slope below zero is noise: none); the audio
     per char is their audio over their chars.
 
-    Nothing is kept when the engine keeps no such record or the voice does
-    not say where it runs, or a line gives no audio.  Never raises; nothing
-    is shown or played."""
-    try:
-        if not isinstance(engine.speaks_on(backend), str):
-            return
-    except Exception:
-        return  # an engine with no such record (a test double, PiperTTS)
+    Each line is the engine's measure_line, which counts a failure against
+    nobody.  A line that fails or gives no audio, a voice that has not said
+    where it runs, or a measure that ran past ``budget_s`` (boot, with models
+    loading and the GPU shared) leaves the voice unmeasured and nothing else:
+    one INFO line says why, clips stay one per sentence, and the next setup
+    or boot measures again (owner 11-25: one failure never switches off a
+    voice that worked).  Never raises; nothing is shown or played."""
+    if not hasattr(engine, "speaks_on"):
+        return False  # an engine with no such record (a test double, PiperTTS)
+    if phrase is None:
+        phrase = _pick_greeting(lang)[1]
     import tempfile
     started = time.monotonic()
+
+    def _unmeasured(why):
+        log.info("handshake: %s/%s speech cost unmeasured (%s); its clips stay "
+                 "one per sentence, and the next setup or boot measures it again",
+                 backend, lang, why)
+        return False
 
     def _say(text):
         """(chars, seconds to make, seconds of audio), or None: no audio."""
@@ -248,7 +264,7 @@ def _measure_speech_cost(engine, backend: str, lang: str, phrase: str,
         out = None
         try:
             t0 = time.monotonic()
-            out = engine.verify_synth_via_backend(backend, text, path, language=lang)
+            out = engine.measure_line(backend, text, path, language=lang)
             took = time.monotonic() - t0
             size = os.path.getsize(out) if out and os.path.exists(out) else 0
             audio = _measure_duration(out, size) if size else 0.0
@@ -262,6 +278,8 @@ def _measure_speech_cost(engine, backend: str, lang: str, phrase: str,
                         pass
 
     try:
+        if not isinstance(engine.speaks_on(backend), str):
+            return _unmeasured("the voice has not said which device it runs on")
         lines = [_say(phrase)]
         repeat = 1
         while lines[-1] is not None:
@@ -273,11 +291,13 @@ def _measure_speech_cost(engine, backend: str, lang: str, phrase: str,
                 break
             repeat *= 2
             lines.append(_say(" ".join([phrase] * repeat)))
-        if None in lines or len(lines) < 2:
-            log.info("handshake: %s/%s speech cost not measured (%s)",
-                     backend, lang, "a line gave no audio" if None in lines
-                     else "no time left in the check for a longer line")
-            return
+        spent = time.monotonic() - started
+        if None in lines:
+            return _unmeasured("a line gave no audio")
+        if spent > budget_s:
+            return _unmeasured(f"it took {spent:.0f}s, past its {budget_s:.0f}s budget")
+        if len(lines) < 2:
+            return _unmeasured("no time left in the budget for a longer line")
         n = [c for c, _t, _a in lines]
         t = [s for _c, s, _a in lines]
         mean_n, mean_t = sum(n) / len(n), sum(t) / len(t)
@@ -286,19 +306,20 @@ def _measure_speech_cost(engine, backend: str, lang: str, phrase: str,
                                 for x, y in zip(n, t)) / spread)
         per_call = max(0.0, mean_t - per_char * mean_n)
         per_audio = sum(a for _c, _t, a in lines) / sum(n)
-        if engine.record_speech_cost(backend, lang, per_call, per_char, per_audio):
-            log.info("handshake: %s/%s speech cost per_call_s=%.3f "
-                     "per_char_s=%.5f audio_per_char_s=%.4f from %d lines "
-                     "of %s chars", backend, lang, per_call, per_char,
-                     per_audio, len(lines), n)
+        if not engine.record_speech_cost(backend, lang, per_call, per_char, per_audio):
+            return _unmeasured("the voice has not said which device it runs on")
+        log.info("handshake: %s/%s speech cost per_call_s=%.3f "
+                 "per_char_s=%.5f audio_per_char_s=%.4f from %d lines "
+                 "of %s chars", backend, lang, per_call, per_char,
+                 per_audio, len(lines), n)
+        return True
     except Exception as e:
-        log.warning("handshake: %s/%s speech cost not measured: %s",
-                    backend, lang, e)
+        return _unmeasured(f"{type(e).__name__}: {e}")
 
 
 def run_handshake(engine, backend: str,
                   lang: str | None = None,
-                  timeout_s: int = 60,
+                  timeout_s: int = CHECK_BUDGET_S,
                   broadcast: bool = True,
                   play_audio: bool = True,
                   *,
@@ -468,7 +489,7 @@ def run_handshake(engine, backend: str,
     if ok:
         log.info("handshake: %s/%s PASS (%d bytes, %.2fs audio, %.1fs total)",
                  backend, lang_used, n_bytes, duration_s, elapsed)
-        _measure_speech_cost(engine, backend, lang_used, phrase, timeout_s, log)
+        measure_speech_cost(engine, backend, lang_used, phrase, timeout_s, log)
     else:
         log.warning("handshake: %s/%s FAIL — %s",
                     backend, lang_used, err)
