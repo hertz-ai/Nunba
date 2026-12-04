@@ -99,7 +99,7 @@ import NotificationBell from '../components/Common/NotificationBell';
 import AgentSidebar from './chat/AgentSidebar';
 import PdfViewer from './chat/PdfViewer';
 import ChatInputBar from './chat/ChatInputBar';
-import ChatMessageList from './chat/ChatMessageList';
+import ChatMessageList, {drawnAbove} from './chat/ChatMessageList';
 import LlmUpgradeCard from './chat/LlmUpgradeCard';
 import {pollBootstrapStatus, withSetupProgress} from './chat/SetupProgressCard';
 import ProactiveConciergeCard from '../components/chat/ProactiveConciergeCard';
@@ -150,8 +150,29 @@ export function boxAtEnd(box) {
 // end; one who has scrolled up to read is never moved ("scroll to last
 // message shd not interrupt a user held scroll").  shouldScroll: a caller
 // asked for it.
-export function followsNewMessages({lastType, shouldScroll, wasAtEnd}) {
-  return Boolean(shouldScroll) || lastType === 'user' || Boolean(wasAtEnd);
+// Only a change that moves the end counts (#82/#111, owner 2026-11-30:
+// "opening or closing the thought process container is now scrolling for a
+// unknown reason"): a new row, or the last row grew (endBefore -> endNow,
+// both from chatEnd).  A toggle changes neither.  Without them every change
+// counts, as before.
+export function followsNewMessages({lastType, shouldScroll, wasAtEnd, endBefore, endNow}) {
+  if (shouldScroll) return true;
+  const endMoved = !endBefore || !endNow || endNow.rows > endBefore.rows
+    || (endNow.rows === endBefore.rows && endNow.size > endBefore.size);
+  return endMoved && (lastType === 'user' || Boolean(wasAtEnd));
+}
+
+// The end of the chat: how many rows, and how much text the last row holds
+// (its content, and a thinking container's steps).  The open/closed flags
+// (isMainExpanded, a step's isExpanded) are not text, so a toggle leaves it
+// as it was (#82/#111).  Setup progress cards are left out: they are drawn
+// above the conversation (ChatMessageList drawnAbove).
+export function chatEnd(messages) {
+  const rows = messages.filter((m) => !drawnAbove(m));
+  const last = rows[rows.length - 1];
+  const text = (row) => (row && typeof row.content === 'string' ? row.content.length : 0);
+  const steps = last && Array.isArray(last.thinkingSteps) ? last.thinkingSteps : [];
+  return {rows: rows.length, size: text(last) + steps.reduce((n, step) => n + 1 + text(step), 0)};
 }
 
 // Samples per captured mic frame (the Whisper tier's ScriptProcessor).  The
@@ -3729,14 +3750,23 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     return () => box.removeEventListener('scroll', onScroll);
   });
 
+  // The end of the chat as this effect last saw it (chatEnd), so a toggle of
+  // a thought process container is not followed (#82/#111).
+  const chatEndRef = useRef(null);
   useEffect(() => {
     // The chat follows its messages down to the end for the person's own
     // send, and for anything else only when they were at the end
     // (followsNewMessages).  Until 2026-11-29 every change scrolled.
     const last = messages[messages.length - 1];
+    const endNow = chatEnd(messages);
     const follow = followsNewMessages({
       lastType: last && last.type, shouldScroll, wasAtEnd: chatAtEndRef.current,
+      endBefore: chatEndRef.current, endNow,
     });
+    chatEndRef.current = endNow;
+    // Not moved: read where the reader is from the box itself.  Opening a
+    // trace makes the chat taller with no scroll event (#82/#111 review).
+    if (!follow) chatAtEndRef.current = boxAtEnd(chatScrollBox(messagesEndRef.current));
     setTimeout(() => {
       if (follow) scrollToBottom();
       if (shouldScroll) setShouldScroll(false);
@@ -4712,6 +4742,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   // ── Retry: message status updater ──
   const updateMessageStatus = (messageId, updates) => {
+    // A "failed, Retry" or "retrying, Cancel" line appearing under the
+    // person's own last message is not text chatEnd counts, so it asks for
+    // the follow like their send, once as it appears (#82/#111 review).
+    const rows = messagesRef.current;
+    const last = rows[rows.length - 1];
+    if (last && last.messageId === messageId && last.status !== updates.status
+        && (updates.status === 'failed' || updates.status === 'retrying')) {
+      setShouldScroll(true);
+    }
     setMessages(prev => prev.map(msg =>
       msg.messageId === messageId ? { ...msg, ...updates } : msg
     ));
@@ -6848,7 +6887,18 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         askIdsToCheck={askIdsToCheck}
         onInlineChatCard={(card) => {
           // One row per card (by msg_id): sent again, it reopens its row.
+          // A put-off card reopened in place as the last row is not text
+          // chatEnd counts, so it asks for the follow, only while the reader
+          // is at the end: HARTOS sends a waiting ask again on every look and
+          // a reader who scrolled up is never pulled down (owner 11-29;
+          // #82/#111 review).  A new card adds a row and follows as any row.
+          const rows = messagesRef.current || [];
+          const last = rows[rows.length - 1];
+          const reopensLast = Boolean(card && card.msg_id && last
+            && last.type === 'agent_ui' && last.component
+            && last.component.msg_id === card.msg_id && last.cardState);
           setMessages((prev) => chatMessagesAfterCard(prev, card));
+          if (reopensLast && chatAtEndRef.current) setShouldScroll(true);
         }}
       />
     </>
