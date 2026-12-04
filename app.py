@@ -2076,8 +2076,8 @@ import threading
 import time
 import traceback
 
-# pyperclip lazy-imported in clipboard monitor thread — clipboard API can deadlock
-# if another app holds the clipboard lock during startup
+# pyperclip lazy-imported in desktop.clipboard_monitor's poll — clipboard API can
+# deadlock if another app holds the clipboard lock during startup
 # waitress is lazy-imported in start_flask() — no top-level import needed
 import urllib.parse
 
@@ -2273,7 +2273,6 @@ _window = None  # Global window reference
 # everything while the port stays bound.
 _flask_thread = None
 _window_visible = True  # Track window visibility for hotkey toggle
-_last_clipboard = ""  # Last clipboard content for clipboard monitor
 
 
 def _hotkey_listener_thread():
@@ -2329,22 +2328,6 @@ def _hotkey_listener_thread():
             except Exception as e:
                 logging.getLogger(__name__).warning(f"[HOTKEY] Toggle failed: {e}")
 
-
-def _clipboard_monitor_thread():
-    """Background thread that polls the clipboard every 2 seconds.
-
-    Updates the module-level _last_clipboard variable when the clipboard content changes.
-    """
-    global _last_clipboard
-    while True:
-        try:
-            import pyperclip
-            current = pyperclip.paste()
-            if current != _last_clipboard:
-                _last_clipboard = current
-        except Exception:
-            pass
-        time.sleep(2)
 
 _pump_early_splash('Preparing interface...')
 
@@ -4725,11 +4708,6 @@ def _ensure_page_rendered(window, port=5000):
 @gui_app.route('/api/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE'])
 def _gui_api_loading(path):
     return jsonify({'loading': True, 'message': 'Nunba is waking up...'}), 503
-
-@gui_app.route('/clipboard/latest', methods=['GET'])
-def _gui_clipboard_latest():
-    """Return the last observed clipboard content."""
-    return jsonify({'text': _last_clipboard})
 
 @gui_app.route('/', defaults={'path': ''})
 @gui_app.route('/<path:path>')
@@ -10459,10 +10437,12 @@ if __name__ == "__main__":
         logger.info("=== ABOUT TO CALL main() FUNCTION ===")
         logger.info(f"Current args state: sidebar={args.sidebar}, background={args.background}")
 
-        # Start clipboard monitor thread
-        _clipboard_thread = threading.Thread(
-            target=_clipboard_monitor_thread, daemon=True, name='ClipboardMonitor')
-        _clipboard_thread.start()
+        # Clipboard monitor for the chat bar's "Paste from clipboard"
+        # (main.py's GET /clipboard/latest reads it).  The boot app no longer
+        # serves that route: it had no gate, and another machine is served
+        # by the boot app until HARTOS's gate is on.
+        from desktop import clipboard_monitor
+        clipboard_monitor.start()
         logger.info("[STARTUP] Clipboard monitor thread started")
 
         # Run main function
