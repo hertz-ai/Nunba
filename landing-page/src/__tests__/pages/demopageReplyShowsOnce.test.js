@@ -19,15 +19,13 @@
  * list, with the real rule (constants/chatBubble.repeatsShownMessage, the
  * mirror of the tablet's ChatBubble.shouldDrop) and the real chat.new filter.
  */
-const {heardTurnRule} = require('./demopageHarness');
+const fs = require('fs');
+const path = require('path');
 
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 const {isRemoteChatTurn} = require('../../services/realtimeService');
-const {rememberOwnTurn, promoteHeardTurn} = require('../../utils/chatRetry');
 const guards = require('../../utils/ttsGuards');
-
-const fs = require('fs');
-const path = require('path');
+const {rememberOwnTurn, promoteHeardTurn} = require('../../utils/chatRetry');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
@@ -52,7 +50,7 @@ const TEXT_MODE = cut('      if (isTextMode) {', '      const hasText = !!extrac
 const TEXT_ONLY = cut('      if (hasText && !hasAudio) {', '      if (hasAudio) {');
 const WITH_AUDIO = cut('      if (hasAudio) {', '      if (parsed.page_image_url) {');
 const REPLY = `${cut('if (!cardConsumedText && !replyPushed && responseText) {',
-  '} else if (!cardConsumedText && !replyPushed && !notAddressed) {')}}`;
+  '} else if (!cardConsumedText && !replyPushed && !resultData.kept) {')}}`;
 const MIRROR = cut('    return subscribeChatNew((row) => {', '\n  }, []);');
 // The page's other turns that end with a /chat reply: an autonomous creation
 // step (CREATE), the new agent's auto-executed task and a plan run of the
@@ -104,7 +102,12 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     deviceId: DESK,
     currentAgentRef: {current: {prompt_id: AGENT}},
     // 07ebe6b9: a pushed reply tells the page HARTOS took up a heard turn.
-    takeHeardTurnRef: heardTurnRule(requestIdRef, promoteHeardTurn),
+    // The page's own turn rule (promoteHeardTurn) on this page's current
+    // turn; the speech it would cut and the state it would set are not
+    // part of what these tests count.
+    takeHeardTurnRef: {current: (rawId) => promoteHeardTurn(requestIdRef, rawId)},
+    // What the page shows (#20-D): this agent's chat, page visible.
+    agentInFront: () => ({promptId: AGENT, visible: true}),
   };
   const names = Object.keys(scope);
   const values = names.map((n) => scope[n]);

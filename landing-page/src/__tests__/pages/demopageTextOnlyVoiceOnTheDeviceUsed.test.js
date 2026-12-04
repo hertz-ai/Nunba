@@ -18,13 +18,6 @@
  * with the real guard and the real turn record; what is counted is the
  * page's tts.speak calls.
  */
-const {heardTurnRule} = require('./demopageHarness');
-
-const {repeatsShownMessage} = require('../../constants/chatBubble');
-const clipPlayer = require('../../services/ttsClipPlayer');
-const {promoteHeardTurn, rememberOwnTurn} = require('../../utils/chatRetry');
-const guards = require('../../utils/ttsGuards');
-
 const fs = require('fs');
 const path = require('path');
 
@@ -38,24 +31,32 @@ const BRANCH = (() => {
   return SRC.slice(a, b);
 })();
 
+const guards = require('../../utils/ttsGuards');
+const {rememberOwnTurn} = require('../../utils/chatRetry');
+const {repeatsShownMessage} = require('../../constants/chatBubble');
+const clipPlayer = require('../../services/ttsClipPlayer');
+
 const TABLET_TURN = '0507de59-6788-4b36-8a07-7a1ffed3c5f3';
 
-function page({currentTurn = null, ttsEnabled = true, element = audioElement()} = {}) {
+function page({currentTurn = null, ttsEnabled = true, element = audioElement(),
+  front = {promptId: undefined, visible: true}} = {}) {
   const spoken = [];
   const shown = [];
   const timers = [];
-  const requestIdRef = {current: currentTurn};
   const scope = {
     claimForPage: clipPlayer.claimForPage,
     queueForTurn: clipPlayer.queueForTurn,
+    awaitVoice: clipPlayer.awaitVoice,
     getTtsAudioElement: () => element,
     speaksPushedText: guards.speaksPushedText,
     repeatsShownMessage, // the branch shows a message once (demopageReplyShowsOnce)
     ttsEnabled,
     tts: {isAvailable: true, speak: (text) => { spoken.push(text); return Promise.resolve(); }},
-    requestIdRef,
-    // 07ebe6b9: a heard turn's send arriving as text is HARTOS answering it.
-    takeHeardTurnRef: heardTurnRule(requestIdRef, promoteHeardTurn),
+    requestIdRef: {current: currentTurn},
+    // Demopage's open-mic refs (07ebe6b9): each .current is a function.
+    cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
+    // What the page shows (#20-D): by default no agent's chat named, page visible.
+    agentInFront: () => front,
     setMessages: (fn) => { shown.push(...fn([]).map((m) => m.content)); },
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
@@ -167,6 +168,43 @@ describe('one rule for both kinds of voice', () => {
   });
 });
 
+// #20-D, owner 2026-12-01 ~12:5x IST: "for autonomous push from agent it shd be
+// across all devices with same persona , when it plays video or speaks as long
+// as the agent is running in foreground or send notification".  An agent's own
+// message (no person's turn) names its agent; the page says it only with that
+// agent's chat in front of a visible window.  Before, it spoke in any chat, and
+// minimised.
+describe("an agent's own message is said only with that agent's chat in front", () => {
+  const AGENT = '342';
+
+  test("a scheduled agent's message (no request id) is said with its chat in front", () => {
+    const desktop = page({front: {promptId: AGENT, visible: true}});
+    desktop.receive('', 'Here is your news update.', {prompt_id: 342});
+    expect(desktop.spoken).toEqual(['Here is your news update.']);
+  });
+
+  test("a background goal's sends are said with its chat in front, whatever turn the page is on", () => {
+    rememberOwnTurn('desk-turn-20');
+    const desktop = page({currentTurn: 'desk-turn-20', front: {promptId: AGENT, visible: true}});
+    desktop.receive('daemon_goal_7-intermediate-1', 'Time for your practice!', {prompt_id: AGENT});
+    expect(desktop.spoken).toEqual(['Time for your practice!']);
+  });
+
+  test("another agent's chat in front: shown, not said", () => {
+    const desktop = page({front: {promptId: '999', visible: true}});
+    desktop.receive('', 'Here is your news update.', {prompt_id: AGENT});
+    desktop.receive('daemon_goal_7', 'Time for your practice!', {prompt_id: AGENT});
+    expect(desktop.spoken).toEqual([]);
+    expect(desktop.shown).toHaveLength(2);
+  });
+
+  test('the window minimised: not said', () => {
+    const desktop = page({front: {promptId: AGENT, visible: false}});
+    desktop.receive('', 'Here is your news update.', {prompt_id: AGENT});
+    expect(desktop.spoken).toEqual([]);
+  });
+});
+
 // Owner, 2026-11-24: "a text reaching the tablet shd also get the audio
 // delivered as and when it was fanned out isnt?"; 2026-11-27, after a demo
 // turn whose questions were shown and never heard: "only final reply is ever
@@ -197,16 +235,21 @@ describe('a message HARTOS speaks itself is left to its clip', () => {
 });
 
 // rv_voice gap (c): HARTOS marked the message voiced, then its clip never came
-// (the synthesis failed on the TTS worker), and nobody heard it.  The page
-// waits the same audio race; no clip by then, it says the message itself, and
-// a clip that comes later is not played, so it is heard once either way.
+// (the synthesis failed on the TTS worker), and nobody heard it.  The page used
+// to claim it when its 5 s race ended, and so dropped clips that were only slow
+// (live 12-03: 5.5 s and 12.4 s sentences, both faces dropped).  HARTOS now tells
+// the page when a voiced message will not be said (voice_failed); the page says
+// it then, and a clip that comes later is not played, so it is heard once.
 describe('a voiced message whose clip never comes is said by the page', () => {
-  test('no clip by the end of the race: the page says it, once', () => {
+  test('no clip by the end of the race: still left to its voice; told it will not come, the page says it, once', () => {
     rememberOwnTurn('desk-turn-8');
-    const desktop = page({currentTurn: 'desk-turn-8'});
+    const el = audioElement();
+    const desktop = page({currentTurn: 'desk-turn-8', element: el});
     desktop.receive('desk-turn-8-intermediate-1', 'What is her name?', {voiced: true});
     expect(desktop.spoken).toEqual([]);
     desktop.raceEnds();
+    expect(desktop.spoken).toEqual([]);
+    clipPlayer.voiceFailed(el, {request_id: 'desk-turn-8-intermediate-1', action: 'TTS', voice_failed: true});
     expect(desktop.spoken).toEqual(['What is her name?']);
     expect(clipPlayer.playTtsClip(audioElement(), '/tts/audio/q.wav',
       {requestId: 'desk-turn-8-intermediate-1'})).toBe('spoken-by-page');
@@ -259,6 +302,7 @@ describe("the page's own saying never cuts a clip of its turn", () => {
     clipPlayer.playTtsClip(el, '/tts/audio/b1.wav', {requestId: 'desk-turn-12-intermediate-1'});
     desktop.receive('desk-turn-12-intermediate-2', 'And her age?', {voiced: true});
     desktop.raceEnds();
+    clipPlayer.voiceFailed(el, {request_id: 'desk-turn-12-intermediate-2', action: 'TTS', voice_failed: true});
     expect(desktop.spoken).toEqual([]);
     el.finish();
     expect(desktop.spoken).toEqual(['And her age?']);

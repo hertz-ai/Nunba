@@ -75,8 +75,6 @@ function page() {
     const messagesRef = {current: msgs};
     const scope = {
       stopLiveAvatar: () => false, // utils/liveAvatar: the page's cut code stops a live avatar reply (none here)
-      // 07ebe6b9: a typed send stops the earlier turn's voice; none is playing here.
-      cutEarlierSpeechRef: {current: () => {}},
       // what the person typed
       inputMessage: text,
       fileUrl: null, userImage: null, pdffileUrl: null,
@@ -92,6 +90,8 @@ function page() {
       // refs
       lastMessageSentAtRef: {current: 0}, chatMountAtRef: {current: 0},
       requestIdRef: {current: null}, textareaRef: {current: null},
+      // Demopage's open-mic refs (07ebe6b9): each .current is a function.
+      cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
       messagesRef, announcedCapsRef: {current: new Set()},
       loadingRetryRef: {current: 0}, loadingRetryTimersRef: {current: []},
       // setters

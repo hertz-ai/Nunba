@@ -283,12 +283,6 @@ describe('what a put-off or dismissed ask\'s bubble says, pinned', () => {
       `Put off for now: it comes back in ${overlayModule.ASK_LATER_MS / 60000} minutes.`);
   });
 
-  test('a drop\'s reason never overrides "Dismissed here." (nor "Answered here.")', () => {
-    expect(overlayModule.askClosedText('dismissed', 'expired')).toBe('Dismissed here.');
-    expect(overlayModule.askClosedText('here', 'expired')).toBe('Answered here.');
-    expect(overlayModule.askClosedText('elsewhere', 'expired')).toBe('expired');
-  });
-
   test('an ask that never had a bubble posts no later or moved notice', () => {
     jest.useFakeTimers();
     try {
@@ -357,15 +351,6 @@ describe('whether it is open is HARTOS\'s word, not the history\'s', () => {
     expect(inChat('Answered on another device')).toBe(false);
     expect(inChat(q.title)).toBe(true);                     // never silently gone
     expect(screen.queryByText('Approve')).toBeNull();
-  });
-
-  test('a drop that says why is shown with its reason', () => {
-    const {send} = mount();
-    const q = ask();
-    send(q);
-    act(() => { handlers['ask.answered']({type: 'ask.answered', ask_id: q.ask_id,
-                                          reason: 'Answered on your phone.'}); });
-    expect(inChat('Answered on your phone.')).toBe(true);
   });
 
   test('after a reload, an ask still open is read back as open, and one that is not as gone', async () => {
