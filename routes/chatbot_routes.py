@@ -1366,8 +1366,12 @@ def tts_synthesize():
                 engine = get_tts_engine()
                 if engine and hasattr(engine, '_active_backend'):
                     backend = engine._active_backend
-                    device = 'gpu' if getattr(engine, '_prefer_gpu', False) else 'cpu'
-                    get_orchestrator().notify_loaded(ModelType.TTS, backend, device=device)
+                    # Where the voice says it spoke ('cuda', 'cpu'), never a
+                    # guess; HARTOS notify_loaded reads 'cuda' as the GPU.
+                    # Not said yet: nothing is reported.
+                    device = engine.speaks_on(backend)
+                    if device:
+                        get_orchestrator().notify_loaded(ModelType.TTS, backend, device=device)
             except Exception:
                 pass
             return send_file(
