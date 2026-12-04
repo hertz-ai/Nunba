@@ -90,7 +90,9 @@ class TestFallbackEngineCapabilities:
         # MMS-TTS) added 2026-04-29 to fill the 1-3 GB coverage gap +
         # NeuTTS Air added 2026-05-08 (CPU-friendly Apache-2.0 voice
         # clone; closes the audit_neutts_air_2026-05-08 7-surface gap).
+        # + DviTTS-Nano added 2026-12-03 (#127, CPU, six Indian languages).
         from tts.tts_engine import (
+            BACKEND_DVITTS_NANO,
             BACKEND_KOKORO,
             BACKEND_MELOTTS,
             BACKEND_MMS_TTS,
@@ -101,7 +103,7 @@ class TestFallbackEngineCapabilities:
                     BACKEND_INDIC_PARLER, BACKEND_COSYVOICE3, BACKEND_KOKORO,
                     BACKEND_PIPER,
                     BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS,
-                    BACKEND_NEUTTS_AIR}
+                    BACKEND_NEUTTS_AIR, BACKEND_DVITTS_NANO}
         assert set(_FALLBACK_ENGINE_CAPABILITIES.keys()) == expected
 
     def test_f5_vram(self):
@@ -246,6 +248,7 @@ class TestCatalogMapping:
         # BACKEND_PIPER) — they were never valid Nunba backend
         # constants in the first place.
         from tts.tts_engine import (
+            BACKEND_DVITTS_NANO,
             BACKEND_KOKORO,
             BACKEND_MELOTTS,
             BACKEND_MMS_TTS,
@@ -258,7 +261,9 @@ class TestCatalogMapping:
                    # Mid-VRAM tier — 2026-04-29
                    BACKEND_MELOTTS, BACKEND_XTTS_V2, BACKEND_MMS_TTS,
                    # NeuTTS Air — 2026-05-08
-                   BACKEND_NEUTTS_AIR}
+                   BACKEND_NEUTTS_AIR,
+                   # DviTTS-Nano — 2026-12-03 (#127)
+                   BACKEND_DVITTS_NANO}
         assert set(_BACKEND_TO_CATALOG.keys()) == primary
 
 

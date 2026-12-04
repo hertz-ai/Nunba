@@ -394,10 +394,12 @@ class TestChatPayloadOptionalFields:
         assert self._payload(device_id='dev-1')['device_id'] == 'dev-1'
 
     def test_an_open_mic_turn_reaches_hartos_marked(self):
-        """The page's always-on mic marks its turns open_mic, and HARTOS
-        decides from context whether the agent answers (owner 2026-11-24: no
-        keyword gate in the page).  The mark was dropped here, so HARTOS saw
-        room speech as a typed turn.  Every other caller's body is unchanged."""
+        """The page's always-on mic marks its turns open_mic (owner
+        2026-11-24: no keyword gate in the page).  Each is a turn like a typed
+        one (owner 2026-11-30 / 12-01: no "is this for me?" judge); HARTOS
+        reads the mark only so an open-mic final is never answered "send the
+        same message again".  The mark was once dropped here.  Every other
+        caller's body is unchanged."""
         assert 'open_mic' not in self._payload()
         assert 'open_mic' not in self._payload(open_mic=False)
         assert self._payload(open_mic=True)['open_mic'] is True
