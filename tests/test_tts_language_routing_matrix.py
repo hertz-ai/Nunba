@@ -62,7 +62,7 @@ NANO_FIRST = ('hi', 'mr', 'bn', 'pa', 'gu', 'or')
 
 
 @pytest.mark.parametrize('lang', INDIC_LANGS)
-def test_indic_lang_prefers_indic_parler(lang):
+def test_indic_lang_first_choice_is_parler_or_nano(lang):
     prefs = _FALLBACK_LANG_ENGINE_PREFERENCE[lang]
     if lang in NANO_FIRST:
         from tts import tts_engine as _te

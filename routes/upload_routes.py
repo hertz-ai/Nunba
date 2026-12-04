@@ -124,10 +124,11 @@ def _learn_avatar_gender(path, avatar_id):
     """Ask the image model whether the avatar's face is a man's or a woman's and store a clear
     answer on its row (#128; owner 2026-12-03: "avatar upload shd understand the gender from
     the face recognition we have").  Nothing here recognises faces (owner 11-29: detection only,
-    no stored biometrics): HARTOS's one image-description path is asked one fixed question, its
-    answer on the audit trail and NOT cached (a cache file per upload is never read again and
-    would keep each face's gender on disk).  Only 'female' or 'male' is
-    stored; anything else leaves it NULL, which every reader takes as no preference.  Then
+    no stored biometrics): HARTOS's one image-description path is asked one fixed question.  Its
+    answer is NOT cached (a cache file per upload is never read again), but it reaches the disk
+    the way every image description does: the audit trail (image_describe._audited) and the LLM
+    debug log (http_pool's frozen_debug).  Only 'female' or 'male' is
+    stored on the row; anything else leaves it NULL, which every reader takes as no preference.  Then
     HARTOS's remembered lookup of the avatar is dropped, so the next reply reads it.  Runs on a
     background thread after the upload has answered; never raises."""
     try:

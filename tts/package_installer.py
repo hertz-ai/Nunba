@@ -2769,7 +2769,9 @@ def _download_model_weights(backend: str,
 
     Checks ~/.cache/huggingface/hub/ AND ~/.nunba/ before downloading.
     Every download goes through _hub_snapshot_download (the stored token,
-    and a gated or missing repo answered instead of raised).
+    and a gated or missing repo answered instead of raised), except
+    DviTTS-Nano's, which HARTOS's model_storage fetches into its own model
+    folder at a pinned revision (dvitts_tool.ensure_weights).
     """
     try:
         import huggingface_hub  # noqa: F401  (is the hub installed at all)

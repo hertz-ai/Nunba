@@ -564,7 +564,7 @@ class TestGetLangPreferenceCatalogIntegration:
             f"Expected '{BACKEND_INDIC_PARLER}' first for 'ta', got '{pref[0]}'"
         )
 
-    def test_hi_preference_starts_with_indic_parler(self):
+    def test_hi_preference_starts_with_dvitts_nano(self):
         """Hindi (hi) starts with DviTTS-Nano (#127, owner 12-03: "DviTTS-Nano on CPU for
         speed"), the catalog's first rung; it was omnivoice's before that change, and this test
         was red then."""

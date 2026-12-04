@@ -103,7 +103,7 @@ class TestIndicRouting:
         for lang in _INDIC_LANGS:
             assert lang in _FALLBACK_LANG_ENGINE_PREFERENCE, f"Indic lang {lang} has no preference"
 
-    def test_all_indic_prefer_indic_parler_first(self):
+    def test_indic_langs_start_with_parler_or_nano(self):
         """Every Indic language starts with Indic Parler, except the six DviTTS-Nano speaks,
         which start with it and keep Indic Parler next (#127, owner 12-03)."""
         from tts import tts_engine as _te
