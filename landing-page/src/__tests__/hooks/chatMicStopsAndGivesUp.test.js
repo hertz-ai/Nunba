@@ -57,7 +57,12 @@ class FakeSocket {
     this.readyState = 3;
     if (this.onclose) this.onclose({code, reason});
   }
-  say(text, isFinal) { if (this.onmessage) this.onmessage({data: JSON.stringify({text, is_final: isFinal})}); }
+  // A browser drops what arrives once its socket is closing or closed.
+  say(text, isFinal) {
+    if (this.readyState === 1 && this.onmessage) this.onmessage({data: JSON.stringify({text, is_final: isFinal})});
+  }
+  // The server: this flush is done (after its final, if it had words).
+  flushed() { if (this.readyState === 1 && this.onmessage) this.onmessage({data: JSON.stringify({flushed: true})}); }
   send(data) { this.sent.push(data); }
   close() { this.readyState = 3; if (this.onclose) this.onclose({code: 1000, reason: ''}); }
 }
@@ -191,7 +196,7 @@ describe('the chat page mic', () => {
     expect(page.audio.tracks[0].stop).toHaveBeenCalled();
 
     sockets[0].say('hello there', true);
-    jest.advanceTimersByTime(500);
+    sockets[0].flushed();
     expect(page.sent).toEqual(['hello there']);
     expect(page.recording).toEqual([true, false]);
 
@@ -239,10 +244,117 @@ describe('the chat page mic', () => {
   });
 });
 
+// Owner 12-03: the 1 s pause counts between words as the server gives them
+// during live transcription, interim words included (C14).
+describe('the chat page mic sends 1 s after the last words heard', () => {
+  test('1 s counts from the last words', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', true);
+    jest.advanceTimersByTime(800);
+    sockets[0].say('the red', false);
+    jest.advanceTimersByTime(1500);
+    expect(page.sent).toEqual([]);
+    sockets[0].say('the red ball', true);
+    jest.advanceTimersByTime(999);
+    expect(page.sent).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(page.sent).toEqual(['I want the red ball']);
+  });
+
+  test('words waiting when the socket drops mid-utterance are sent after it comes back', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', true);
+    sockets[0].say('the red', false);
+    sockets[0].serverClose();
+    jest.advanceTimersByTime(STT_RECONNECT_DELAYS_MS[0]);
+    sockets[1].open();
+    jest.advanceTimersByTime(1000);
+    expect(page.sent).toEqual(['I want']);
+  });
+
+  test('Stop with an interim pending sends the whole utterance', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', true);
+    sockets[0].say('the red', false);
+    page.recognitionRef.current.stop();
+    sockets[0].say('the red ball', true);
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['I want the red ball']);
+  });
+});
+
+// rv_9403 F2 (hartos-84): Stop closed the speech socket 500 ms after asking for
+// the last words.  A final that carries a second voice needs 0.36-0.62 s for
+// who-spoke-when alone on an iGPU or CPU, so the close beat it and the last
+// words were lost.  The server ends every flush with {flushed: true}, after the
+// flush's final (HARTOS a255b25eb); Stop closes on that, or when the socket
+// ends, never on a timer.
+describe('Stop keeps the speech socket until the server says the flush is done', () => {
+  test('a final 700 ms after Stop is sent, and the socket closes on the marker after it', async () => {
+    const page = await started(chatPage());
+    page.recognitionRef.current.stop();
+    jest.advanceTimersByTime(700);
+    sockets[0].say('the red ball', true);
+    expect(sockets[0].readyState).toBe(1);
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['the red ball']);
+    expect(page.recording).toEqual([true, false]);
+    expect(sockets[0].readyState).toBe(3);
+  });
+
+  test('a final 100 ms after Stop closes at once, with no added wait', async () => {
+    const page = await started(chatPage());
+    page.recognitionRef.current.stop();
+    jest.advanceTimersByTime(100);
+    sockets[0].say('ball', true);
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['ball']);
+    expect(sockets[0].readyState).toBe(3);
+  });
+
+  test('an empty flush closes on the marker and leaves nothing open', async () => {
+    const page = await started(chatPage());
+    page.recognitionRef.current.stop();
+    sockets[0].flushed();
+    expect(sockets[0].readyState).toBe(3);
+    expect(page.recording).toEqual([true, false]);
+    jest.advanceTimersByTime(60000);
+    expect(page.sent).toEqual([]);
+    expect(sockets).toHaveLength(1);
+    expect(page.toasts).toEqual([]);
+  });
+
+  test('a pause final still decoding when Stop is pressed does not close the socket before the marker', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('I want', false);
+    page.recognitionRef.current.stop();
+    jest.advanceTimersByTime(300);
+    sockets[0].say('I want', true);            // the pause's own final
+    jest.advanceTimersByTime(400);
+    expect(sockets[0].readyState).toBe(1);
+    sockets[0].say('the red ball', true);      // the flush's final, 700 ms in
+    sockets[0].flushed();
+    expect(page.sent).toEqual(['I want the red ball']);
+    expect(sockets[0].readyState).toBe(3);
+  });
+
+  test('a socket that ends while Stop waits ends the stop at once, with no reconnect or warning', async () => {
+    const page = await started(chatPage());
+    sockets[0].say('hello', true);
+    page.recognitionRef.current.stop();
+    sockets[0].serverClose(1006, '');
+    expect(page.sent).toEqual(['hello']);
+    expect(page.recording).toEqual([true, false]);
+    jest.advanceTimersByTime(60000);
+    expect(sockets).toHaveLength(1);
+    expect(page.toasts).toEqual([]);
+  });
+});
+
 // The page's unmount effect, cut out of Demopage.js and run with a fake
 // useEffect; returns what React would call when the page goes away.
 function leavePage(page, {nativeOn = false, nativeStop = null} = {}) {
-  const effect = cut(SRC, '// Leaving the page closes its mic', '// ── Wake word');
+  const effect = cut(SRC, '// Leaving the page closes its mic', '// ── Clipboard fetch');
   let cleanup = null;
   const names = ['useEffect', 'recognitionRef', 'nativeMicActiveRef', 'window'];
   // eslint-disable-next-line no-new-func
@@ -429,5 +541,67 @@ describe('the chat page going away', () => {
     await Promise.resolve();
     expect(page.sent).toEqual([]);
     expect(page.composer).toEqual([]);
+  });
+});
+
+// The page's audio context closing as a browser's does (Web Audio spec):
+// close() marks it closed at once and returns a promise; close() on a closed
+// one returns a promise that REJECTS, which a try/catch around the call never
+// sees.  Returns the rejected promises, each marked once a handler is on it.
+function closesLikeABrowser(ctx) {
+  const rejected = [];
+  ctx.state = 'running';
+  ctx.close = jest.fn(() => {
+    if (ctx.state === 'closed') {
+      const message = 'Cannot close a closed AudioContext.';
+      const p = Promise.reject(new Error(message));
+      const entry = {p, message, handled: false};
+      const then = p.then.bind(p);
+      // .catch and .finally go through .then, so this sees every handler.
+      p.then = (...args) => { entry.handled = true; return then(...args); };
+      rejected.push(entry);
+      return p;
+    }
+    ctx.state = 'closed';
+    return Promise.resolve();
+  });
+  return rejected;
+}
+
+// The rejections nothing handled; then handles them all, so a failing run
+// ends here and not as a stray rejection in the next test.
+function unhandledCloses(rejected) {
+  const left = rejected.filter((r) => !r.handled).map((r) => r.message);
+  rejected.forEach((r) => r.p.catch(() => {}));
+  return left;
+}
+
+describe('the chat page mic stopped a second time', () => {
+  // Build #24, 12-03 20:18:58 IST (avatar-lowvram): turning the open mic off
+  // on an agent's page raised the red pill "Something went wrong" with
+  // "Unhandled rejection: Cannot close a closed AudioContext."  Stop leaves
+  // the page's mic in recognitionRef, so the page going away (opening another
+  // agent) or a second Stop runs the same stopAudio again.
+  test('Stop, then the page going away, closes the audio once and raises nothing', async () => {
+    const page = await started(chatPage());
+    const rejected = closesLikeABrowser(page.audio.ctx);
+
+    page.recognitionRef.current.stop();
+    leavePage(page)();
+
+    expect(unhandledCloses(rejected)).toEqual([]);
+    expect(page.audio.ctx.close).toHaveBeenCalledTimes(1);
+  });
+
+  test('Stop pressed twice closes the audio once and raises nothing', async () => {
+    const page = await started(chatPage());
+    const rejected = closesLikeABrowser(page.audio.ctx);
+
+    const mic = page.recognitionRef.current;
+    mic.stop();
+    mic.stop();
+
+    expect(unhandledCloses(rejected)).toEqual([]);
+    expect(page.audio.ctx.close).toHaveBeenCalledTimes(1);
   });
 });
