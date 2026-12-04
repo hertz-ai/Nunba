@@ -236,6 +236,12 @@ class _BootEngine:
         self.lang = 'en'
         self.set_to = []
         self.said = []
+        self.measured = []
+
+    def measure_voice_if_unmeasured(self, backend, language):
+        # After its greeting: the voice is loaded and has said where it runs.
+        self.measured.append((language, backend, len(self.said)))
+        return False
 
     def set_language(self, language):
         self.set_to.append(language)
@@ -373,6 +379,16 @@ def test_a_voice_that_needs_the_gpu_is_started_only_with_room_there(boot):
 def test_nothing_is_pre_loaded_while_the_person_is_chatting(boot):
     engine, _ = boot(preferred='en', spoken=['ta'], free_gb=6.0, busy=True)
     assert engine.said == []
+    assert engine.measured == []
+
+
+def test_each_voice_warmed_is_measured_by_setup_if_it_never_was(boot):
+    """A voice set up before setup measured its speed has nothing on file
+    for SentencePipeline (owner 12-04: "this shd be at model setup time").
+    The warm-up asks the engine, after each voice's greeting, to run setup's
+    measure for it when it has none (TTSEngine.measure_voice_if_unmeasured)."""
+    engine, _ = boot(preferred='en', spoken=['ta'], free_gb=1.4)
+    assert engine.measured == [('en', 'piper', 1), ('ta', 'mms_tts', 2)], engine.measured
 
 
 # ── The warm-up with the real engine: nobody heard its lines ───────────

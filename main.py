@@ -6995,6 +6995,11 @@ def start_background_services():
                         if os.path.exists(_test_path):
                             os.unlink(_test_path)
                         logging.info(f"TTS warm-up: engine pre-loaded (lang={_lang})")
+                        # A voice set up before setup measured its speed has
+                        # nothing on file for SentencePipeline: setup's own
+                        # check measures it now, silently (owner 12-04: "this
+                        # shd be at model setup time").
+                        engine.measure_voice_if_unmeasured(_backend, _lang)
                     except Exception as _se:
                         logging.info(f"TTS warm-up: pre-load skipped ({_se}) — first response uses Piper")
 

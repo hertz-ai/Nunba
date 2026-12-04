@@ -586,6 +586,25 @@ def _normalize_lang(lang: str | None) -> str:
     return lang.replace('_', '-').split('-')[0].lower()
 
 
+def _speech_costs_read(raw: dict) -> dict:
+    """tts_state.json's 'speech_cost' (TTSEngine.record_speech_cost), whole
+    rows only: {voice: {language: {device: {per_call_s, per_char_s,
+    audio_per_char_s, at}}}}, each figure a number of zero or more."""
+    figures = ('per_call_s', 'per_char_s', 'audio_per_char_s')
+    kept: dict = {}
+    for backend, langs in raw.items():
+        for lang, devices in (langs.items() if isinstance(langs, dict) else ()):
+            for device, row in (devices.items() if isinstance(devices, dict) else ()):
+                values = [row.get(k) for k in figures] if isinstance(row, dict) else [None]
+                if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                           and v >= 0 for v in values):
+                    continue
+                kept.setdefault(str(backend), {}).setdefault(str(lang), {})[str(device)] = {
+                    **{k: float(v) for k, v in zip(figures, values)},
+                    'at': row.get('at') if isinstance(row.get('at'), (int, float)) else None}
+    return kept
+
+
 def _capable_backends_for(lang: str | None) -> frozenset[str]:
     """Return the allowlist of backends that can speak `lang`.
     Unknown langs fall through to the English-capable set (Piper etc.)
@@ -1427,18 +1446,50 @@ class PreSynthCache:
 # STREAMING SENTENCE PIPELINE — chunk LLM output → TTS → audio
 # ════════════════════════════════════════════════════════════════════
 
+def _speech_cost_of(text):
+    """What saying ``text`` costs with the running engine's voice, as setup
+    measured it (TTSEngine.speech_cost), or None: no engine runs, or nothing
+    is on file for that voice.  Never starts an engine."""
+    engine = _engine
+    if engine is None:
+        return None
+    try:
+        cost = engine.speech_cost(text)
+    except Exception as e:
+        logger.debug(f"Sentence pipeline: speech cost not read ({e})")
+        return None
+    return cost if isinstance(cost, dict) else None
+
+
 class SentencePipeline:
     """
-    Converts streaming LLM text into sentence-level TTS chunks.
+    Converts streaming LLM text into TTS clips of whole sentences.
 
     As the LLM streams tokens, this pipeline:
     1. Accumulates text until a sentence boundary (. ! ? newline)
-    2. Immediately submits the sentence for TTS synthesis
+    2. Puts the sentence in a clip (below); a clip that is full goes for
+       TTS synthesis
     3. Queues the audio for playback
-    4. Starts synthesizing the NEXT sentence while the current one plays
+    4. Makes the NEXT clip while the current one plays
 
-    This gives "instant" voice response — the first sentence plays
-    while the rest is still being generated.
+    How many sentences a clip holds.  Owner 2026-12-04: a four-sentence
+    Tamil reply came as three clips with three abrupt joins, when one call
+    was as quick (warm mms_tts: 19 chars 1797 and 1313 ms, 36 chars ~776 ms,
+    149 chars 1313 ms).  So by what setup measured of the voice that says
+    them (TTSEngine.speech_cost; tts_handshake.run_handshake measures): a
+    line takes per_call_s + per_char_s * chars to make and gives
+    audio_per_char_s seconds of audio per char.
+      * The first clip takes the next sentence while that delays the first
+        audio by no more than one call's own cost (per_char_s * the chars
+        added <= per_call_s), never more than the call it saves.
+      * A later clip takes sentences while making it takes no longer than
+        the audio made before it plays, so nobody waits between clips.
+      * A sentence of a voice with nothing on file, or one another voice or
+        language says (a sung part, a marked language), is a clip of its
+        own, and so is each sentence after a clip that could not be planned.
+    A clip goes for synthesis when the next sentence does not fit it, at
+    flush() or at wait().  A sentence is never cut.  With nothing on file
+    every sentence goes as it ends, as before.
     """
 
     # Sentence boundary characters
@@ -1450,7 +1501,7 @@ class SentencePipeline:
         """
         Args:
             synth_fn: callable(text, output_path) -> path_or_None
-            on_audio_ready: callable(audio_path, sentence_text) — called when a chunk is ready
+            on_audio_ready: callable(audio_path, clip_text), called when a clip is ready
         """
         self._synth_fn = synth_fn
         self._on_ready = on_audio_ready
@@ -1458,6 +1509,16 @@ class SentencePipeline:
         self._sentence_num = 0
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._futures = []
+        # The clip being filled: its sentences as fed, and its voice's cost.
+        self._open = []
+        self._open_cost = None
+        # The plan, in seconds from the first call: when the voice is free
+        # and until when the audio made so far plays.  False once a clip
+        # went out that could not be planned.
+        self._clips = 0
+        self._free_at = 0.0
+        self._plays_until = 0.0
+        self._planned = True
 
     def feed(self, token):
         """Feed a token from the LLM stream."""
@@ -1475,21 +1536,68 @@ class SentencePipeline:
             if any(lower.endswith(a) for a in self.ABBREVS):
                 return
 
-            sentence = self._buffer.strip()
+            sentence = self._buffer
             self._buffer = ""
-            if len(sentence) > 2:
-                self._submit(sentence)
+            if len(stripped) > 2:
+                self._take(sentence)
 
     def flush(self):
-        """Flush remaining buffer as final sentence."""
-        remaining = self._buffer.strip()
+        """Flush remaining buffer as final sentence, and send the clip being
+        filled."""
+        remaining = self._buffer
         self._buffer = ""
-        if len(remaining) > 2:
-            self._submit(remaining)
+        if len(remaining.strip()) > 2:
+            self._take(remaining)
+        self._close()
 
-    def _submit(self, sentence):
+    def _take(self, sentence):
+        """One whole sentence as fed (with the space after it): into the
+        clip being filled when it fits, else that clip goes and this
+        sentence starts the next one."""
         self._sentence_num += 1
-        num = self._sentence_num
+        cost = _speech_cost_of(sentence.strip())
+        if self._open and cost is not None and self._fits(sentence, cost):
+            self._open.append(sentence)
+            return
+        self._close()
+        if cost is None:
+            self._submit(sentence.strip(), None)
+        else:
+            self._open, self._open_cost = [sentence], cost
+
+    def _fits(self, sentence, cost):
+        """Whether ``sentence`` joins the clip being filled (the class
+        docstring's rule)."""
+        if cost.get('voice') != self._open_cost.get('voice'):
+            return False
+        chars = len((''.join(self._open) + sentence).strip())
+        per_call, per_char = cost['per_call_s'], cost['per_char_s']
+        if not self._clips:
+            return per_char * (chars - len(self._open[0].strip())) <= per_call
+        return self._planned and (per_call + per_char * chars
+                                  <= self._plays_until - self._free_at)
+
+    def _close(self):
+        """Send the clip being filled, if any."""
+        if self._open:
+            text = ''.join(self._open).strip()
+            cost = self._open_cost
+            self._open, self._open_cost = [], None
+            self._submit(text, cost)
+
+    def _submit(self, text, cost):
+        """One clip for synthesis, planned by its voice's ``cost`` (None:
+        not planned, and no later clip is filled)."""
+        if cost is None:
+            self._planned = False
+        else:
+            chars = len(text)
+            ready = self._free_at + cost['per_call_s'] + cost['per_char_s'] * chars
+            self._plays_until = (max(ready, self._plays_until)
+                                 + cost['audio_per_char_s'] * chars)
+            self._free_at = ready
+        self._clips += 1
+        num = self._clips
 
         def _do():
             try:
@@ -1497,9 +1605,9 @@ class SentencePipeline:
                 with tempfile.NamedTemporaryFile(suffix='.wav', delete=False,
                                                   prefix=f'tts_s{num}_') as f:
                     out_path = f.name
-                result = self._synth_fn(sentence, out_path)
+                result = self._synth_fn(text, out_path)
                 if result and self._on_ready:
-                    self._on_ready(result, sentence)
+                    self._on_ready(result, text)
             except Exception as e:
                 logger.debug(f"Sentence pipeline TTS failed: {e}")
 
@@ -1507,8 +1615,10 @@ class SentencePipeline:
         self._futures.append(fut)
 
     def wait(self):
-        """Wait for all pending synthesis to complete."""
+        """Send the clip being filled and wait for all pending synthesis to
+        complete."""
         from concurrent.futures import wait as cf_wait
+        self._close()
         if self._futures:
             cf_wait(self._futures)
             self._futures.clear()
@@ -1700,6 +1810,8 @@ class TTSEngine:
         instance._install_threads = {}
         instance._spoken_languages = []
         instance._voice_record = {}
+        # What setup measured of each voice's lines (record_speech_cost).
+        instance._speech_cost = {}
         instance._stamped_this_run = set()
         # The line being spoken on each thread (synthesize sets it).
         instance._line = threading.local()
@@ -2997,6 +3109,10 @@ class TTSEngine:
                 backend: fp for backend, fp in lifted.items()
                 if isinstance(backend, str) and isinstance(fp, str) and fp}
 
+        cost = data.get('speech_cost')
+        if isinstance(cost, dict):
+            self._speech_cost = _speech_costs_read(cost)
+
         persisted = data.get('demoted')
         if not isinstance(persisted, dict):
             return
@@ -3094,6 +3210,11 @@ class TTSEngine:
                     for backend, rec in self._voice_record.items()
                     if backend not in (BACKEND_PIPER, BACKEND_NONE)
                 },
+                'speech_cost': {
+                    backend: {lang: {device: dict(row) for device, row in devices.items()}
+                              for lang, devices in langs.items()}
+                    for backend, langs in self._speech_cost.items()
+                },
             }
 
             try:
@@ -3148,6 +3269,93 @@ class TTSEngine:
         """The languages lines were last spoken in, newest last (this run
         and the runs before it, from ``tts_state.json``)."""
         return list(self._spoken_languages)
+
+    # ── What a line costs a voice here (setup measures it) ─────────────
+    # Owner 2026-12-04: a four-sentence Tamil reply came as three clips with
+    # three abrupt joins, and "this shd be at model setup time".  Setup's
+    # check (tts_handshake.run_handshake) times the voice and keeps the
+    # figures here; SentencePipeline reads them through speech_cost.
+
+    def speaks_on(self, backend) -> str | None:
+        """The device ``backend``'s lines run on, as the loaded voice says
+        it: a worker names it in each answer, an in-process voice runs on
+        the CPU.  None when the voice is not loaded or has not said."""
+        device = getattr(self._backends.get(backend), 'spoke_on', None)
+        return device if isinstance(device, str) and device else None
+
+    def record_speech_cost(self, backend, language, per_call_s, per_char_s,
+                           audio_per_char_s) -> bool:
+        """Keep what setup measured of a line by ``backend`` in ``language``
+        on the device it runs on now: it takes per_call_s + per_char_s *
+        chars to make and gives audio_per_char_s seconds of audio per char.
+        Kept in tts_state.json, so later runs read it.  False, and nothing
+        kept, when the voice has not said where it runs."""
+        device = self.speaks_on(backend)
+        if not device:
+            return False
+        import time as _time
+        row = {'per_call_s': float(per_call_s), 'per_char_s': float(per_char_s),
+               'audio_per_char_s': float(audio_per_char_s), 'at': _time.time()}
+        with self._state_lock:
+            self._speech_cost.setdefault(backend, {}).setdefault(
+                _normalize_lang(language), {})[device] = row
+            self._save_persisted_demotions()
+        return True
+
+    def speech_cost_on_file(self, backend, language) -> dict | None:
+        """What setup measured of ``backend`` in ``language`` on the device
+        it runs on now (record_speech_cost), or None."""
+        device = self.speaks_on(backend)
+        if not device:
+            return None
+        with self._state_lock:
+            row = ((self._speech_cost.get(backend) or {})
+                   .get(_normalize_lang(language)) or {}).get(device)
+        return dict(row) if row else None
+
+    def speech_cost(self, text) -> dict | None:
+        """What saying ``text`` costs with the voice that says it now, as
+        setup measured it, or None.  Only for text one voice says: every
+        part of it is speech in the engine's current language (the
+        segmenter's reading, as synthesize reads it), so the active voice
+        says it, and no voice switch is under way.  The row carries 'voice'
+        (backend, language, device) so a caller can tell voices apart."""
+        if self._pending_backend:
+            return None
+        try:
+            from tts.language_segmenter import segment
+            parts = segment(text, language=self._language)
+        except Exception:
+            return None
+        lang = _normalize_lang(self._language)
+        if not parts or any(p.get('type', 'speech') != 'speech'
+                            or _normalize_lang(p.get('lang')) != lang
+                            for p in parts):
+            return None
+        backend = self._active_backend
+        row = self.speech_cost_on_file(backend, lang)
+        if row:
+            row['voice'] = (backend, lang, self.speaks_on(backend))
+        return row
+
+    def measure_voice_if_unmeasured(self, backend, language) -> bool:
+        """Run setup's check, which measures a voice once it passes
+        (tts_handshake.run_handshake), for ``backend`` in ``language`` when
+        nothing is on file for it on the device it runs on: a voice set up
+        before setup measured.  Silent: no card, nothing played.  The boot
+        warm-up calls it after the voice's greeting, so the voice is loaded
+        and has said where it runs.  A language with no greeting of its own
+        is not measured: the check would speak the English one.  True when
+        the check ran."""
+        from core.constants import GREETINGS
+
+        from tts import tts_handshake
+        if (not self.speaks_on(backend) or language not in GREETINGS
+                or self.speech_cost_on_file(backend, language)):
+            return False
+        tts_handshake.run_handshake(self, backend, lang=language,
+                                    broadcast=False, play_audio=False)
+        return True
 
     @classmethod
     def restore_voices_waiting_for(cls, key_name: str) -> list[str]:
@@ -5082,6 +5290,9 @@ class _SubprocessTTSBackend:
         # Cache the ToolWorker instance the first time we look it up.
         self._worker = None
         self._synthesize_fn = None
+        # The device the last line ran on, as the worker answered it
+        # (TTSEngine.speaks_on); None until a line is made.
+        self.spoke_on = None
 
     # ── Lazy resolution of the tool module ──────────────────────
 
@@ -5194,6 +5405,9 @@ class _SubprocessTTSBackend:
             err.needs_key = str(result.get('needs_key') or '')  # type: ignore[attr-defined]
             err.key_refused = bool(result.get('key_refused'))  # type: ignore[attr-defined]
             raise err
+        device = result.get('device')
+        if isinstance(device, str) and device:
+            self.spoke_on = device
         return result.get('path', output_path)
 
     def unload_model(self):
@@ -5250,6 +5464,8 @@ class _InProcessTTSBackend:
     We import the function and call it directly in-process.
     """
 
+    spoke_on = 'cpu'  # TTSEngine.speaks_on: in this process, on the CPU
+
     def __init__(self, synth_fn, engine_id: str):
         self._fn = synth_fn
         self._engine_id = engine_id
@@ -5275,6 +5491,8 @@ class _InProcessTTSBackend:
 
 class _LazyPiper:
     """Lazy wrapper for Piper TTS. CPU-only ONNX, English, 22050Hz. Last-resort fallback."""
+
+    spoke_on = 'cpu'  # TTSEngine.speaks_on: CPU-only ONNX
 
     def __init__(self):
         self._tts = None
