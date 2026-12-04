@@ -25,9 +25,15 @@ import pytest
 class TestShouldBootDraftThreshold:
     """Draft boot ≥10GB total AND ≥1GB free; else main-only."""
 
-    def test_8gb_card_does_not_boot_draft(self, synthetic_cuda):
+    def test_8gb_card_does_not_boot_draft(self, synthetic_cuda, monkeypatch):
         synthetic_cuda(total_gb=8.0, free_gb=6.5)
         from llama.llama_config import LlamaConfig
+        # No small TTS known to be active.  With English and piper/kokoro
+        # active, an 8-10 GB card does boot the draft (the cohort-aware
+        # fast-path, 12c93048), and the active TTS is read from the engine
+        # singleton, which an earlier test file can leave behind: on CI's
+        # ubuntu run it said piper and this test failed (the #92 run).
+        monkeypatch.setattr(LlamaConfig, '_read_active_tts', staticmethod(lambda: None))
         assert LlamaConfig.should_boot_draft(refresh=True) is False, (
             "8GB card must NOT boot draft — leaves no room for TTS"
         )

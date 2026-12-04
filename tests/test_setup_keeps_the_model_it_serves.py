@@ -31,6 +31,7 @@ doubles the socket table; otherwise the table is doubled empty, so no test
 here reads the real one.
 """
 import json
+import os
 import time
 import types
 from unittest.mock import MagicMock, patch
@@ -59,8 +60,13 @@ class _Models:
 
 
 def _served_path(index):
-    # llama-server names the model by the full path it was started with
-    return r'C:\Users\someone\.trueflow\models' + '\\' + MODEL_PRESETS[index].file_name
+    # llama-server names the model by the full path it was started with, in
+    # the form of the OS it runs on (the server is on this machine).  A
+    # Windows path here read as one file name on macOS and Linux, where
+    # os.path.basename does not split on '\', and no preset matched (CI,
+    # the #92 run).
+    return os.path.join(os.path.expanduser('~'), '.trueflow', 'models',
+                        MODEL_PRESETS[index].file_name)
 
 
 def _ledger(rows, free):
