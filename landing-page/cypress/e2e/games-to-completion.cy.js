@@ -283,9 +283,9 @@ function occupancySig(cell, win) {
  * the board sat at one red against eight black, on Red's turn, unchanged for
  * 1,190 rounds.
  *
- * The board is readable without any hooks into the game. An occupied square
- * holds exactly one child, and its background says whose piece it is: Red is
- * rgb(229,57,53) and Black rgb(51,51,51). Red men move up the board (dr -1)
+ * The board is readable without any hooks into the game: a piece's background
+ * says whose it is (occupantOf reads it). Red is rgb(229,57,53) and Black
+ * rgb(51,51,51). Red men move up the board (dr -1)
  * and kings move both ways, so both directions are tried; a king is not
  * distinguishable by colour, and offering an illegal backward move costs
  * nothing because the engine rejects it.
@@ -780,16 +780,12 @@ describe('Every game is driven to completion', () => {
                   const cellAt = (row, col) =>
                     rc.find((x) => x.row === row && x.col === col);
 
-                  // One source cell per round, then the squares a piece could
-                  // legally travel to from it. Sequential clicking only ever
-                  // produced horizontally adjacent pairs, which are never a
-                  // legal checkers move; the diagonals are what that game needs,
-                  // and a plain source click is what Reversi and Mancala need.
                   // Checkers is played properly rather than swept: read the
-                  // board, pick a legal move, click its two squares. The sweep
-                  // reduces Red to one piece in five rounds and then cannot
-                  // find that piece's single legal from/to pair, which is the
-                  // whole reason this game never finished.
+                  // board, pick a legal move, click its two squares. Sweeping a
+                  // source cell and its diagonals reduced Red to one piece in
+                  // five rounds and then could not find that piece's single
+                  // legal from/to pair, which is the whole reason this game
+                  // never finished.
                   if (g.id === 'checkers') {
                     const moves = chooseCheckersMove(rc, doc.defaultView);
                     lastMoveCount = moves.length;
@@ -837,6 +833,8 @@ describe('Every game is driven to completion', () => {
                       .then(() => false);
                   }
 
+                  // Every other board: one source cell per round, the next one
+                  // each round, then the cells on its diagonals.
                   const src = rc[n % rc.length];
                   const targets = [src];
                   [[-1, -1], [-1, 1], [1, -1], [1, 1], [-2, -2], [-2, 2], [2, -2], [2, 2]]
