@@ -6,22 +6,19 @@
  * ours (a reverse geocoder at api.bigdatacloud.net in curriculai, essentials
  * and hertz; a file on raw.githubusercontent.com in knnresults), so a
  * signed-in person's token would have gone to those hosts with each call
- * (found in the review of a2c1dc49).  A client says sendToken: false and no
- * request of it carries the token.
+ * (found in the review of a2c1dc49).
  *
  * That leak was latent, never live: nothing in the app imported those four
  * pages or parallaxCodepen (they imported only each other), knnresults needs
  * packages that are not installed, and the shipped bundle never held the
  * geocoder's host.  The five files were deleted on 2026-11-22, so today no
- * client is made for a foreign host at all.  The option and both checks
- * stay, for the next one.
+ * client is made for a foreign host at all.
  *
  * Two checks:
- *   - at the wire, with the real factory: what leaves for a foreign host has
- *     no Authorization header, and our own hosts still get it;
+ *   - at the wire, with the real factory: our own hosts get it, and one
+ *     request can leave it off;
  *   - over the source: every createApiClient whose base is written out as a
- *     URL is either one of our hosts or says sendToken: false.  A new client
- *     for a foreign host fails here until it says so.
+ *     URL is one of our hosts.  A new client for a foreign host fails here.
  */
 import axios from 'axios';
 import fs from 'fs';
@@ -54,25 +51,6 @@ beforeEach(() => {
 });
 
 describe('at the wire', () => {
-  test.each([
-    ['https://api.bigdatacloud.net', '/data/reverse-geocode-client?latitude=1&longitude=2'],
-    ['https://raw.githubusercontent.com', '/someone/some-repo/main/file.json'],
-  ])('nothing sent to %s carries the token', async (host, route) => {
-    const client = createApiClient(host, {handle401: false, sendToken: false});
-    await client.get(route);
-    await client.get(route, {cache: false});
-    await client.post(route, {a: 1});
-    // a request cannot switch it back on for a client that keeps it home
-    await client.get(`${route}&again=1`, {sendToken: true, cache: false});
-
-    const out = [...sent('get'), ...sent('post')];
-    expect(out.length).toBeGreaterThanOrEqual(3);
-    for (const request of out) {
-      expect(request.url.startsWith(host)).toBe(true);
-      expect(request.authorization).toBeUndefined();
-    }
-  });
-
   test('a client of our own host still sends it, on every request', async () => {
     const client = createApiClient('https://azurekong.hertzai.com', {cache: false});
     await client.get('/api/social/auth/me');
@@ -96,7 +74,7 @@ describe('at the wire', () => {
   test('signed out, nobody gets a header at all', async () => {
     localStorage.clear();
     await createApiClient('https://azurekong.hertzai.com', {cache: false}).get('/x');
-    await createApiClient('https://api.bigdatacloud.net', {sendToken: false}).get('/y');
+    await createApiClient('https://api.bigdatacloud.net').get('/y');
     expect(sent('get').map((r) => r.authorization)).toEqual([undefined, undefined]);
   });
 });
@@ -146,14 +124,7 @@ describe('over the source', () => {
   test('the walk finds the clients it is about', () => {
     expect(clients.length).toBeGreaterThanOrEqual(11);
     // None since the five dead pages were deleted (2026-11-22).  A new one
-    // shows up here and must pass the next test.
+    // shows up here.
     expect(foreign.map((c) => c.file).sort()).toEqual([]);
-  });
-
-  test('every client made for a foreign host keeps the token home', () => {
-    const leaking = foreign
-      .filter((c) => !/\bsendToken:\s*false\b/.test(c.args))
-      .map((c) => `${c.file} -> ${literalHost(c.args)}`);
-    expect(leaking).toEqual([]);
   });
 });

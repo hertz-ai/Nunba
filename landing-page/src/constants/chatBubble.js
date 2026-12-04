@@ -39,10 +39,12 @@ export function isBackgroundRequest(requestId) {
 // (whatever the page is doing), or an earlier turn's once the page has sent
 // a newer one.  Every chat turn a page sends carries its own id (Demopage
 // handleSend via chatRetry.startTurn, NunbaChatProvider: the turn's message
-// id), so a reply, step or clip that lands after the next send is told apart
-// from that send's.  Callers pass the envelope's raw request_id: one with no
-// id, or one arriving before this page has a turn of its own, cannot be told
-// apart and is treated as this turn's.
+// id), so a thinking step or status line that lands after the next send is
+// told apart from that send's (Demopage handleDataReceived).  Whose clip
+// plays does not use this rule: every turn this device sent speaks
+// (utils/ttsGuards.isTurnVoicedHere).  Callers pass the envelope's raw
+// request_id: one with no id, or one arriving before this page has a turn of
+// its own, cannot be told apart and is treated as this turn's.
 export function isOtherTurnEnvelope(requestId, currentRequestId) {
   if (isBackgroundRequest(requestId)) return true;
   if (!currentRequestId || !requestId) return false;
