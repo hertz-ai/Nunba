@@ -14,13 +14,13 @@
  * checked is what the page sends (chatApi.chat) and what it stores
  * (localStorage chat_messages_<id> and the /conversation copy).
  */
+const {repeatsShownMessage} = require('../../constants/chatBubble');
+const chatRetry = require('../../utils/chatRetry');
+const {rememberServerPromptId} = require('../../utils/promptId');
+const {holdsAgentChat, settleLlmSetupCards} = require('../../utils/serverChatHistory');
+
 const fs = require('fs');
 const path = require('path');
-
-const {rememberServerPromptId} = require('../../utils/promptId');
-const chatRetry = require('../../utils/chatRetry');
-const {holdsAgentChat, settleLlmSetupCards} = require('../../utils/serverChatHistory');
-const {repeatsShownMessage} = require('../../constants/chatBubble');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
