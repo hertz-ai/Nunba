@@ -26,6 +26,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
@@ -2358,6 +2359,89 @@ class TTSEngine:
             return own
         return 'en' if 'en' in speakable else speakable[0]
 
+    # Languages whose better voices this process has started setting up
+    # (_set_up_better_voices): one walk per language per run.
+    _better_voice_walks: set = set()
+    _BETTER_VOICE_WAIT_S = 3 * 3600
+    _BETTER_VOICE_POLL_S = 5.0
+
+    def _set_up_better_voices(self, better, language):
+        """Set up, in the background, the voices the ladder ranks above the
+        one it just picked, best first, until one of them speaks.
+
+        RCA 2026-11-30 (installed Nunba, English, RTX 2060): PASS 1 picks
+        the best VERIFIED voice, and Piper always counts as verified, so on
+        every boot it returned Piper before PASS 2 ran -- and PASS 2 was the
+        only place that started an install of a voice ranked higher
+        (_try_auto_install_backend).  No better voice was ever installed or
+        tried: every English turn spoke Piper, and the setup the design
+        promises after install never ran.
+
+        One walk per language per run, on a daemon thread, one voice at a
+        time (each is a download of GB; several at once would fight for the
+        disk, the network and the GPU):
+          * a voice that is not installed goes through
+            _try_auto_install_backend (its gates for hardware, VRAM, a
+            failure kept for this build, and a running install apply), and
+            the walk waits for that install, which ends with one real
+            synthesis (_check_and_heal);
+          * a voice that is installed but has not spoken this run gets that
+            synthesis alone, quietly;
+          * the walk stops at the first voice that speaks: the next
+            selection picks it in PASS 1.
+        Demoted voices and voices whose check is known to fail are left to
+        the paths that already handle them.  Only the running engine walks:
+        models/orchestrator.py makes engines of its own to check voices.
+        """
+        better = [b for b in (better or []) if b != BACKEND_PIPER]
+        if not better or self is not _engine:
+            return
+        with TTSEngine._auto_install_lock:
+            if language in TTSEngine._better_voice_walks:
+                return
+            TTSEngine._better_voice_walks.add(language)
+
+        def _speaks(b):
+            try:
+                from tts import tts_handshake as _hs
+                return bool(_hs.is_verified_backend(b))
+            except Exception:
+                return False
+
+        def _walk():
+            for b in better:
+                try:
+                    if self._is_demoted(b) or _handshake_known_failed(b):
+                        continue
+                    if _speaks(b):
+                        return
+                    runnable = self._try_auto_install_backend(b)
+                    if runnable:
+                        logger.info(f"[better-voice] '{b}' is installed but has "
+                                    f"not spoken this run: checking it")
+                        if self._check_and_heal(b).ok:
+                            return
+                        continue
+                    deadline = time.monotonic() + TTSEngine._BETTER_VOICE_WAIT_S
+                    while time.monotonic() < deadline:
+                        with TTSEngine._auto_install_lock:
+                            if b not in TTSEngine._auto_install_pending:
+                                break
+                        time.sleep(TTSEngine._BETTER_VOICE_POLL_S)
+                    if _speaks(b):
+                        logger.info(f"[better-voice] '{b}' set up and speaking; "
+                                    f"it is used for '{language}' from now on")
+                        return
+                except Exception as e:
+                    logger.warning(f"[better-voice] '{b}' for '{language}': {e}")
+            logger.info(f"[better-voice] no voice above the current one could "
+                        f"be set up for '{language}' this run ({better})")
+
+        logger.info(f"[better-voice] setting up voices ranked above the current "
+                    f"one for '{language}' in the background: {better}")
+        threading.Thread(target=_walk, daemon=True,
+                         name=f"tts-better-voices-{language}").start()
+
     def _check_and_heal(self, backend, progress=None):
         """One real synthesis decides whether ``backend`` can be used; when
         it can, nothing keeps it set aside any more.  Returns the verdict
@@ -3562,6 +3646,8 @@ class TTSEngine:
                     f"'{language}' (verified, quality-ordered)"
                     f"{self._say_passed_over(language, ladder, backend)}",
                 )
+                self._set_up_better_voices(
+                    prefs[:prefs.index(backend)], language)
                 return backend
 
         # PASS 2 — relax the verified gate so an un-probed install

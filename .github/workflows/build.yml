@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - main
+      - common-fixes-for-speech-therapy-agent
     tags:
       - 'v*'
     # Documentation does not ship in an installer, so it must not build one.
@@ -66,6 +67,12 @@ env:
   # Override per-run only via the explicit `sibling_ref` dispatch input
   # (e.g. to test a develop chain before the release merge).
   SIBLING_REF: main
+  # common-fixes-for-speech-therapy-agent ONLY (owner, 2026-11-29): the
+  # speech-therapy-agent fixes span both repos, and HARTOS has the same
+  # branch, so this branch builds against it.  HevolveAI and Hevolve_Database
+  # have no such branch and stay on SIBLING_REF.  The sibling_ref dispatch
+  # input still overrides all three.  Drop this when the branch merges to main.
+  HARTOS_SIBLING_REF: common-fixes-for-speech-therapy-agent
 
 jobs:
   # ============================================================
@@ -83,7 +90,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hertz-ai/HARTOS
-          ref: ${{ github.event.inputs.sibling_ref || env.SIBLING_REF }}
+          ref: ${{ github.event.inputs.sibling_ref || env.HARTOS_SIBLING_REF }}
           path: _deps/HARTOS
           token: ${{ secrets.HEVOLVE_REPO_TOKEN || github.token }}
         continue-on-error: true
@@ -453,7 +460,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hertz-ai/HARTOS
-          ref: ${{ github.event.inputs.sibling_ref || env.SIBLING_REF }}
+          ref: ${{ github.event.inputs.sibling_ref || env.HARTOS_SIBLING_REF }}
           path: _deps/HARTOS
           token: ${{ secrets.HEVOLVE_REPO_TOKEN || github.token }}
         continue-on-error: true
@@ -640,7 +647,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hertz-ai/HARTOS
-          ref: ${{ github.event.inputs.sibling_ref || env.SIBLING_REF }}
+          ref: ${{ github.event.inputs.sibling_ref || env.HARTOS_SIBLING_REF }}
           path: _deps/HARTOS
           token: ${{ secrets.HEVOLVE_REPO_TOKEN || github.token }}
         continue-on-error: true

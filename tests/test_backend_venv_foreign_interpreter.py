@@ -112,6 +112,8 @@ class TestIsVenvHealthy:
                        platform.python_version())
         monkeypatch.setattr(backend_venv, "invoke_in_venv",
                             lambda *a, **k: (0, "", ""))
+        # Built from the current plan (tests/test_venv_plan_stamp.py).
+        monkeypatch.setattr(backend_venv, "plan_is_current", lambda b: True)
         assert backend_venv.is_venv_healthy(BACKEND) is True
         assert backend_venv.is_venv_healthy(BACKEND, "kokoro") is True
 

@@ -28,6 +28,7 @@ Public API
   invoke_in_venv(backend, module, args, timeout=120)
                                                -> (rc, stdout, stderr)
   is_venv_healthy(backend)                    -> bool
+  plan_is_current(backend)                    -> bool
   wipe_venv(backend)                          -> None
 
 Design notes
@@ -427,10 +428,118 @@ def _venv_log_path(backend: str) -> Path:
 _NO_PATH_SCAN = "--no-warn-script-location"
 
 
+# ── plan stamp ───────────────────────────────────────────────────────
+#
+# RCA 2026-11-30 (installed Nunba, reinstalled over an older build): the
+# neutts_air, xtts_v2 and melotts venvs were half-built by the OLD install
+# plans (no torch at all) and the xtts_v2 one held transformers 5.  The new
+# build carried fixed plans (HARTOS #172), but a reinstall of Nunba leaves
+# ~/Documents/Nunba/data/venvs alone and nothing compared a venv with the
+# plan it was built from, so the fixed plans never reached those venvs: a venv
+# that imports was "healthy" forever, whatever it was built from.
+#
+# Each install now leaves nunba_plan.json in the venv: the fingerprint of the
+# plan it ran and whether it finished.  is_venv_healthy reports a venv whose
+# fingerprint is not the current plan's as not healthy, so the existing
+# auto-install path installs the current plan over it (pip upgrades or
+# downgrades in place; nothing is wiped).  A venv with no stamp predates this
+# and is refreshed once.  A refresh that fails keeps the old venv usable for
+# _FAILED_REFRESH_RETRY_S, then it is tried again: offline, a voice that
+# worked keeps working.
+
+_PLAN_STAMP = "nunba_plan.json"
+# Bumped when what an install does changes without the plan text changing:
+# 2 = the GPU torch step (tts.venv_gpu_torch) runs after the plan.
+_INSTALL_STEPS_VERSION = 2
+_FAILED_REFRESH_RETRY_S = 24 * 3600
+
+
+def plan_fingerprint(packages: list[str]) -> str:
+    """The fingerprint of an install plan, as the stamp keeps it."""
+    import hashlib
+    import json
+    text = json.dumps({"steps": _INSTALL_STEPS_VERSION,
+                       "packages": [str(p) for p in packages]})
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _read_stamp(backend: str) -> dict:
+    import json
+    try:
+        with open(venv_path(backend) / _PLAN_STAMP, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_stamp(backend: str, packages: list[str], ok: bool, gpu: str) -> None:
+    import json
+    path = venv_path(backend) / _PLAN_STAMP
+    if not path.parent.is_dir():
+        return
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({
+            "fingerprint": plan_fingerprint(packages), "ok": bool(ok),
+            "at": time.time(), "torch": gpu, "packages": list(packages),
+        }, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.warning("venv %r: could not write its plan stamp: %s", backend, exc)
+
+
+def _current_plan(backend: str) -> list[str] | None:
+    """The plan the installer would run for ``backend`` now, or None when
+    it has none (a venv this module does not plan, such as ig_trends)."""
+    try:
+        from tts.package_installer import BACKEND_VENV_PACKAGES
+    except Exception:
+        return None
+    plan = (BACKEND_VENV_PACKAGES or {}).get(backend)
+    return list(plan) if plan else None
+
+
+def plan_is_current(backend: str) -> bool:
+    """True unless the venv was built from a plan other than the current
+    one (or before plans were stamped) and no refresh of it failed in the
+    last _FAILED_REFRESH_RETRY_S.  A backend with no current plan is
+    always current: there is nothing to compare."""
+    plan = _current_plan(backend)
+    if plan is None:
+        return True
+    stamp = _read_stamp(backend)
+    if stamp.get("fingerprint") != plan_fingerprint(plan):
+        return False
+    if stamp.get("ok"):
+        return True
+    try:
+        return time.time() - float(stamp.get("at", 0)) < _FAILED_REFRESH_RETRY_S
+    except (TypeError, ValueError):
+        return False
+
+
 def install_into_venv(
     backend: str,
     packages: list[str],
     timeout_per_package: int = 1800,
+) -> tuple[bool, str]:
+    """pip-install a plan into the backend's venv, put the GPU build of its
+    torch in on an NVIDIA machine (tts.venv_gpu_torch), and stamp the venv
+    with the plan it ran (plan_is_current).  See _install_plan for the
+    install itself."""
+    gpu = {"result": "not-run"}
+    ok, msg = _install_plan(backend, packages, timeout_per_package, gpu)
+    if packages:
+        _write_stamp(backend, packages, ok, gpu["result"])
+    return ok, msg
+
+
+def _install_plan(
+    backend: str,
+    packages: list[str],
+    timeout_per_package: int,
+    gpu: dict,
 ) -> tuple[bool, str]:
     """pip-install a list of packages into the backend's venv.
 
@@ -452,13 +561,19 @@ def install_into_venv(
     # If the import fails (pure-Nunba env without HARTOS tts present),
     # a local shim does the best-effort parse.
     try:
-        from tts.package_installer import _canonical_import_name  # type: ignore
+        from tts.package_installer import (  # type: ignore
+            _canonical_import_name,
+            spec_applies_here,
+        )
     except Exception:
         import re
 
         def _canonical_import_name(pkg_spec: str) -> str:  # noqa: N802
-            bare = re.split(r"[<>=!~]", pkg_spec, maxsplit=1)[0].strip()
+            bare = re.split(r"[<>=!~;@\[]", pkg_spec, maxsplit=1)[0].strip()
             return bare.replace("-", "_")
+
+        def spec_applies_here(pkg_spec: str) -> bool:  # noqa: N802
+            return True
 
     pyexe = ensure_venv(backend)
     log_path = _venv_log_path(backend)
@@ -606,9 +721,32 @@ def install_into_venv(
                     f"tail={(getattr(r, 'stderr', '') or '')[-400:]!r}"
                 )
 
+        # GPU torch: the plan installs the torch PyPI serves, the CPU-only
+        # build on Windows.  On an NVIDIA machine it is swapped for the CUDA
+        # build of the same version before the imports are verified, so the
+        # verify below runs against the torch the engine will use.
+        try:
+            from tts.venv_gpu_torch import swap_in_gpu_torch
+
+            def _gpu_log(m: str) -> None:
+                log_f.write(m.rstrip("\n") + "\n")
+                log_f.flush()
+
+            gpu["result"] = swap_in_gpu_torch(str(pyexe), _gpu_log)
+            logger.info("venv %r: GPU torch step: %s", backend, gpu["result"])
+        except Exception as _gpu_err:
+            gpu["result"] = f"error: {type(_gpu_err).__name__}"
+            log_f.write(f"-- gpu torch step failed: {_gpu_err!r}\n")
+            log_f.flush()
+
         # Verify importability inside the venv. For each pip spec, strip
         # to the import name and try `python -c "import <name>"`.
         for pkg in packages:
+            if not spec_applies_here(pkg):
+                # pip skipped it ("Ignoring ...: markers ... don't match"),
+                # e.g. a Windows-only prebuilt wheel on macOS.
+                log_f.write(f"-- verify skipped for {pkg!r}: marker false here\n")
+                continue
             mod = _canonical_import_name(pkg)
             rc, out, err = invoke_in_venv(
                 backend,
@@ -839,6 +977,11 @@ def is_venv_healthy(backend: str, probe_module: str | None = None) -> bool:
         return False
     if probe_module is None:
         return True
+    # Built from another plan (or before plans were stamped): not healthy,
+    # so the auto-install path installs the current plan over it.  Never
+    # cached, like the file check: an install changes it.
+    if not plan_is_current(backend):
+        return False
 
     # NOTE the ordering: the pyexe.is_file() gate above is deliberately OUTSIDE
     # the cache.  A wiped venv is then seen immediately rather than TTL seconds

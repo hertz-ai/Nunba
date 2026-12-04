@@ -217,6 +217,42 @@ const BORDER_GRADIENT = 'linear-gradient(135deg, rgba(108,99,255,0.4), rgba(255,
  */
 export const STALE_AFTER_MS = 5 * 60_000;
 
+/** The name a setup job is shown under (the card's header, the banner). */
+export function setupJobLabel(jobType = '') {
+  return JOB_LABELS[jobType] || jobType.replace(/^tts_setup_/, '').replace(/_/g, ' ');
+}
+
+/**
+ * Where a setup card stands: the one reading of its steps + handshake that
+ * both this card and the chat's SetupBanner use, so the banner can never call
+ * a job finished that its card still shows running, or the reverse.
+ *
+ * - A step whose status is 'error' is a failure whatever its words say (the
+ *   vision model's "was not downloaded: it needs about 0.8 GB ..."); steps
+ *   that carry no status (a TTS install's log lines) are still read by their
+ *   words.  A new run starts the card over (withSetupProgress), so an earlier
+ *   run's error does not stick to it.
+ * - TTS engine installs earn "Ready" only via a verified voice handshake.
+ *   Everything else routed through this card (the `bootstrap` job: STT / LLM /
+ *   model downloads) has NO handshake, so its install-complete IS terminal.
+ *   Without that the bootstrap card never reached a terminal state.
+ */
+export function setupCardVerdict({
+  steps = [], jobType = '', isComplete = false, handshake = { status: 'pending' },
+} = {}) {
+  const installFailed = steps.some(s => s?.status === 'error'
+    || s?.message?.includes('failed') || s?.message?.includes('error'));
+  const handshakeReady = handshake?.status === 'ready';
+  const handshakeFailed = handshake?.status === 'failed';
+  const expectsHandshake = jobType.startsWith('tts_setup_');
+  const isReady = handshakeReady || (!expectsHandshake && isComplete && !installFailed);
+  const isFailed = installFailed || handshakeFailed;
+  return {
+    installFailed, handshakeReady, handshakeFailed, expectsHandshake,
+    isReady, isFailed, isTerminal: isReady || isFailed,
+  };
+}
+
 export default function SetupProgressCard({
   steps = [],
   jobType = '',
@@ -231,27 +267,12 @@ export default function SetupProgressCard({
   const [showComplete, setShowComplete] = useState(false);
   const scrollRef = useRef(null);
 
-  const label = JOB_LABELS[jobType] || jobType.replace(/^tts_setup_/, '').replace(/_/g, ' ');
-  const latestStep = steps[steps.length - 1];
-  // A step whose status is 'error' is a failure whatever its words say (the
-  // vision model's "was not downloaded: it needs about 0.8 GB ..."); steps that
-  // carry no status (a TTS install's log lines) are still read by their words.
-  // A new run starts the card over (withSetupProgress), so an earlier run's
-  // error does not stick to it.
-  const installFailed = steps.some(s => s?.status === 'error'
-    || s?.message?.includes('failed') || s?.message?.includes('error'));
-  // Authoritative banner state. "Ready" is ONLY reached via a
-  // verified handshake — install-complete alone keeps us yellow.
-  const handshakeReady = handshake?.status === 'ready';
-  const handshakeFailed = handshake?.status === 'failed';
-  // TTS engine installs earn "Ready" only via a verified voice handshake.
-  // Everything else routed through this card (the `bootstrap` job: STT / LLM /
-  // model downloads) has NO handshake, so its install-complete IS terminal.
-  // Without this the bootstrap card never reached a terminal state — it
-  // lingered on "Setting up…" with no dismiss control, while TTS cards got ✕.
-  const expectsHandshake = jobType.startsWith('tts_setup_');
-  const isReady = handshakeReady || (!expectsHandshake && isComplete && !installFailed);
-  const isFailed = installFailed || handshakeFailed;
+  const label = setupJobLabel(jobType);
+  // Authoritative state: "Ready" is ONLY reached via a verified handshake for
+  // a TTS install — install-complete alone keeps us yellow (setupCardVerdict).
+  const {
+    installFailed, handshakeReady, handshakeFailed, expectsHandshake, isReady, isFailed,
+  } = setupCardVerdict({ steps, jobType, isComplete, handshake });
 
   // STALENESS.  A finished card that has sat around for a while must stop
   // reading as live status — a "chatterbox-turbo Failed" panel looked exactly
