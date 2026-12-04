@@ -1234,81 +1234,6 @@ LANG_ENGINE_PREFERENCE = _FALLBACK_LANG_ENGINE_PREFERENCE
 # DEVICE SELECTION — VRAMManager is the single source of truth
 # ════════════════════════════════════════════════════════════════════
 
-# Default timeout for a single GPU inference call (seconds).
-# Prevents indefinite hangs from corrupted CUDA state or model bugs.
-_INFERENCE_TIMEOUT_S = 120
-
-
-def _run_with_timeout(fn, timeout_s=_INFERENCE_TIMEOUT_S):
-    """Run fn() with a hard timeout. Uses a bare thread — no executor.
-
-    ThreadPoolExecutor creates/destroys per call and fails with
-    'cannot schedule new futures after interpreter shutdown' during
-    process cleanup. A bare thread avoids this.
-    """
-    result = [None]
-    error = [None]
-
-    def _worker():
-        try:
-            result[0] = fn()
-        except Exception as e:
-            error[0] = e
-
-    t = threading.Thread(target=_worker, daemon=True, name='tts-infer-timeout')
-    t.start()
-    t.join(timeout=timeout_s)
-    if t.is_alive():
-        logger.error(f"GPU inference timed out after {timeout_s}s")
-        raise TimeoutError(f"TTS inference exceeded {timeout_s}s")
-    if error[0] is not None:
-        raise error[0]
-    return result[0]
-
-
-# Minimum free VRAM (GB) required before starting GPU inference.
-# Below this, CUDA allocations risk triggering a C-level abort that
-# kills the ENTIRE process — uncatchable by Python try/except.
-_MIN_INFERENCE_HEADROOM_GB = 0.3
-
-
-def _oom_guard(fn, device=None):
-    """Run GPU inference with OOM blast-radius containment.
-
-    Pre-flight: checks VRAM headroom. If too low, raises RuntimeError
-    BEFORE touching CUDA — preventing the C-level abort.
-
-    Post-flight: catches CUDA OOM (RuntimeError) and cleans up CUDA state
-    so the app stays alive and can fall back to CPU.
-    """
-    # Pre-flight: reject if VRAM too tight (prevents uncatchable C abort)
-    if device == 'cuda':
-        try:
-            from integrations.service_tools.vram_manager import vram_manager
-            free = vram_manager.get_free_vram()
-            if free < _MIN_INFERENCE_HEADROOM_GB:
-                raise RuntimeError(
-                    f"OOM guard: {free:.2f}GB free < {_MIN_INFERENCE_HEADROOM_GB}GB headroom. "
-                    f"Skipping GPU inference to prevent process crash.")
-        except ImportError:
-            pass
-        except RuntimeError:
-            raise  # re-raise the guard error
-        except Exception:
-            pass
-
-    # Run inference — catch CUDA OOM (RuntimeError) before it cascades
-    try:
-        return fn()
-    except RuntimeError as e:
-        err_str = str(e).lower()
-        if 'out of memory' in err_str or 'cuda' in err_str:
-            logger.error(f"OOM guard caught CUDA error: {e}")
-            _clear_cuda_cache()
-            raise  # let TTSEngine._synthesize_with_fallback handle it
-        raise
-
-
 def _clear_cuda_cache():
     """Release cached CUDA memory. Safe no-op if torch/CUDA unavailable."""
     try:
@@ -5282,7 +5207,7 @@ class _SubprocessTTSBackend:
     (f5_tts_tool, chatterbox_tool, cosyvoice_tool, indic_parler_tool).
     CUDA OOM / DLL crashes inside the worker are contained; Nunba's
     TTSEngine catches the RuntimeError and falls back to Piper, just
-    like the legacy `_Lazy*` classes used to via `_oom_guard`.
+    like the legacy `_Lazy*` classes used to.
 
     SRP: this adapter is the ONLY integration point. Engine-specific
     behavior (safetensors workaround, padding, sentence splitting,

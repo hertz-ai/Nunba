@@ -35,7 +35,6 @@ from tts._overlay_bundle import (
     _site_dists,
 )
 from tts._overlay_bundle import drain_report as _drain_sweep_report
-from tts._overlay_bundle import sweep as _overlay_sweep
 from tts._torch_probe import probe_err_path
 
 logger = logging.getLogger('NunbaTTSInstaller')
@@ -982,24 +981,6 @@ def _drop_specs_the_bundle_contradicts(args: list) -> list:
                 pass
         kept.append(a)
     return kept
-
-
-def sweep_overlays_against_bundle() -> list:
-    """The sweep (tts._overlay_bundle.sweep) over this app's own overlays:
-    the home one and the private D: one."""
-    bundle_sp = _bundle_site()
-    if not bundle_sp:
-        return []
-    sites = []
-    try:
-        sites.append(get_user_site_packages())
-    except OSError:
-        pass
-    try:
-        sites.extend(_private_d_drive_sites())
-    except Exception:
-        pass
-    return _overlay_sweep(bundle_sp, sites)
 
 
 # The sweep app.py ran at start said its lines before logging was set up.
