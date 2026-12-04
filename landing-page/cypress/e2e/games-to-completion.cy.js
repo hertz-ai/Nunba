@@ -547,22 +547,33 @@ describe('Every game is driven to completion', () => {
           // they were. That is a mechanical input-timing artefact, not the
           // game, and verifying each word turns it into a retry instead of a
           // lost word.
+          //
+          // The engine is read without asserting it exists, and a step is
+          // skipped once it is gone. One second after the last word registers
+          // the engine calls onComplete and the scoreboard replaces it, but
+          // the candidate list can run on past that word: the instructions
+          // caption comes after the word list, and a random grid often spells
+          // its AND ("Click and drag") or CAN ("Words can"). Measured on 40
+          // local grids, 7 had such a word after the last real one. Asserting
+          // the engine then failed a finished game with "never found
+          // engine-word_search", as on CI run 47278634665.
+          const withEngine = (fn) => cy.get('body', { log: false }).then(($body) => {
+            const el = $body[0].querySelector('[data-testid="engine-word_search"]');
+            if (el) fn(el);
+          });
           candidates.forEach((word) => {
             const cells = findWordCells(grid, word);
             if (!cells) return;
-            cy.get('[data-testid="engine-word_search"]', { log: false })
-              .then(($a) => {
-                const before = foundCount($a[0]);
-                sweep(cells);
-                cy.get('[data-testid="engine-word_search"]', { log: false })
-                  .then(($b) => {
-                    if (foundCount($b[0]) <= before) sweep(cells);
-                  });
-                cy.get('[data-testid="engine-word_search"]', { log: false })
-                  .then(($c) => {
-                    if (foundCount($c[0]) <= before) sweep(cells);
-                  });
+            withEngine((a) => {
+              const before = foundCount(a);
+              sweep(cells);
+              withEngine((b) => {
+                if (foundCount(b) <= before) sweep(cells);
               });
+              withEngine((c) => {
+                if (foundCount(c) <= before) sweep(cells);
+              });
+            });
           });
         });
         }));
