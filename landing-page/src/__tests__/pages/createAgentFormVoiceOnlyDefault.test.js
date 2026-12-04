@@ -7,10 +7,11 @@
  * its name, description and the uploaded face's teacher_avatar_id to the page's own conversational
  * creation (Demopage handleCreateAgentClick), and posts nothing to central's /db/create_prompt.
  */
-import React from 'react';
-import {render, screen, fireEvent, waitFor} from '@testing-library/react';
-import CreateAgentForm from '../../pages/CreateAgentForm';
 import {UPLOAD_IMAGE_URL, UPLOAD_AUDIO_URL} from '../../config/apiBase';
+import CreateAgentForm from '../../pages/CreateAgentForm';
+
+import {render, screen, fireEvent, waitFor} from '@testing-library/react';
+import React from 'react';
 
 jest.mock('uuid', () => ({v4: () => 'req-1'}));
 

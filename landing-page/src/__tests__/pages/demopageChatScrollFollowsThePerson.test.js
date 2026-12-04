@@ -74,6 +74,7 @@ test('scrolled up BEFORE any re-render: a reply does not move the chat', () => {
   const atEndAfterScroll = probe.chatAtEndRef.current;
   rerender(<Page messages={[...base, {type: 'assistant', content: 'more'}]} tick={0} scrollToBottom={scroll} probe={probe} />);
   act(() => { jest.advanceTimersByTime(60); });
+  expect(atEndAfterScroll).toBe(false);
   expect(scroll).not.toHaveBeenCalled();
 });
 
