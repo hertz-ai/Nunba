@@ -54,6 +54,10 @@ function desktopPage({turn = null} = {}) {
     console: {log: (...a) => logs.push(a.join(' ')), warn: () => {}, error: () => {}},
     document: {addEventListener: () => {}, removeEventListener: () => {}},
     requestIdRef: {current: turn},
+    // Demopage's open-mic refs (07ebe6b9): each .current is a function.
+    cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
+    // What the page shows (#20-D): no agent's chat named, page visible.
+    agentInFront: () => ({promptId: undefined, visible: true}),
     ttsEnabledRef: {current: true},
     audioRef: {current: null},
     setIsPlayingResponse: () => {},

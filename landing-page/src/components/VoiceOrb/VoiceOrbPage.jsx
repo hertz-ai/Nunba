@@ -458,6 +458,20 @@ export default function VoiceOrbPage() {
   const [presence, setPresence] = useState(inCompanion() ? 'hidden' : 'shown');
   const speakTimer = useRef(null);
   const lastInteract = useRef(inCompanion() ? 0 : Date.now());
+  // A card the owner put away by hand (Later, an answer here, Open, a consent
+  // answer) is the owner letting the window go, not reaching for it.  Owner,
+  // 2026-12-01: "a later in floatig window is not immediatly dismissing
+  // despite there is no active voice or thinking text if the card is the last
+  // question for the user".  The press that put the card away had counted as
+  // reaching (IDLE_MS), and every move of the pointer still on the window
+  // renewed it.  So putting a card away ends the reach, and pointer moves do
+  // not start a new one until the owner presses or types again, or the
+  // pointer leaves the window.
+  const reachEnded = useRef(false);
+  const endReach = useCallback(() => {
+    reachEnded.current = true;
+    lastInteract.current = 0;
+  }, []);
   // When the agent last stopped speaking: the orb lingers one idle window
   // after a clip so consecutive sentences do not blink the window.
   const lastSpoke = useRef(0);
@@ -641,31 +655,37 @@ export default function VoiceOrbPage() {
   useEffect(() => {
     if (presence === 'hidden' || presence === 'orb') releaseKeys();
   }, [presence, releaseKeys]);
-  const answerAsk = useCallback(() => setAsks((prev) => prev.slice(1)), []);
+  const answerAsk = useCallback(() => {
+    endReach();
+    setAsks((prev) => prev.slice(1));
+  }, [endReach]);
   // An agent's question answered here (its card took the answer): it leaves
   // this window now; HARTOS's ask.answered drops it everywhere else.
   const settleQuestion = useCallback((q) => {
+    endReach();
     setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
-  }, []);
+  }, [endReach]);
   // Open: the main window comes forward on the asking agent's chat, where the
   // question is (app.py on_companion_open_ask; the page's useOpenAgentChat).
   // A second way to answer it; this window lets it go.
   const openQuestion = useCallback((q) => {
+    endReach();
     setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
     companionApi('on_companion_open_ask', q.prompt_id, q.ask_id, q.agent_name);
-  }, []);
+  }, [endReach]);
   // Later: off this window now, back after ASK_LATER_MS unless it is answered
   // anywhere meanwhile.  Nothing is sent: the question stays open on every
   // other surface.
   const putOffQuestion = useCallback((q) => {
     const later = laterRef.current;
+    endReach();
     setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
     clearTimeout(later.get(q.ask_id));
     later.set(q.ask_id, setTimeout(() => {
       later.delete(q.ask_id);
       setQuestions((prev) => (prev.some((x) => x.ask_id === q.ask_id) ? prev : [...prev, q]));
     }, ASK_LATER_MS));
-  }, []);
+  }, [endReach]);
 
   // Skin follows the admin setting, live across documents.
   useEffect(() => {
@@ -754,13 +774,23 @@ export default function VoiceOrbPage() {
       // card opens it does not replay the last run's thinking.
       setTrace((prev) => (prev && now - prev.at > TRACE_TTL_MS ? null : prev));
     };
-    const wake = () => { lastInteract.current = Date.now(); decide(); };
+    // After a card was put away by hand (endReach) the pointer still on the
+    // window is not reaching for it; a press or a key is.
+    const wake = (ev) => {
+      if (reachEnded.current && ev && (ev.type === 'mousemove' || ev.type === 'wheel')) return;
+      reachEnded.current = false;
+      lastInteract.current = Date.now();
+      decide();
+    };
+    const left = () => { reachEnded.current = false; };
     const evs = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
     evs.forEach((ev) => window.addEventListener(ev, wake, true));
+    document.documentElement.addEventListener('mouseleave', left);
     decide();
     const id = setInterval(decide, 1000);
     return () => {
       evs.forEach((ev) => window.removeEventListener(ev, wake, true));
+      document.documentElement.removeEventListener('mouseleave', left);
       clearInterval(id);
     };
     // `trace` belongs here: each line re-decides at once (so the window is

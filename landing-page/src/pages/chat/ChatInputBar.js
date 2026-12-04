@@ -14,7 +14,6 @@ import {
   ClipboardPaste,
   Camera,
   Brain,
-  Ear,
   Video,
   VideoOff,
 } from 'lucide-react';
@@ -65,8 +64,6 @@ const ChatInputBar = ({
   onClipboardPaste,
   onCameraCapture,
   onMemoryOpen,
-  onToggleAlwaysListening,
-  alwaysListening,
   // #508 — thinking-trace visibility toggle.  When OFF, the collapsible
   // <ThinkingProcessContainer> is hidden; only the hourglass-row spinner
   // (with server-emitted dynamic verb) remains as the status surface.
@@ -402,18 +399,6 @@ const ChatInputBar = ({
             className="btn-feedback text-gray-400 hover:text-pink-400 p-1 btn-press" title="Memories"
             aria-label="Open memories">
             <Brain className="w-4 h-4" />
-          </button>
-        )}
-
-        {/* Always-listening toggle */}
-        {onToggleAlwaysListening && (
-          <button onClick={onToggleAlwaysListening}
-            className={`btn-feedback p-1 btn-press ${alwaysListening ? 'text-green-400' : 'text-gray-500 hover:text-gray-300'}`}
-            title={alwaysListening ? 'Stop listening for "Hey Nunba"' : 'Listen for "Hey Nunba"'}>
-            <Ear className="w-4 h-4" />
-            {alwaysListening && (
-              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-green-400 rounded-full animate-pulse motion-reduce:animate-none" />
-            )}
           </button>
         )}
 
