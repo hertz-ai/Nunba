@@ -2241,13 +2241,18 @@ ORIGIN_LOCAL = 'local'   # made on this machine (built-in or HARTOS-created)
 ORIGIN_PEER = 'peer'     # reserved: another node in the hive, not yet a source
 ORIGIN_HIVE = 'hive'     # central's list (cloud / hosted), not made on this machine
 
+# A built-in's `avatar` is a file in landing-page/public, served from the page's root (owner
+# 12-04: no picture on the 7 default agents' cards - every /static/media/*.png named here
+# never existed and 404'd).  One picture each (#125: one stock picture on most cards).
+# tests/test_builtin_agents_pictures_ship.py holds both.
 LOCAL_AGENTS = [
     {
         'id': 'local_assistant',
         'name': 'Hevolve',
         'description': 'Your personal AI assistant — runs locally on your device',
         'system_prompt': 'You are a helpful AI assistant running locally on the user\'s device. You help with questions and tasks while keeping data private.',
-        'avatar': '/static/media/local-bot.png',
+        # The logo at card size (512 px, 7.7 KB): the 3600 px original unpacks to ~49 MiB per card.
+        'avatar': '/hevolve-agent.png',
         'type': 'local',
         'is_default': True,
         'capabilities': ['chat', 'offline', 'private'],
@@ -2258,7 +2263,7 @@ LOCAL_AGENTS = [
         'name': 'HART Coder',
         'description': 'Your local programming assistant',
         'system_prompt': 'You are a programming assistant running locally. You help with coding questions, debugging, and best practices. All code stays private on the user\'s device.',
-        'avatar': '/static/media/local-coder.png',
+        'avatar': '/AI.PNG',
         'type': 'local',
         'is_default': False,
         'capabilities': ['chat', 'code', 'offline', 'private'],
@@ -2269,7 +2274,7 @@ LOCAL_AGENTS = [
         'name': 'HART Writer',
         'description': 'Your local writing assistant',
         'system_prompt': 'You are a writing assistant running locally. You help with drafting, editing, and improving text while keeping content private.',
-        'avatar': '/static/media/local-writer.png',
+        'avatar': '/human_computer.png',
         'type': 'local',
         'is_default': False,
         'capabilities': ['chat', 'writing', 'offline', 'private'],
@@ -2362,7 +2367,7 @@ LOCAL_AGENTS = [
             "shared vocabulary you grow together is the proof the brain "
             "is building it."
         ),
-        'avatar': '/static/media/local-speech.png',
+        'avatar': '/kids_learning.jpg',
         'type': 'local',
         'is_default': False,
         # 'speech_therapy' capability tag lets the frontend surface this
@@ -2383,7 +2388,7 @@ CLOUD_AGENTS = [
         'name': 'Radha',
         'description': 'Your friendly cloud AI assistant',
         'system_prompt': None,  # Uses cloud config
-        'avatar': '/static/media/bot.png',
+        'avatar': '/bot.png',
         'type': 'cloud',
         'is_default': False,
         'capabilities': ['chat', 'voice', 'social', 'advanced'],
@@ -2395,7 +2400,7 @@ CLOUD_AGENTS = [
         'name': 'Hevolve Teacher',
         'description': 'Cloud-powered educational AI tutor',
         'system_prompt': None,  # Uses cloud config
-        'avatar': '/static/media/teacher.png',
+        'avatar': '/BG_ai_teaches.jpg',
         'type': 'cloud',
         'is_default': False,
         'capabilities': ['chat', 'teaching', 'assessments', 'curriculum'],
@@ -2407,7 +2412,7 @@ CLOUD_AGENTS = [
         'name': 'Advanced Agent',
         'description': 'Cloud LangChain-powered agent with tools',
         'system_prompt': None,  # Uses cloud config
-        'avatar': '/static/media/advanced-bot.png',
+        'avatar': '/hzicon.png',
         'type': 'cloud',
         'is_default': False,
         'capabilities': ['chat', 'tools', 'web-search', 'advanced'],
