@@ -195,6 +195,56 @@ STUB
     exit 2
 fi
 
+# ---- 0b. Readiness gate: has HARTOS registered its routes yet? -----------
+# gpu_tier only says main.py's app is serving.  The HARTOS routes probed
+# below come later: hartos.hartos_bootstrap.bootstrap() registers them from
+# its own `hartos-bootstrap` thread while the app already serves (init_social,
+# then social_bp with /api/social/auth/*, then the blueprint registry with
+# /api/hive/session/*).  Until then main.py's 404 handler answers each of
+# those paths with {"error": "API endpoint not found"}.
+#
+# Seen on PR #93's live-probe (run 46630052717, 2026-12-01): gpu_tier
+# answered at 10:51:49.04, and from 49.0 to 49.37 the social probe got no JWT
+# and both hive probes got that 404.  The thread dump taken at 49.22 shows
+# the bootstrap thread still inside init_social, migrating the social DB, a
+# step before social_bp and three before the hive routes.  The last bootstrap
+# line in the log, at 49.61, is still one of init_social's own blueprints;
+# when social_bp and the hive routes followed is not in the log.  The rerun
+# of the same commit passed all 15.
+#
+# So wait, on a budget of its own as long as step 0's, until each HARTOS
+# route this suite probes answers something other than 404.  The hive route
+# is registered after all of social_bp (login, register, me, feed), and its
+# tasks route in the same call as status.  Not 200/401: a route that is
+# registered but wrong is the probe's finding below, with its body, not a
+# reason to wait.  A route that never registers is not failed here either;
+# after the wait its own probe reports the 404.
+HARTOS_ROUTES=(/api/social/auth/me /api/hive/session/status)
+log "Waiting up to ${READY_TIMEOUT}s for HARTOS to register ${HARTOS_ROUTES[*]}..."
+
+_waited=0
+while :; do
+    _missing=()
+    for _route in "${HARTOS_ROUTES[@]}"; do
+        _code="$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' "$BASE$_route" 2>/dev/null || true)"
+        # 000 is curl's own code for no answer at all.
+        if [[ "$_code" == "404" || "$_code" == "000" || -z "$_code" ]]; then
+            _missing+=("$_route")
+        fi
+    done
+    if [[ "${#_missing[@]}" -eq 0 || "$_waited" -ge "$READY_TIMEOUT" ]]; then
+        break
+    fi
+    sleep 3
+    _waited=$((_waited+3))
+done
+
+if [[ "${#_missing[@]}" -eq 0 ]]; then
+    pass "readiness: HARTOS routes registered after ${_waited}s"
+else
+    log "still not registered after ${READY_TIMEOUT}s: ${_missing[*]} (probing anyway; their checks below report it)"
+fi
+
 # ---- 1. Flask base health ------------------------------------------------
 assert_status "GET /health" 200 GET /health
 
