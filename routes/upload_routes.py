@@ -18,6 +18,7 @@ import base64
 import json
 import logging
 import os
+import threading
 import uuid
 from pathlib import Path
 
@@ -88,6 +89,107 @@ def _save_file(file_obj, dest_dir):
     dest = dest_dir / name
     file_obj.save(str(dest))
     return dest, name, ftype
+
+
+def _without_background(path, name):
+    """The avatar just saved at ``path`` with its background cut away onto plain white, by
+    HARTOS's model (integrations/vision/bg_remove: U^2-Net human seg from MakeItTalk's
+    backgroundremover, the owner's pick of its models, set up on need by model setup).  Owner
+    2026-12-02: "the avatr upload is not doing BG removal?"  The photo as sent stays beside its
+    cut-out, and is what is stored
+    whenever no cut-out comes back (no model here yet, offline, a photo over the decode limit,
+    an error, or a HARTOS without the remover): an upload is never failed by it.  Runs before
+    _bounded_avatar, so the cut-out is the image the size bound applies to.  Returns
+    (path, name) of what is stored."""
+    try:
+        from integrations.vision import bg_remove
+        cut = bg_remove.remove_background(path)
+    except Exception as e:
+        logger.warning(f"Avatar {name} kept as sent: background not removed ({e})")
+        return path, name
+    if not cut:
+        return path, name
+    return Path(cut), Path(cut).name
+
+
+#: The one question an avatar's face is asked after its upload (#128).  JSON, so HARTOS's one
+#: parser (integrations/vlm/parser.extract_json) reads the answer.
+AVATAR_GENDER_PROMPT = (
+    'Look at the face of the person in this image. Is this person a man or a woman? '
+    'Answer with JSON only: {"gender": "male"} or {"gender": "female"}. '
+    'If there is no clear human face, answer {"gender": "unsure"}.')
+
+
+def _learn_avatar_gender(path, avatar_id):
+    """Ask the image model whether the avatar's face is a man's or a woman's and store a clear
+    answer on its row (#128; owner 2026-12-03: "avatar upload shd understand the gender from
+    the face recognition we have").  Nothing here recognises faces (owner 11-29: detection only,
+    no stored biometrics): HARTOS's one image-description path is asked one fixed question.  Its
+    answer is NOT cached (a cache file per upload is never read again), but it reaches the disk
+    the way every image description does: the audit trail (image_describe._audited) and the LLM
+    debug log (http_pool's frozen_debug).  Only 'female' or 'male' is
+    stored on the row; anything else leaves it NULL, which every reader takes as no preference.  Then
+    HARTOS's remembered lookup of the avatar is dropped, so the next reply reads it.  Runs on a
+    background thread after the upload has answered; never raises."""
+    try:
+        answer = _describe_image_via_llm(str(path), AVATAR_GENDER_PROMPT, cache=False)
+        if not answer:
+            return
+        from integrations.vlm.parser import extract_json
+        got = extract_json(answer)
+        if not isinstance(got, dict):
+            return
+        from routes.db_routes import record_avatar_gender
+        if record_avatar_gender(avatar_id, got.get('gender')):
+            from core import teacher_avatar
+            teacher_avatar.forget(avatar_id)
+            logger.info(f"Avatar {avatar_id}: its face's gender is recorded")
+    except Exception:
+        logger.warning(f"Avatar {avatar_id}: its face's gender was not learned", exc_info=True)
+
+
+def _bounded_avatar(path, name):
+    """The avatar just saved at ``path``, small enough for one device-link reply: a phone loads
+    the portrait over its link to this desktop, which carries at most MAX_BODY_BYTES a reply
+    (HARTOS mobile_adapter), and a 2160x3840 wallpaper stored as sent (7.7 MB, Rumi, 12-02)
+    never reached the tablet, which showed the stock face.  A file over that is re-encoded by
+    HARTOS's one shrink step for an image its producer did not size (frame_store.shrink_frame:
+    a JPEG, never enlarged, a decompression bomb refused) at the largest size that fits: its
+    own size first, then half, and so on.  Returns (path, name) of what is stored.  A file that
+    fits, one with transparency (a JPEG would flatten it), and bytes that are no image are kept
+    as sent."""
+    try:
+        from integrations.mobile_adapter.adapter import MAX_BODY_BYTES
+        if path.stat().st_size <= MAX_BODY_BYTES:
+            return path, name
+        from PIL import Image
+        with Image.open(path) as img:
+            side = max(img.size)
+            if img.mode in ('RGBA', 'LA', 'PA') or 'transparency' in img.info:
+                logger.warning(f"Avatar {name} kept as sent: it has transparency, and a phone "
+                               f"cannot load it over its link ({path.stat().st_size} bytes)")
+                return path, name
+        from integrations.vision.frame_store import shrink_frame
+        sent = path.read_bytes()
+        small = None
+        while side >= 1:
+            small = shrink_frame(sent, max_side=side)
+            if small is None or len(small) <= MAX_BODY_BYTES:
+                break
+            side //= 2
+    except Exception as e:
+        logger.warning(f"Avatar {name} kept as sent: {e}")
+        return path, name
+    if not small or len(small) > MAX_BODY_BYTES:
+        return path, name
+    bounded_name = f"{Path(name).stem}.jpg"
+    bounded = path.with_name(bounded_name)
+    bounded.write_bytes(small)
+    if bounded != path:
+        path.unlink()
+    logger.info(f"Avatar {name} stored as {bounded_name}: {len(sent)} -> {len(small)} bytes "
+                f"({side} px long side), within one device-link reply")
+    return bounded, bounded_name
 
 
 # Describing an image is HARTOS's one implementation
@@ -252,8 +354,8 @@ def upload_image():
     (routes/db_routes.py), as MakeItTalk records it in central's.  The reply
     carries its teacher_avatar_id, the id a chat names to speak as this
     avatar; its voice is the recording uploaded with the same request_id.
-    Toonify is a no-op locally (would need a separate model), so the image
-    is the avatar.
+    As MakeItTalk does, the background is cut away first (_without_background);
+    toonify is a no-op locally (would need a separate model).
     """
     image_file = request.files.get('image')
     if not image_file:
@@ -266,6 +368,8 @@ def upload_image():
     request_id = request.form.get('request_id', '')
 
     saved_path, name, _ = _save_file(image_file, AVATAR_DIR)
+    saved_path, name = _without_background(saved_path, name)
+    saved_path, name = _bounded_avatar(saved_path, name)
     logger.info(f"upload_image (avatar): {name} for user {user_id}")
 
     avatar_url = f"/uploads/avatars/{name}"
@@ -278,6 +382,11 @@ def upload_image():
         # hand back an avatar no chat can name.
         logger.exception(f"upload_image: {name} saved but not recorded")
         return jsonify({"error": "The avatar could not be recorded"}), 500
+
+    # The face's gender, learned after this reply: the main model can take up to its timeout,
+    # and the create-agent form waits for this upload (#128).
+    threading.Thread(target=_learn_avatar_gender, args=(saved_path, avatar_id),
+                     daemon=True, name='avatar-gender').start()
 
     return jsonify({
         "response": "Avatar uploaded successfully",

@@ -50,6 +50,13 @@ def sites(tmp_path):
         yield bundle, home, d_site
 
 
+def _sweep(sites):
+    """The sweep app.py runs at start (app.py: _ob.sweep(bundle, overlays)),
+    over the home overlay and the private D: one, in that order."""
+    bundle, home, d_site = sites
+    return ob.sweep(str(bundle), [str(home), str(d_site)])
+
+
 def _ship_transformers(bundle):
     _dist(bundle, 'transformers', '5.1.0', requires=[
         'huggingface-hub<2.0,>=1.3.0',
@@ -71,7 +78,7 @@ def test_the_live_case_is_moved_aside_and_nothing_is_deleted(sites):
     _dist(d_site, 'huggingface_hub', '0.28.1')
     _dist(d_site, 'crawl4ai', '0.9.6')
 
-    moved = pi.sweep_overlays_against_bundle()
+    moved = _sweep(sites)
 
     assert moved == ['huggingface-hub 0.28.1']
     assert not (d_site / 'huggingface_hub').exists()
@@ -91,7 +98,7 @@ def test_a_copy_that_meets_every_need_is_left(sites):
     _dist(home, 'packaging', '26.4')         # another version, still >=20.0
     _dist(home, 'tokenizers', '0.23.0')      # the edge of the range
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'packaging').is_dir() and (home / 'tokenizers').is_dir()
 
 
@@ -102,7 +109,7 @@ def test_a_hardware_build_is_never_swept(sites):
     _dist(bundle, 'torchvision', '0.25.0', requires=['torch==2.10.0'])
     _dist(home, 'torch', '2.6.0+cu124')
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'torch').is_dir()
 
 
@@ -119,7 +126,7 @@ def test_a_torch_folder_with_no_dist_info_still_replaces_the_shipped_torch(sites
     (home / 'torch' / '__init__.py').write_text('__version__ = "2.6.0+cu124"\n')
     _dist(home, 'sympy', '1.13.1')
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'sympy').is_dir()
 
 
@@ -131,7 +138,7 @@ def test_the_overlays_are_one_path(sites):
     (d_site / 'torch').mkdir()
     _dist(home, 'sympy', '1.13.1')
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'sympy').is_dir()
 
 
@@ -142,7 +149,7 @@ def test_only_a_hardware_tag_is_exempt(sites):
     _ship_transformers(bundle)
     _dist(home, 'huggingface_hub', '0.28.1+local')
 
-    assert pi.sweep_overlays_against_bundle() == ['huggingface-hub 0.28.1+local']
+    assert _sweep(sites) == ['huggingface-hub 0.28.1+local']
 
 
 def test_what_the_sweep_said_is_kept_for_the_log(sites):
@@ -154,7 +161,7 @@ def test_what_the_sweep_said_is_kept_for_the_log(sites):
     _dist(home, 'torch', '2.6.0+cu124')
     ob.drain_report()
 
-    pi.sweep_overlays_against_bundle()
+    _sweep(sites)
     ob.note('overlay sweep: stopped by X')
 
     lines = [m for _level, m in ob.drain_report()]
@@ -191,7 +198,7 @@ def test_a_shadowed_shipped_copy_does_not_speak(sites):
     _dist(home, 'filelock', '4.3.2')
     _dist(home, 'virtualenv', '22.0', requires=['filelock>=4'])
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'filelock').is_dir()
 
 
@@ -202,7 +209,7 @@ def test_a_shipped_name_with_two_dist_infos_does_not_speak(sites):
     _dist(bundle, 'numpy', '2.1.0')
     _dist(home, 'numpy', '2.2.0')
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'numpy').is_dir()
 
 
@@ -212,7 +219,7 @@ def test_a_bound_the_bundle_itself_does_not_meet_is_not_enforced(sites):
     _dist(bundle, 'idna', '3.10')            # the bundle already runs like this
     _dist(home, 'idna', '3.20')
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'idna').is_dir()
 
 
@@ -224,7 +231,7 @@ def test_one_good_copy_among_two_dist_infos_keeps_the_name(sites):
     _dist(home, 'tokenizers', '0.23.3', files=False)
     _dist(home, 'tokenizers', '0.22.5')
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'tokenizers').is_dir()
 
 
@@ -235,7 +242,7 @@ def test_a_folder_shared_with_another_overlay_distribution_stays(sites):
     _dist(home, 'google-auth', '2.0', tops=['google'])
     _dist(home, 'google-other', '1.0', tops=['google'])
 
-    assert pi.sweep_overlays_against_bundle() == []
+    assert _sweep(sites) == []
     assert (home / 'google').is_dir()
     assert (home / 'google_auth-2.0.dist-info').is_dir()
 
@@ -252,7 +259,7 @@ def test_a_failed_move_puts_everything_back(sites):
         return real_rename(src, dst)
 
     with patch.object(pi.os, 'rename', side_effect=rename):
-        assert pi.sweep_overlays_against_bundle() == []
+        assert _sweep(sites) == []
 
     assert (home / 'huggingface_hub' / '__init__.py').is_file()
     assert (home / 'huggingface_hub-0.28.1.dist-info').is_dir()
@@ -266,14 +273,14 @@ def test_the_sweep_is_idempotent_and_a_clean_listing_is_not_judged_twice(sites):
     _dist(home, 'huggingface_hub', '0.28.1')
     _dist(home, 'packaging', '26.4')
 
-    assert pi.sweep_overlays_against_bundle() == ['huggingface-hub 0.28.1']
+    assert _sweep(sites) == ['huggingface-hub 0.28.1']
     assert (home / ob._SWEEP_STAMP_FILE).is_file()
     with patch.object(ob, '_bundle_needs',
                       side_effect=AssertionError('judged twice')):
-        assert pi.sweep_overlays_against_bundle() == []
+        assert _sweep(sites) == []
     # a new copy changes the listing, so it is judged again
     _dist(home, 'tokenizers', '0.23.3')
-    assert pi.sweep_overlays_against_bundle() == ['tokenizers 0.23.3']
+    assert _sweep(sites) == ['tokenizers 0.23.3']
 
 
 def test_an_unreadable_dist_info_does_not_stop_the_sweep(sites):
@@ -284,17 +291,14 @@ def test_an_unreadable_dist_info_does_not_stop_the_sweep(sites):
     (info / 'RECORD').unlink()                         # cannot tell its files
     _dist(home, 'huggingface_hub', '0.28.1')
 
-    assert pi.sweep_overlays_against_bundle() == ['huggingface-hub 0.28.1']
+    assert _sweep(sites) == ['huggingface-hub 0.28.1']
     assert (home / 'tokenizers').is_dir(), "left in place, not half moved"
 
 
-def test_outside_a_frozen_build_nothing_is_swept(tmp_path):
+def test_outside_a_frozen_build_there_is_no_bundle(tmp_path):
     """A developer's tree is not a bundle."""
-    with patch.object(pi.sys, 'frozen', False, create=True), \
-         patch.object(pi, 'get_user_site_packages',
-                      side_effect=AssertionError('overlay read')):
+    with patch.object(pi.sys, 'frozen', False, create=True):
         assert pi._bundle_site() is None
-        assert pi.sweep_overlays_against_bundle() == []
 
 
 def test_the_sweep_module_imports_nothing_of_the_app():

@@ -42,6 +42,7 @@ import {
 import {alpha} from '@mui/material/styles';
 import React, {useState, useEffect, useMemo, useCallback} from 'react';
 import {useParams, useNavigate} from 'react-router-dom';
+import useAuthSession from '../../../hooks/useAuthSession';
 
 
 /* ── Static keyframes ── */
@@ -317,6 +318,8 @@ function EvolutionTreeCard({tree, isActive, theme, index}) {
 
 export default function AgentProfilePage() {
   const {agentId} = useParams();
+  // The signed-in person's agents: /prompts lists their own agents only for their user_id.
+  const sessionUserId = useAuthSession()?.identity?.user_id || undefined;
   const navigate = useNavigate();
   const theme = useTheme();
 
@@ -353,7 +356,7 @@ export default function AgentProfilePage() {
     const fetchAgent = async () => {
       try {
         // Try to find agent from public prompts (main agent list)
-        const res = await chatApi.getPrompts();
+        const res = await chatApi.getPrompts(sessionUserId);
         const responseData = res || {};
         const allAgents = Array.isArray(responseData.prompts || responseData)
           ? responseData.prompts || responseData
@@ -402,7 +405,7 @@ export default function AgentProfilePage() {
     return () => {
       cancelled = true;
     };
-  }, [agentId]);
+  }, [agentId, sessionUserId]);
 
   /* ── Fetch activity data when Activity tab selected ── */
   useEffect(() => {

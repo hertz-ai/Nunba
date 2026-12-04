@@ -236,6 +236,12 @@ class _BootEngine:
         self.lang = 'en'
         self.set_to = []
         self.said = []
+        self.measured = []
+
+    def measure_voice_if_unmeasured(self, backend, language):
+        # After its greeting: the voice is loaded and has said where it runs.
+        self.measured.append((language, backend, len(self.said)))
+        return False
 
     def set_language(self, language):
         self.set_to.append(language)
@@ -373,6 +379,16 @@ def test_a_voice_that_needs_the_gpu_is_started_only_with_room_there(boot):
 def test_nothing_is_pre_loaded_while_the_person_is_chatting(boot):
     engine, _ = boot(preferred='en', spoken=['ta'], free_gb=6.0, busy=True)
     assert engine.said == []
+    assert engine.measured == []
+
+
+def test_each_voice_warmed_is_measured_by_setup_if_it_never_was(boot):
+    """A voice set up before setup measured its speed has nothing on file
+    for SentencePipeline (owner 12-04: "this shd be at model setup time").
+    The warm-up asks the engine, after each voice's greeting, to run setup's
+    measure for it when it has none (TTSEngine.measure_voice_if_unmeasured)."""
+    engine, _ = boot(preferred='en', spoken=['ta'], free_gb=1.4)
+    assert engine.measured == [('en', 'piper', 1), ('ta', 'mms_tts', 2)], engine.measured
 
 
 # ── The warm-up with the real engine: nobody heard its lines ───────────
@@ -464,6 +480,81 @@ def test_the_handshakes_kept_sample_is_not_on_file(speech, monkeypatch):
     assert speech.said, 'the handshake never spoke its sample'
     assert speech.eng.last_spoken_languages() == []
     assert not speech.on_file()
+
+
+# ── A measure that fails never fails the voice (owner 11-25) ────────────
+
+def _voice_that_measures(speech, monkeypatch, how):
+    """mms_tts loaded on the CPU, its greeting fine.  A line longer than the
+    greeting, which only setup's speed measure says, fails as a voice under
+    load at boot does: 'raises' (the worker errors), 'silent' (no audio),
+    'slow' (it takes longer than the check's whole budget), or is 'fine'.
+    Each line takes time on the handshake's clock."""
+    from tts import tts_handshake as hs
+    clock = types.SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(hs, 'time', types.SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(hs, '_cache', {})
+    voice = speech.eng._backends[speech.mod.BACKEND_MMS_TTS]
+    voice.spoke_on = 'cpu'
+    greeting = hs._pick_greeting('ta')[1]
+    mode = {'how': how}
+
+    def say(text, output_path=None, language=None, **_k):
+        clock.now += 0.6 + 0.005 * len(text)
+        if len(text) > len(greeting):
+            if mode['how'] == 'raises':
+                raise RuntimeError('mms_tts: worker died during startup (exit=1)')
+            if mode['how'] == 'silent':
+                return None
+            if mode['how'] == 'slow':
+                clock.now += 100.0
+        return _write_wav(output_path)
+
+    monkeypatch.setattr(voice, 'synthesize', say)
+    return mode
+
+
+@pytest.mark.parametrize('how', ['raises', 'silent', 'slow'])
+@pytest.mark.parametrize('where', ['boot', 'setup'])
+def test_a_measure_that_fails_leaves_the_voice_unmeasured_never_failed(
+        speech, monkeypatch, caplog, where, how):
+    """Boot is when a measure most often fails (models loading, the GPU
+    shared).  A voice whose greeting is fine but whose speed measure fails
+    or runs out of time stays loaded and selectable, with no failure counted
+    and nothing set aside on file: it is only unmeasured (clips one per
+    sentence, as before), says so in one INFO line, and is measured again at
+    the next boot.  Owner 11-25: one failure never switches off a voice that
+    worked.  'boot' is the warm-up's call, 'setup' the check an install runs."""
+    from tts import tts_handshake as hs
+    mod, eng, voice = speech.mod, speech.eng, speech.mod.BACKEND_MMS_TTS
+    mode = _voice_that_measures(speech, monkeypatch, how)
+    caplog.set_level(logging.INFO)
+    if where == 'boot':
+        eng.measure_voice_if_unmeasured(voice, 'ta')
+    else:
+        result = hs.run_handshake(eng, voice, lang='ta', broadcast=False, play_audio=False)
+        assert result.ok, result.err
+
+    assert eng.speech_cost_on_file(voice, 'ta') is None
+    assert voice in eng._backends, 'the measure unloaded the voice'
+    assert not eng._consecutive_failures.get(voice), eng._consecutive_failures
+    assert not eng._is_demoted(voice)
+    assert not mod._handshake_known_failed(voice)
+    path = os.environ['NUNBA_TTS_STATE_PATH']
+    state = json.loads(open(path, encoding='utf-8').read()) if os.path.isfile(path) else {}
+    assert voice not in (state.get('demoted') or {}), state.get('demoted')
+    assert voice not in (state.get('speech_cost') or {}), state.get('speech_cost')
+    why = [r for r in caplog.records if 'unmeasured' in r.getMessage()]
+    assert len(why) == 1 and why[0].levelno == logging.INFO, [
+        (r.levelname, r.getMessage()) for r in why]
+    loud = [r.getMessage() for r in caplog.records
+            if r.levelno >= logging.WARNING and r.name.startswith('tts')]
+    assert not loud, loud
+
+    # The next boot measures it again.
+    mode['how'] = 'fine'
+    assert eng.measure_voice_if_unmeasured(voice, 'ta') is True
+    assert eng.speech_cost_on_file(voice, 'ta')
 
 
 def test_piper_runs_on_the_cpu_because_the_registry_says_so(monkeypatch):
