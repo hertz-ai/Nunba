@@ -28,7 +28,9 @@ from pathlib import Path
 import requests
 
 from llama.llama_installer import (
+    BYTES_PER_GIB,
     MODEL_PRESETS,
+    QWEN4_RUNTIME_FAMILY,
     QWEN35_RUNTIME_FAMILY,
     LlamaInstaller,
     ModelPreset,
@@ -53,14 +55,32 @@ except ImportError:
     publish_geometry = None
 
 
-def _uses_qwen35_runtime(model_preset) -> bool:
-    """Whether a preset needs the Qwen3.5-MoE runtime settings.
+#: The sampler flags each declared runtime family runs with, from its model
+#: card.  A preset declaring one of these families also gets the VRAM-aware
+#: context sizing (_derive_ctx_size); one declaring none is a generic llama.cpp
+#: model and gets neither.
+RUNTIME_FAMILY_SAMPLING = {
+    QWEN35_RUNTIME_FAMILY: ["--temp", "0.7", "--top-k", "20", "--top-p", "0.95",
+                            "--no-context-shift"],
+    # The Qwen4 card's thinking-mode sampling (owner's Qwen4 ask, 12-04); the
+    # card asks no --no-context-shift.
+    QWEN4_RUNTIME_FAMILY: ["--temp", "1.0", "--top-p", "0.95", "--top-k", "20",
+                           "--min-p", "0.0"],
+}
+
+
+def _runtime_family(model_preset):
+    """The runtime family a preset declares, when it is one this file
+    configures (RUNTIME_FAMILY_SAMPLING), else None: the one family predicate
+    for the context sizing and the sampler flags.
 
     Qwen3.6 and Tiel-Coder use the same llama.cpp architecture family as the
-    shipped Qwen3.5 presets, so keeping this as a family predicate prevents new
-    catalog rows from silently losing their context and sampler configuration.
+    shipped Qwen3.5 presets, and Qwen4 has its own, so keeping this as a
+    declared-family predicate prevents new catalog rows from silently losing
+    their context and sampler configuration.
     """
-    return getattr(model_preset, 'runtime_family', None) == QWEN35_RUNTIME_FAMILY
+    family = getattr(model_preset, 'runtime_family', None)
+    return family if family in RUNTIME_FAMILY_SAMPLING else None
 
 
 def fresh_free_vram_gb(vm) -> float:
@@ -356,6 +376,8 @@ def model_files_room(installer, preset):
         missing.append(preset.file_name)
     if wants_mmproj and not installer.get_mmproj_path(preset):
         missing.append(preset.mmproj_file)
+    if getattr(preset, 'engram_file', None) and not installer.get_engram_path(preset):
+        missing.append(preset.engram_file)
     if not missing:
         return missing, 0, 'fits', ''
     try:
@@ -1060,11 +1082,16 @@ class LlamaConfig:
 
         Best-effort by design: a model that cannot be probed launches
         exactly as it does today, which is the pre-existing behaviour.
+
+        A fresh GPU sample (fresh_free_vram_gb): the main spawn places the
+        model before it sizes the context, since the context depends on where
+        the experts go, so this no longer reads the sample _derive_ctx_size
+        had just forced.
         """
         try:
             from integrations.service_tools.model_catalog import moe_offload_args
             vram = self._get_vram_manager()
-            free = float(vram.get_free_vram()) if vram else 0.0
+            free = fresh_free_vram_gb(vram) if vram else 0.0
             return moe_offload_args(str(model_path), free)
         except Exception as e:
             logger.info("MoE placement probe skipped (%s); launching with "
@@ -2120,17 +2147,32 @@ class LlamaConfig:
         answers for this run only (stand_in True) and is never saved as the
         choice (#323, the reviewer's recommendation on the open question: the
         choice stays the person's).  Nothing on disk: (preset, None, False)."""
-        path = self.installer.get_model_path(preset)
+        path = self._servable_path(preset)
         if path:
             return preset, path, False
         logger.warning(f"Model not found: {preset.display_name} — scanning for alternatives")
         for alt in MODEL_PRESETS:
-            alt_path = self.installer.get_model_path(alt)
+            alt_path = self._servable_path(alt)
             if alt_path:
                 logger.info(f"Found downloaded model: {alt.display_name}; it answers for "
                             f"this run only and the choice stays {preset.display_name}")
                 return alt, alt_path, True
         return preset, None, False
+
+    def _servable_path(self, preset):
+        """The weights of ``preset`` when it can start from this disk: they
+        are complete, and so is its engram n-gram table when it ships one.
+        The engram is its second shard and the model does not load without
+        it, where a missing projector only leaves it without vision.  None
+        otherwise; the chosen model's missing file is then fetched by the
+        stand-in's path (#323 C), whose room check counts it."""
+        path = self.installer.get_model_path(preset)
+        if (path and getattr(preset, 'engram_file', None)
+                and not self.installer.get_engram_path(preset)):
+            logger.warning(f"{preset.display_name}: its weights are on disk but its "
+                           f"engram {preset.engram_file} is not; it cannot start without it")
+            return None
+        return path
 
     @staticmethod
     def _answering_for_now(chosen, answering) -> str:
@@ -2617,7 +2659,7 @@ class LlamaConfig:
             except Exception:
                 pass
 
-    def _derive_ctx_size(self, model_preset, model_path=None):
+    def _derive_ctx_size(self, model_preset, model_path=None, experts_in_ram=False):
         """Context size for a llama-server spawn, derived from the box.
 
         ONE authority for every spawn site.  The caption/draft server used to
@@ -2642,10 +2684,16 @@ class LlamaConfig:
         own ladder.  HARTOS cannot import Nunba, so shared policy can only live
         downstream; the tier rule is model-agnostic arithmetic on two GiB
         readings, so nothing Nunba-specific went with it.
+
+        ``experts_in_ram``: this start puts a mixture of experts' experts in
+        system RAM (HARTOS model_catalog.experts_in_ram of its placement).  The
+        headroom is then measured against what the GPU holds -- the file's
+        non-expert bytes (model_catalog.non_expert_bytes) -- not the whole
+        file: a 19 GiB MoE on a card with 5 GiB free read as negative headroom
+        and got 4096, under the ~8K tool schema (owner's Qwen4 ask, 12-04).
         """
-        # Context size is VRAM-aware for the Qwen3.5-MoE model family.
-        is_qwen35 = _uses_qwen35_runtime(model_preset)
-        if is_qwen35:
+        # Context size is VRAM-aware for every declared runtime family.
+        if _runtime_family(model_preset):
             # The tier table itself (≥3 GiB remaining → 16384, ≥2 → 8192,
             # else 4096, capped) is core.llama_geometry.CTX_TIERS — see the
             # ownership note in this method's docstring.  What stays here is
@@ -2682,6 +2730,14 @@ class LlamaConfig:
                 model_gb = model_size_gib(
                     model_preset, model_path=model_path,
                     installer=getattr(self, 'installer', None))
+                held = None
+                if experts_in_ram and model_path:
+                    from integrations.service_tools.model_catalog import (
+                        non_expert_bytes,
+                    )
+                    held = non_expert_bytes(str(model_path))
+                    if held:
+                        model_gb = held / BYTES_PER_GIB
                 remaining = free_gb - model_gb  # VRAM after model loads
                 # Compared EXACTLY, no tolerance (owner 2026-09-22): the unit
                 # fix above is the whole fix, and a margin here would be a
@@ -2701,7 +2757,9 @@ class LlamaConfig:
                 # 8192`, so an unguarded stat here could discard a correctly
                 # computed 12288 if the file moved between the two calls.
                 try:
-                    _basis = (f"{os.path.getsize(str(model_path))}B measured"
+                    _basis = (f"{held}B of non-expert weights on the GPU, its "
+                              f"experts in RAM" if held
+                              else f"{os.path.getsize(str(model_path))}B measured"
                               if model_path and os.path.exists(str(model_path))
                               else f"size_mb="
                                    f"{getattr(model_preset, 'size_mb', 0)} estimate")
@@ -3133,11 +3191,60 @@ class LlamaConfig:
         # on a different copy.  Reporting only — never gates an upgrade.
         self.installer.note_serving_binary(llama_server)
 
+        # Where this start puts the model, decided BEFORE its context size and
+        # its MTP: both depend on whether a mixture of experts' experts go to
+        # system RAM (owner 12-04: MTP is off then, and the context is sized
+        # from what the GPU holds).  The flags are still written at the end of
+        # the command, where they always were.
+        if _use_zinc:
+            can_use_gpu = True  # zinc is GPU-only (Vulkan)
+            run_mode = 'gpu'
+            mmproj_path = engram_path = None
+            placement = []
+        else:
+            # Auto-enable use_gpu when binary and hardware both support it
+            if (self.installer.binary_supports_gpu and
+                    self.installer.gpu_available != "none" and
+                    not self.config.get("use_gpu", False)):
+                logger.info("Auto-enabling GPU: binary supports it and GPU is available")
+                self.config["use_gpu"] = True
+                self._save_config()
+
+            can_use_gpu = (
+                self.config.get("use_gpu", False) and
+                self.installer.gpu_available != "none" and
+                self.installer.binary_supports_gpu
+            )
+
+            # The chat model's run mode (projector_offload.md D3): the mode a
+            # mover said, where this machine can run it on the GPU.  From here
+            # can_use_gpu means "the weights are on the GPU in this start".
+            run_mode = self._chat_run_mode(can_use_gpu)
+            can_use_gpu = run_mode in CHAT_MODES_ON_GPU
+
+            mmproj_path = (self.installer.get_mmproj_path(model_preset)
+                           if model_preset.has_vision else None)
+            # The engram n-gram table, a companion file like the projector.
+            engram_path = (self.installer.get_engram_path(model_preset)
+                           if getattr(model_preset, 'engram_file', None) else None)
+
+            # -ngl and the projector's place, from the mode: the one builder
+            # both spawns call (D2).  Without --cpu-moe placement the catalog
+            # would admit a mixture of experts (it is sized for that) and the
+            # spawn would try to put every byte on the card.
+            placement = self._mode_flags(run_mode, mmproj_path, model_path=model_path)
+        try:
+            from integrations.service_tools.model_catalog import experts_in_ram
+            in_ram = experts_in_ram(placement)
+        except ImportError:
+            in_ram = False      # no HARTOS: _moe_args put no experts in RAM either
+
         # Build command — context size comes from the one derivation shared
         # with the caption/draft spawn (see _derive_ctx_size).  model_path is
         # already resolved above, so the weights are measured rather than
         # estimated from the preset literal.
-        ctx_size = self._derive_ctx_size(model_preset, model_path=model_path)
+        ctx_size = self._derive_ctx_size(model_preset, model_path=model_path,
+                                         experts_in_ram=in_ram)
 
         # Cap threads to 75% of cores — leave headroom for OS + TTS
         max_threads = max(1, int((os.cpu_count() or 4) * 0.75))
@@ -3177,9 +3284,6 @@ class LlamaConfig:
         # Build server command — zinc uses simpler CLI than llama.cpp
         if _use_zinc:
             cmd = [llama_server, '-m', model_path, '-p', str(desired_port)]
-            can_use_gpu = True  # zinc is GPU-only (Vulkan)
-            run_mode = 'gpu'
-            mmproj_path = None
             logger.info(f"Zinc command: {' '.join(cmd)}")
         else:
             # Publish the ACTUAL serving geometry for the wire-trim budget.
@@ -3330,61 +3434,40 @@ class LlamaConfig:
             # flag (an unknown --spec-type makes llama-server exit at start;
             # builds 7909/8200 on this box lack it).  HEVOLVE_LLAMA_MTP_N is
             # still honoured as an override: 0 = off, N = draft depth.  The
-            # same call every spawn path makes.
+            # same call every spawn path makes.  Off while this start's
+            # placement puts the experts in system RAM (owner, 12-04).
             _mtp_args = []
             try:
                 from integrations.service_tools.model_catalog import mtp_spec_args
-                _mtp_args = mtp_spec_args(str(model_path), str(llama_server))
+                _mtp_args = mtp_spec_args(str(model_path), str(llama_server),
+                                          experts_in_ram=in_ram)
                 cmd.extend(_mtp_args)
             except Exception as e:
                 logger.info("MTP probe skipped (%s); launching without it", e)
             cmd.extend(embeddings_args(_mtp_args))
 
-            # Qwen3.5-MoE family models need additional flags.  Test the
-            # shared family predicate directly: the `is_qwen35` local moved
-            # into _derive_ctx_size (0f47a478), and reading it here raised
-            # NameError, which killed every spawn before launch.
-            if _uses_qwen35_runtime(model_preset):
-                cmd.extend([
-                    "--temp", "0.7",
-                    "--top-k", "20",
-                    "--top-p", "0.95",
-                    "--no-context-shift",
-                ])
-
-            # Auto-enable use_gpu when binary and hardware both support it
-            if (self.installer.binary_supports_gpu and
-                    self.installer.gpu_available != "none" and
-                    not self.config.get("use_gpu", False)):
-                logger.info("Auto-enabling GPU: binary supports it and GPU is available")
-                self.config["use_gpu"] = True
-                self._save_config()
-
-            can_use_gpu = (
-                self.config.get("use_gpu", False) and
-                self.installer.gpu_available != "none" and
-                self.installer.binary_supports_gpu
-            )
-
-            # The chat model's run mode (projector_offload.md D3): the mode a
-            # mover said, where this machine can run it on the GPU.  From here
-            # can_use_gpu means "the weights are on the GPU in this start".
-            run_mode = self._chat_run_mode(can_use_gpu)
-            can_use_gpu = run_mode in CHAT_MODES_ON_GPU
+            # A declared runtime family's sampler flags, from its model card:
+            # the one family predicate (_runtime_family) and its table.
+            _family = _runtime_family(model_preset)
+            if _family:
+                cmd.extend(RUNTIME_FAMILY_SAMPLING[_family])
 
             # Add vision model flags
-            mmproj_path = None
             if model_preset.has_vision:
                 cmd.append("--kv-unified")
-                mmproj_path = self.installer.get_mmproj_path(model_preset)
                 if mmproj_path:
                     cmd.extend(["--mmproj", mmproj_path])
 
-            # -ngl and the projector's place, from the mode: the one builder
-            # both spawns call (D2).  Without --cpu-moe placement the catalog
-            # would admit a mixture of experts (it is sized for that) and the
-            # spawn would try to put every byte on the card.
-            cmd.extend(self._mode_flags(run_mode, mmproj_path, model_path=model_path))
+            # The engram n-gram table, next to the projector:
+            # model_catalog.engram_args, the one answer every spawn asks.
+            try:
+                from integrations.service_tools.model_catalog import engram_args
+                cmd.extend(engram_args(engram_path, str(llama_server)))
+            except Exception as e:
+                logger.info("Engram probe skipped (%s); launching without it", e)
+
+            # -ngl and the projector's place, decided above (placement).
+            cmd.extend(placement)
             if can_use_gpu:
                 if self.installer.gpu_available == "cuda":
                     logger.info("GPU acceleration enabled (CUDA + flash-attn)"
@@ -3984,10 +4067,13 @@ class LlamaConfig:
     def _caption_files_present(self, preset) -> bool:
         """Both of the caption model's files are on disk (weights, and the
         projector when the preset has one).  The same question for the chosen
-        chat model's download (_fetch_missing_files)."""
+        chat model's download (_fetch_missing_files).  A model that ships an
+        engram n-gram table needs it too."""
         return bool(self.installer.get_model_path(preset)) and (
             not (preset.has_vision and preset.mmproj_file)
-            or bool(self.installer.get_mmproj_path(preset)))
+            or bool(self.installer.get_mmproj_path(preset))) and (
+            not getattr(preset, 'engram_file', None)
+            or bool(self.installer.get_engram_path(preset)))
 
     def _fetch_missing_caption_files(self, preset, *, lock_file=None) -> None:
         """Download the caption model's missing weights or projector where
@@ -4135,7 +4221,9 @@ class LlamaConfig:
         def words(missing):
             what = (f"{chosen.display_name} (the chat model you chose)"
                     if chosen.file_name in missing
-                    else f"the image projector of {chosen.display_name}")
+                    else f"the image projector of {chosen.display_name}"
+                    if chosen.mmproj_file in missing
+                    else f"the engram n-gram table of {chosen.display_name}")
             done = (f"{chosen.display_name} is downloaded. It answers from Nunba's next "
                     f"start" + (f"; {answering.display_name} answers until then."
                                 if answering else "."))

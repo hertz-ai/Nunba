@@ -74,7 +74,7 @@ import {getStableDeviceIdOnce} from '../utils/deviceId';
 import {useTTS} from '../hooks/useTTS';
 // ── Camera frames, streamed while the owner's camera consent is on file ──
 import {setCameraConsent, useConsentedCameraStream} from '../hooks/useCameraConsent';
-import {sttConfigMessage, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
+import {sttConfigMessage, micOf, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
   playTtsClip, queueForTurn, faceCameFor, faceStarted, faceEnded,
@@ -4066,8 +4066,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // hart_language "so Whisper doesn't auto-detect"; on an 'en' box
           // that decoded every other language as English.)  The mic stays
           // open, so the server ends each utterance at a pause (it has no
-          // release to wait for).
-          config: sttConfigMessage(undefined, { continuous: true }),
+          // release to wait for).  It also says which mic it opened (#336).
+          config: sttConfigMessage(undefined, { continuous: true, mic: micOf(stream) }),
           onMessage,
           // A socket that comes back: the words a dropped socket stranded are
           // sent 1 s after it, as after an empty final (the server never ends
