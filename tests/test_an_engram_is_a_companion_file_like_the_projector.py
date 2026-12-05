@@ -376,8 +376,9 @@ def test_the_spawn_loads_the_engram_next_to_the_projector_with_no_mtp_while_expe
                 '-ot', 'per_layer_token_embd=CPU')
     assert '--spec-type' not in cmd
     assert '--embeddings' in cmd                           # no MTP, so the route stays
-    assert _seq(cmd, '--temp', '1.0', '--top-p', '0.95', '--top-k', '20',
-                '--min-p', '0.0')
+    # The card's non-thinking set: the server runs with thinking off.
+    assert _seq(cmd, '--temp', '0.7', '--top-p', '0.8', '--top-k', '20',
+                '--min-p', '0.0', '--presence-penalty', '1.5')
     assert '--no-context-shift' not in cmd
 
 

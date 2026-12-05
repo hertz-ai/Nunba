@@ -62,10 +62,12 @@ except ImportError:
 RUNTIME_FAMILY_SAMPLING = {
     QWEN35_RUNTIME_FAMILY: ["--temp", "0.7", "--top-k", "20", "--top-p", "0.95",
                             "--no-context-shift"],
-    # The Qwen4 card's thinking-mode sampling (owner's Qwen4 ask, 12-04); the
-    # card asks no --no-context-shift.
-    QWEN4_RUNTIME_FAMILY: ["--temp", "1.0", "--top-p", "0.95", "--top-k", "20",
-                           "--min-p", "0.0"],
+    # The Qwen4 card's NON-thinking sampling: every Nunba server runs with
+    # thinking off (enable_thinking false, --reasoning-budget 0), so the
+    # thinking-mode set would sample the wrong template.  The card asks no
+    # --no-context-shift.
+    QWEN4_RUNTIME_FAMILY: ["--temp", "0.7", "--top-p", "0.8", "--top-k", "20",
+                           "--min-p", "0.0", "--presence-penalty", "1.5"],
 }
 
 
