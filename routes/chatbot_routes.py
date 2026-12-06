@@ -4472,7 +4472,12 @@ def agents_sync_get():
             except Exception as e:
                 logger.warning(f'Error reading prompt {fname}: {e}')
 
-    return jsonify({'success': True, 'agents': agents})
+    # Each agent once: a record whose id sync recorded as a listed agent's
+    # central copy (the copy pulled under central's id) is left out.  The
+    # page merges this list into its agent list by prompt_id, so the copy
+    # came back as a second card (#346, review afafd08b).
+    from integrations.social.sync_engine import one_card_per_agent
+    return jsonify({'success': True, 'agents': one_card_per_agent(agents)})
 
 
 def agents_sync_post():
