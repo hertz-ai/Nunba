@@ -3042,7 +3042,14 @@ class TTSEngine:
         this job, not failed this run, not demoted, no check known to fail, no check
         passed (``is_verified``) and no record of lines in it.  Asked when the job is
         queued and again just before each check, which can be hours later, after a
-        load, an install or a heal has answered (review rv_148 R3-2)."""
+        load, an install or a heal has answered (review rv_148 R3-2).
+
+        Never Piper: pass 1 takes it with no check wherever it has the language's voice
+        and never where it lacks one (_piper_has_voice), so a check cannot change its
+        place.  12-06 13:12 one ran Piper in Tamil, which it has no voice for, and filed
+        a crash report and a heal-Piper goal."""
+        if backend == BACKEND_PIPER:
+            return False
         with TTSEngine._auto_install_lock:
             failed = backend in TTSEngine._auto_install_failed
         with self._state_lock:

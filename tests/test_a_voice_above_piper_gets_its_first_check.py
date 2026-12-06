@@ -202,6 +202,21 @@ def test_the_voices_above_any_pick_get_their_check(ladder):
     assert ladder.checks == [te.BACKEND_CHATTERBOX_TURBO]
 
 
+def test_piper_gets_no_check_in_a_language_it_has_no_voice_for(ladder):
+    """Build #32, 12-06 13:12:32: mms_tts spoke Tamil, Piper sat above it in the Tamil ladder,
+    and the job checked Piper in Tamil.  Piper has no Tamil voice: PiperLangUnavailable, a
+    crash report and a heal-Piper goal (the owner's "lots of heal TTS cards").  Pass 1 takes
+    Piper with no check wherever it has the language's voice and never where it lacks one, so
+    no check can change Piper's place."""
+    te = ladder.te
+    ladder.order[:] = [te.BACKEND_PIPER, te.BACKEND_MMS_TTS]
+    ladder.engine._voice_record[te.BACKEND_MMS_TTS] = {
+        'successes': 501, 'failures': 3, 'languages': ['ta']}
+    assert ladder.engine._select_backend_for_language('ta') == te.BACKEND_MMS_TTS
+    assert _settled(ladder)
+    assert ladder.checks == []
+
+
 def test_a_voice_that_has_spoken_english_here_needs_no_check_after_a_restart(ladder, tmp_path):
     te = ladder.te
     for _ in range(3):
