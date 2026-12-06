@@ -30,12 +30,12 @@ logger = logging.getLogger(__name__)
 
 
 # Auth decorator — single source of truth in routes/auth.py
-from routes.auth import require_local_or_token as _require_local_or_token
 from routes.auth import (
     admitted_device_user,
     is_admitted_device,
     require_local_token_or_device,
 )
+from routes.auth import require_local_or_token as _require_local_or_token
 
 # ============== Nunba-layer TTS (works on ALL tiers) ==============
 
@@ -3687,9 +3687,11 @@ def _run_chat_turn(data):
                                     or agentic_execute or agentic_plan
                                     or autonomous_creation)
                 _casual_hint = not _needs_tools
+                # How long the turn was, never what was said (owner rule C1:
+                # the person's words are not logged; counts and scores only).
                 logger.info(
                     f"hevolve_chat dispatch: media_mode={media_mode} "
-                    f"text[:160]={text[:160]!r} "
+                    f"chars={len(text)} words={len(text.split())} "
                     f"conv_id={conversation_id} casual_hint={_casual_hint}"
                 )
                 result = hevolve_chat(
@@ -4451,6 +4453,7 @@ def agents_sync_get():
     # came back twice under the real agent's id and the page added both to
     # the person's agent list (review of 38e6dd78).
     from pathlib import Path
+
     from routes.db_routes import _is_agent_record
 
     if os.path.isdir(prompts_dir):
