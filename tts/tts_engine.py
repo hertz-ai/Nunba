@@ -856,6 +856,22 @@ def _runs_on_cpu(backend: str) -> bool:
     return spec.device in (TTSDevice.GPU_PREFERRED, TTSDevice.CPU_ONLY)
 
 
+def _gpu_voice_on_cpu_torch(backend: str) -> bool:
+    """``backend`` (a Nunba backend name) is a GPU voice whose own venv holds
+    the CPU torch build, so it runs on the CPU whatever room the GPU has:
+    backend_venv.gpu_engine_on_cpu_torch, the one predicate for that state,
+    asked by the voice's registry engine id.  A voice with no venv of its own,
+    or anything that cannot be read, answers False."""
+    try:
+        if not _is_venv_backend(backend):
+            return False
+        from tts.backend_venv import gpu_engine_on_cpu_torch
+        from tts.package_installer import registry_engine_id
+        return gpu_engine_on_cpu_torch(registry_engine_id(backend))
+    except Exception:
+        return False
+
+
 def _registry_key_to_catalog_id(registry_key: str) -> str:
     """Convert 'f5_tts' → 'f5-tts' (HARTOS ModelCatalog uses hyphens)."""
     return registry_key.replace('_', '-')
@@ -1098,7 +1114,10 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     if free_gb is None or free_gb <= 0:
         return prefs  # no GPU signal — preserve full ladder
 
-    cache_key = (_vram_cache_bucket(free_gb), tuple(prefs))
+    # GPU voices whose venv holds the CPU torch build (_gpu_voice_on_cpu_torch):
+    # in the key, so a swap to the GPU build reorders on the next read.
+    on_cpu_torch = frozenset(be for be in prefs if _gpu_voice_on_cpu_torch(be))
+    cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
     if cached is not None:
         _remember_vram_skips(prefs, cached, free_gb)
@@ -1127,7 +1146,14 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # free, Piper with 0.3 GB) and Tamil, which Piper cannot speak, still
     # reaches mms_tts.  Review of f885318e: keeping them in place made
     # English pick melotts on the CPU over kokoro on the GPU.
+    # A GPU voice whose venv holds the CPU torch build runs on the CPU whatever
+    # the room, so it does not fit as it is either (owner 2026-12-06: kokoro on
+    # CPU torch spoke English at 9.9 s a line while Piper's first sentence
+    # takes 0.59 s; "realtime ... take more priority than ladder won engine
+    # working via CPU").
     def _fits_as_is(be: str) -> bool:
+        if be in on_cpu_torch:
+            return False
         return not _runs_on_cpu(be) or _backend_fits_without_cpu(be)
 
     def _backend_fits_without_cpu(be: str) -> bool:

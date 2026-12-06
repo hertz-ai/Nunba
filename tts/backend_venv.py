@@ -475,6 +475,48 @@ _TORCH_COMPANIONS = ("torchaudio", "torchvision")
 _CUDA_CHECK = ("import sys, torch; "
                "sys.exit(0 if torch.cuda.is_available() else 3)")
 
+# A venv's site-packages -> ((mtime_ns, size) of its torch/version.py, build).
+_TORCH_BUILD_SEEN: dict = {}
+
+
+def gpu_engine_on_cpu_torch(engine: str) -> bool:
+    """True when the HARTOS engine registry runs ``engine`` (a registry engine
+    id: 'kokoro', 'f5_tts') on the GPU (device GPU_PREFERRED or GPU_ONLY) and
+    its own venv holds the CPU torch build: it then runs on the CPU whatever
+    room the GPU has, until _swap_in_gpu_torch gives it the GPU build.
+
+    The one predicate for that state (owner 2026-12-06: kokoro on 2.14.1+cpu
+    spoke English at a mean of 9.9 s a line; "realtime ... take more priority
+    than ladder won engine working via CPU", "all following existing framework
+    not a new design"): tts_engine's ladder order puts such a voice after the
+    voices that run as they are.  The build is read as _swap_in_gpu_torch
+    reads it (package_installer.get_torch_variant on the venv's
+    site-packages), once per venv and again only when its torch/version.py
+    changes, as a swap or an install rewrites it: a call costs the few stats
+    that find the venv and that file.  A CPU_ONLY engine (CPU torch is its own build),
+    one with no venv or no torch, or anything that cannot be read answers
+    False."""
+    try:
+        from integrations.channels.media.tts_router import ENGINE_REGISTRY, TTSDevice
+        spec = ENGINE_REGISTRY.get(engine)
+        if spec is None or spec.device not in (TTSDevice.GPU_PREFERRED, TTSDevice.GPU_ONLY):
+            return False
+        from core.venv_paths import venv_site_packages
+        site = venv_site_packages(engine)
+        try:
+            st = os.stat(os.path.join(site, "torch", "version.py"))
+        except OSError:
+            return False  # no venv of its own, or no torch in it
+        stamp = (st.st_mtime_ns, st.st_size)
+        seen = _TORCH_BUILD_SEEN.get(site)
+        if seen is None or seen[0] != stamp:
+            from tts import package_installer as pi
+            seen = (stamp, pi.get_torch_variant(site))
+            _TORCH_BUILD_SEEN[site] = seen
+        return seen[1] == "cpu"
+    except Exception:
+        return False
+
 
 def _swap_in_gpu_torch(backend: str, pyexe, log_f, si, cf, timeout: float) -> None:
     """Swap the venv's CPU torch for the build of the same version this GPU
