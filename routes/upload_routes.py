@@ -398,6 +398,41 @@ def upload_image():
     })
 
 
+#: The longest a recording's conversion to WAV may take (a voice signature is seconds long).
+VOICE_WAV_TIMEOUT_S = 60
+#: The WAV copy's sample rate: MakeItTalk's own (main_end2end.py: -ar 16000).  A phone records
+#: AMR-NB at 8 kHz, and CosyVoice3 refuses a reference under 16 kHz (file_utils.load_wav asserts
+#: sample_rate >= 16000), so an 8 kHz copy left the agent without its voice (review of #169, R2-1).
+VOICE_WAV_RATE = 16000
+
+
+def _voice_as_wav(saved_path):
+    """The recording as a WAV, which every cloning engine reads: ``saved_path`` itself when it is
+    one, else a mono 16-bit PCM copy at VOICE_WAV_RATE beside it, made with HARTOS's one ffmpeg
+    (core.media_bin), as central's MakeItTalk converts a non-WAV recording before it records it.
+    The upload as sent stays beside its copy.  None when no copy could be made, said with the
+    traceback: the caller then records the upload as sent, as before."""
+    path = Path(saved_path)
+    if path.suffix.lower() == '.wav':
+        return path
+    wav = path.with_suffix('.wav')
+    try:
+        from core import media_bin
+        result = media_bin.run_ffmpeg(
+            ['-nostdin', '-y', '-i', str(path), '-ac', '1', '-ar', str(VOICE_WAV_RATE),
+             '-c:a', 'pcm_s16le', str(wav)],
+            timeout_s=VOICE_WAV_TIMEOUT_S)
+        if result.returncode == 0 and not result.timed_out and wav.is_file() \
+                and wav.stat().st_size > 44:  # more than a WAV header
+            return wav
+        raise RuntimeError(f"ffmpeg exit {result.returncode}, timed out {result.timed_out}: "
+                           f"{(result.stderr or '')[-400:]}")
+    except Exception:
+        logger.warning(f"upload_audio: {path.name} could not be made a WAV; it is recorded as "
+                       "sent, which a cloning voice may not read", exc_info=True)
+        return None
+
+
 @upload_bp.route('/upload/audio', methods=['POST'])
 def upload_audio():
     """Agent voice signature upload (replaces MakeItTalk /upload_audio).
@@ -405,9 +440,10 @@ def upload_audio():
     Accepts multipart form: audio, user_id, request_id.
     Saves the recording and records it as a voice sample in this node's DB
     (routes/db_routes.py): the avatar uploaded with the same request_id then
-    speaks with it, through a cloning TTS engine.  Stored as uploaded:
-    MakeItTalk converts a non-wav recording to wav with ffmpeg, which this
-    node does not do yet (Android's AMR recordings go to central, not here).
+    speaks with it, through a cloning TTS engine.  A recording that is not a
+    WAV (Android records AMR in 3GP) is recorded as its WAV copy, which the
+    cloning engines read, as MakeItTalk converts before it records
+    (_voice_as_wav; #169: the phone's voice step now comes here when linked).
     """
     audio_file = request.files.get('audio')
     if not audio_file:
@@ -420,6 +456,9 @@ def upload_audio():
 
     saved_path, name, _ = _save_file(audio_file, AUDIO_DIR)
     logger.info(f"upload_audio (voice sig): {name} for user {user_id}")
+    wav = _voice_as_wav(saved_path)
+    if wav is not None:
+        name = wav.name
 
     audio_url = f"/uploads/audio/{name}"
     try:
