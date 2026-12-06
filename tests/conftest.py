@@ -196,6 +196,38 @@ def _private_weights_cache(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# A test's chat turn is never answered from another test's run.
+# ---------------------------------------------------------------------------
+
+def _forget_chat_turns():
+    cr = sys.modules.get('routes.chatbot_routes')
+    lock = getattr(cr, '_RUNNING_TURNS_LOCK', None)
+    if lock is None:
+        return
+    with lock:
+        cr._RUNNING_TURNS.clear()
+        cr._FINISHED_TURNS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_chat_turn_from_another_test():
+    """Each test starts and ends with no chat turn running or answered.
+
+    /chat answers a turn whose (user_id, request_id) is still running, or
+    answered within the page's give-up window (180 s), from that run instead
+    of running it again (routes/chatbot_routes._chat_turn, a45e5451).  Tests
+    send fixed ids, so a test got an earlier test's reply and its own
+    stand-in for HARTOS was never called: CI run 47710153497 (Nunba
+    621236ec) failed 79 tests that way in test_reel_attachments_passthrough,
+    test_a_video_turn_shows_the_face_without_the_camera and
+    test_the_chat_reply_names_its_persona.
+    """
+    _forget_chat_turns()
+    yield
+    _forget_chat_turns()
+
+
+# ---------------------------------------------------------------------------
 # Temp directory for config files (llama_config, etc.)
 # ---------------------------------------------------------------------------
 
