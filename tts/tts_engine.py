@@ -2807,6 +2807,7 @@ class TTSEngine:
         if not backend:
             return
         _VRAM_SKIPS.pop(backend, None)
+        self._report_worked_again(backend, language)
         with self._state_lock:
             if self._consecutive_failures.get(backend):
                 self._consecutive_failures[backend] = 0
@@ -2826,6 +2827,25 @@ class TTSEngine:
                 self._save_persisted_demotions()
             except Exception as _pe:
                 logger.debug(f"TTS voice record persist skipped: {_pe}")
+
+    def _report_worked_again(self, backend: str, language: str | None) -> None:
+        """A spoken line tells core.error_advice.report_recovery that its
+        voice works in its language, so the self-heal goals that voice's
+        failures filed there close themselves (owner 2026-12-06 on duplicate
+        heal goals: "Who will archive in our user's systems? find a solution
+        which works at scale").  Piper too: it keeps no record, but its goals
+        are its own.  report_recovery throttles per voice and language and
+        sweeps on its own thread, so a line never waits on the database;
+        never raises."""
+        if backend == BACKEND_NONE:
+            return
+        try:
+            from core.error_advice import report_recovery
+            report_recovery('tts.', backend=backend, language=language,
+                            background=True)
+        except Exception as err:
+            logger.warning("TTS: %s spoke, but its self-heal goals could not "
+                           "be told (%s: %s)", backend, type(err).__name__, err)
 
     def _record_never_came_up(self, backend: str,
                               language: str | None = None) -> None:
@@ -4912,8 +4932,13 @@ class TTSEngine:
                 # and go straight to Piper for THIS request only — the GPU
                 # engine stays the active backend and retries next call.
                 is_transient = bool(getattr(e, 'transient', False))
+                # Every line below names ``speaking``, the voice this line
+                # ran on: self._active_backend can be another voice by now (a
+                # line in another language switched it while this start ran;
+                # live 12-05 21:22 IST kokoro's failure was filed, counted and
+                # unloaded as piper's, and its self-heal goal repaired piper).
                 logger.error(
-                    f"Synthesis failed ({self._active_backend}): {e} "
+                    f"Synthesis failed ({speaking}): {e} "
                     f"[transient={is_transient}]"
                 )
                 # Surface the FULL traceback to the per-backend sidecar
@@ -4925,7 +4950,7 @@ class TTSEngine:
                 # failed" line above survives — useless for triage.
                 try:
                     from tts.verified_synth import _surface_backend_exception
-                    _surface_backend_exception(self._active_backend, e)
+                    _surface_backend_exception(speaking, e, language=language)
                 except Exception:
                     pass
                 # Non-transient = the engine is broken in a way that
@@ -4942,7 +4967,7 @@ class TTSEngine:
                 # ``_STRUCTURAL_FAILURE_SIGNATURES``.
                 if not is_transient:
                     self._record_backend_failure(
-                        self._active_backend, e, language=language,
+                        speaking, e, language=language,
                         elapsed_s=_time.monotonic() - started)
 
                 if is_transient:
@@ -4956,7 +4981,7 @@ class TTSEngine:
                 # Non-transient failure: unload the failed GPU backend —
                 # its CUDA state may be corrupted. Leaving it loaded
                 # risks segfaults on subsequent CUDA calls.
-                failed_backend = self._active_backend
+                failed_backend = speaking
                 failed_inst = self._backends.pop(failed_backend, None)
                 if failed_inst and hasattr(failed_inst, 'unload_model'):
                     try:
@@ -4981,8 +5006,8 @@ class TTSEngine:
             if getattr(self._line, 'measure', False):
                 return None
             self._record_backend_failure(
-                self._active_backend,
-                RuntimeError(f"{self._active_backend}: synthesize returned no audio"),
+                speaking,
+                RuntimeError(f"{speaking}: synthesize returned no audio"),
                 language=language, elapsed_s=_time.monotonic() - started)
             return self._synthesize_with_fallback(
                 text, output_path, voice, language, **kwargs)
@@ -5052,7 +5077,7 @@ class TTSEngine:
                 # `transient=True` shouldn't count against the budget.
                 try:
                     from tts.verified_synth import _surface_backend_exception
-                    _surface_backend_exception(candidate, fallback_err)
+                    _surface_backend_exception(candidate, fallback_err, language=language)
                 except Exception:
                     pass
                 # Pass the exception for structural classification —
