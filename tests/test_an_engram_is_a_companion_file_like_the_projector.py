@@ -41,12 +41,14 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import integrations.service_tools.model_catalog as mc  # noqa: E402
+
 # The module, not the package's vram_manager attribute (the singleton
 # integrations.service_tools re-exports under the module's own name).
 vmod = importlib.import_module('integrations.service_tools.vram_manager')
+from core.llama_geometry import CTX_TIERS, derive_ctx_size  # noqa: E402
+
 import llama.llama_config as lc  # noqa: E402
 import llama.llama_installer as li  # noqa: E402
-from core.llama_geometry import CTX_TIERS, derive_ctx_size  # noqa: E402
 from llama.llama_config import LlamaConfig, ServerType  # noqa: E402
 from llama.llama_installer import MODEL_PRESETS, LlamaInstaller, ModelPreset  # noqa: E402
 

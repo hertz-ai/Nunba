@@ -1210,6 +1210,7 @@ if getattr(sys, 'frozen', False):
 # The models folder the person chose is where HARTOS's model storage puts new downloads and
 # voice-engine venvs (#149), set before those stores are used.  Never raises.
 from desktop.models_location import apply_saved_models_location  # noqa: E402
+
 apply_saved_models_location()
 
 

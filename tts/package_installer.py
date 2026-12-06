@@ -1540,7 +1540,7 @@ def _http(url: str, method: str = 'GET', byte_range: tuple | None = None,
     from urllib.parse import urldefrag
     req = urllib.request.Request(urldefrag(url)[0], method=method)
     if byte_range is not None:
-        req.add_header('Range', 'bytes=%d-%d' % byte_range)
+        req.add_header('Range', f'bytes={byte_range[0]}-{byte_range[1]}')
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         if byte_range is not None and resp.status != 206:
             # A server that ignores the range would send the whole wheel.

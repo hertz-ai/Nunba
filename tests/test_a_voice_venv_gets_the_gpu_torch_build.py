@@ -27,7 +27,11 @@ import pytest
 
 from tests.pytorch_index_lines import TORCH_LINES, TORCHAUDIO_LINES, url_of
 from tests.test_one_torch_build_choice_for_the_gpu import (
-    WHEEL, WHEEL_INSTALLED, FakeIndex, _gpu, _write_version,
+    WHEEL,
+    WHEEL_INSTALLED,
+    FakeIndex,
+    _gpu,
+    _write_version,
 )
 from tts import backend_venv
 from tts import package_installer as pi

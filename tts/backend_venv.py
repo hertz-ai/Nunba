@@ -536,6 +536,7 @@ def _swap_in_gpu_torch(backend: str, pyexe, log_f, si, cf, timeout: float) -> No
     try:
         from core import platform_paths
         from core.venv_paths import venv_site_packages
+
         from tts import package_installer as pi
         site = venv_site_packages(backend)
         if pi.get_torch_variant(site) != "cpu":

@@ -22,7 +22,12 @@ from urllib.parse import unquote, urlparse
 import pytest
 
 from tests.pytorch_index_lines import (
-    TORCH_LINES, TORCH_PAGE_URL, TORCHAUDIO_LINES, TORCHAUDIO_PAGE_URL, page, url_of,
+    TORCH_LINES,
+    TORCH_PAGE_URL,
+    TORCHAUDIO_LINES,
+    TORCHAUDIO_PAGE_URL,
+    page,
+    url_of,
 )
 from tts import package_installer as pi
 
