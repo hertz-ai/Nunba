@@ -85,10 +85,13 @@ class TestShareAPI:
 # ==========================================================================
 class TestExperiments:
     def test_auto_evolve_endpoint(self, client, auth_header):
+        """A cycle burns compute on every hive node, so HARTOS keeps it to
+        admins (@require_admin, 21f45a95f): the ordinary user this file
+        signs up is refused."""
         resp = client.post('/api/social/experiments/auto-evolve',
                           json={'hypothesis': 'test'},
                           headers=auth_header)
-        assert resp.status_code in (200, 400, 404, 405, 500)
+        assert resp.status_code == 403
 
     def test_pause_evolve(self, client, auth_header):
         resp = client.post('/api/social/experiments/pause-evolve',

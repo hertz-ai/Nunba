@@ -106,12 +106,15 @@ class TestWampMessageHandlers:
             _sessions[sub_session.session_id] = sub_session
             _protocol_to_session[id(sub_proto)] = sub_session.session_id
 
-        # Use a public-prefix topic — per-topic authorization (Task #300/#301)
-        # requires either a public prefix OR per-user segment match. Plain
-        # 'com.test.events' would be refused. 'chat.social' is in the
-        # canonical HARTOS public whitelist.
-        _handle_hello(sub_session, [1, 'realm1', {}])
-        _handle_subscribe(sub_session, [32, 1, {}, 'chat.social'])
+        # The router admits a session to a topic only through HARTOS's
+        # realtime_acl.topic_open_to: everyone's topic, a per-user bus
+        # topic, or a topic naming the session's user.  HARTOS d89d50223
+        # removed the public-prefix list that let an anonymous session use
+        # 'chat.social', so both sessions here are one named user, on the
+        # per-user URI the apps subscribe to for chat.social events.
+        _handle_hello(sub_session, [1, 'realm1', {'authid': 'u42'}])
+        _handle_subscribe(sub_session,
+                          [32, 1, {}, 'com.hertzai.hevolve.social.u42'])
 
         # Create publisher session
         pub_sent = []
@@ -125,8 +128,9 @@ class TestWampMessageHandlers:
             _sessions[pub_session.session_id] = pub_session
             _protocol_to_session[id(pub_proto)] = pub_session.session_id
 
-        _handle_hello(pub_session, [1, 'realm1', {}])
-        _handle_publish(pub_session, [16, 2, {}, 'chat.social', ['hello']])
+        _handle_hello(pub_session, [1, 'realm1', {'authid': 'u42'}])
+        _handle_publish(pub_session,
+                        [16, 2, {}, 'com.hertzai.hevolve.social.u42', ['hello']])
 
         # Subscriber should have received the event
         assert len(events_received) >= 1
@@ -180,9 +184,10 @@ class TestWampMessageHandlers:
             _sessions[session.session_id] = session
             _protocol_to_session[id(proto)] = session.session_id
 
-        # Use a public-prefix topic distinct from other tests so the
-        # shared module-level realm state doesn't collide (the other
-        # test uses 'chat.social'; both are in _PUBLIC_TOPIC_PREFIXES).
+        # 'community.feed' is everyone's topic (HARTOS core.platform.events
+        # topic_audience), open to an anonymous session, and no other test
+        # here uses it, so the shared module-level realm state doesn't
+        # collide.
         _handle_hello(session, [1, 'realm1', {}])
         _handle_subscribe(session, [32, 1, {}, 'community.feed'])
 
@@ -205,7 +210,7 @@ class TestPerUserDelivery:
     (W0b B6): the unit test ``test_b1_*`` in tests/test_session_fixes_runtime.py
     pins the helper ``_authorize_topic_for_authid`` semantics, and
     test_handle_subscribe_and_publish above exercises the *allow* path
-    via a public-prefix topic. Neither asserts that the SUBSCRIBE handler
+    via one user's own topic. Neither asserts that the SUBSCRIBE handler
     refuses to register a per-user topic for a session whose authid is a
     different user, NOR that a publish to that topic reaches no
     subscriber on the deny path. Both invariants are load-bearing for
@@ -216,11 +221,12 @@ class TestPerUserDelivery:
     victim's match feed (location + identity) just by claiming their
     own authid in HELLO.
 
-    Auth model under test (wamp_router.py L107-111, L289-323):
+    Auth model under test (wamp_router._authorize_topic_for_authid and
+    _handle_subscribe):
       _authorize_topic_for_authid(topic, authid) returns False whenever
-      the topic ends with `.{other_user}` and the public-prefix
-      whitelist (HARTOS realtime._PUBLIC_TOPIC_PREFIXES) doesn't claim
-      it.  _handle_subscribe early-returns ERROR + warning on False
+      the topic ends with `.{other_user}` and is not everyone's topic
+      (HARTOS realtime_acl.topic_open_to).  _handle_subscribe
+      early-returns ERROR + warning on False
       (no SUBSCRIBED, no entry in realm.subscriptions).
     """
 

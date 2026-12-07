@@ -135,7 +135,9 @@ class TestTTSAPI:
         resp = client.post('/api/social/tts/quick',
                           json={'text': 'test', 'language': 'en'},
                           headers=auth_header)
-        assert resp.status_code in (200, 400, 500)
+        # 202 is the route's "warming up, retry" answer when no voice can
+        # speak yet, as on a box with no TTS engine installed (CI).
+        assert resp.status_code in (200, 202, 400, 500)
 
     def test_social_tts_submit(self, client, auth_header):
         resp = client.post('/api/social/tts/submit',
@@ -194,12 +196,13 @@ class TestUploadAPI:
 # 6. Agent Sync Endpoints
 # ==========================================================================
 class TestAgentSyncAPI:
-    def test_agents_sync_get(self, client):
-        resp = client.get('/agents/sync')
+    # /agents/sync answers only a signed-in caller (401 without a token).
+    def test_agents_sync_get(self, client, auth_header):
+        resp = client.get('/agents/sync', headers=auth_header)
         assert resp.status_code in (200, 500)
 
-    def test_agents_sync_post(self, client):
-        resp = client.post('/agents/sync', json={}, content_type='application/json')
+    def test_agents_sync_post(self, client, auth_header):
+        resp = client.post('/agents/sync', json={}, headers=auth_header)
         assert resp.status_code in (200, 400, 500)
 
     def test_agents_migrate(self, client):
@@ -254,16 +257,18 @@ class TestSocialAgentAPI:
 # 8. Agent Engine Endpoints
 # ==========================================================================
 class TestAgentEngineAPI:
-    def test_guardrails(self, client):
-        resp = client.get('/api/agent-engine/guardrails')
+    # HARTOS's agent-engine routes are @require_auth (401 without a token).
+    def test_guardrails(self, client, auth_header):
+        resp = client.get('/api/agent-engine/guardrails', headers=auth_header)
         assert resp.status_code in (200, 404, 500)
 
-    def test_agent_stats(self, client):
-        resp = client.get('/api/agent-engine/stats')
+    def test_agent_stats(self, client, auth_header):
+        resp = client.get('/api/agent-engine/stats', headers=auth_header)
         assert resp.status_code in (200, 404, 500)
 
-    def test_speculation_nonexistent(self, client):
-        resp = client.get('/api/agent-engine/speculation/nonexistent')
+    def test_speculation_nonexistent(self, client, auth_header):
+        resp = client.get('/api/agent-engine/speculation/nonexistent',
+                          headers=auth_header)
         assert resp.status_code in (200, 404, 500)
 
 
