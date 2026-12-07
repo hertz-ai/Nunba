@@ -57,10 +57,29 @@ const SpeechRecognitionAPI =
 // nobody releases it, so the server ends each utterance at a pause instead of
 // waiting for {control:'final'} (whisper_tool._stt_stream_handler; owner
 // 2026-11-24: an open mic's words otherwise waited for the 30 s flush).
-export function sttConfigMessage(language, {continuous = false} = {}) {
+//
+// `mic` says which mic the stream comes from (micOf), so the server's log and
+// its hearing record name the device (#336, owner 2026-12-05: "these stray
+// speech heard are via the correct mic? or some other mic?").
+export function sttConfigMessage(language, {continuous = false, mic = null} = {}) {
   const message = language ? {type: 'config', language} : {type: 'config'};
   if (continuous) message.continuous = true;
+  if (mic) message.mic = mic;
   return message;
+}
+
+// The mic a getUserMedia stream comes from: the device's name and how the
+// browser processes it (its echo cancelling, noise suppression and auto gain,
+// rate and channels, as the track reports them).  Null when the stream has no
+// audio track.  The device id is never sent.
+export function micOf(stream) {
+  const track = stream && stream.getAudioTracks ? stream.getAudioTracks()[0] : null;
+  if (!track) return null;
+  const reported = track.getSettings ? (track.getSettings() || {}) : {};
+  const settings = {};
+  ['autoGainControl', 'echoCancellation', 'noiseSuppression', 'sampleRate', 'channelCount']
+    .forEach((k) => { if (reported[k] !== undefined) settings[k] = reported[k]; });
+  return {label: track.label || '', settings};
 }
 
 // How long a mic stays deaf after the agent's voice stops on the page, in
@@ -444,7 +463,7 @@ export default function useSpeechRecognition(config = {}) {
         let link;
         try {
           link = openSttLink(url, {
-            config: sttConfigMessage(lang), onMessage, onOpen, onGiveUp});
+            config: sttConfigMessage(lang, {mic: micOf(stream)}), onMessage, onOpen, onGiveUp});
         } catch (_) {
           settled = true;
           clearTimeout(timeout);

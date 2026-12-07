@@ -121,6 +121,10 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, 'hartos.exception_collector', collector)
     advice = types.ModuleType('core.error_advice')
     advice.handle_exception = lambda *_a, **_k: None
+    recoveries = []   # (prefix, backend, language, background), one per report_recovery
+    advice.report_recovery = (
+        lambda prefix, backend=None, language=None, background=False:
+        recoveries.append((prefix, backend, language, background)) or 0)
     monkeypatch.setitem(sys.modules, 'core.error_advice', advice)
     published = []
     realtime = types.ModuleType('core.realtime')
@@ -239,7 +243,7 @@ def world(monkeypatch, tmp_path):
         te.TTSEngine._import_check_cache[key] = answer
 
     return types.SimpleNamespace(
-        te=te, hs=hs, state=state, reports=reports, published=published,
+        te=te, hs=hs, state=state, reports=reports, published=published, recoveries=recoveries,
         ladders=ladders, installs=installs, cards=cards, starts=starts,
         fails=fails, broken=broken, takes=takes, write_state=write_state,
         on_file=on_file, boot=boot, line=line, runnable=runnable,
@@ -273,6 +277,70 @@ def test_a_voice_whose_start_failed_once_speaks_on_the_next_line(world, case):
         'the next line found no voice: nothing rebuilt mms_tts')
     assert world.starts == [(mms, 'ta'), (mms, 'ta')]
     assert not engine._is_demoted(mms)
+
+
+def test_a_failure_is_filed_under_the_voice_that_failed_when_another_takes_over_meanwhile(
+        world, monkeypatch, caplog):
+    """Live 12-05 21:22 IST: kokoro's start failed while a Chinese line had
+    switched the engine to piper ("Language 'zh': instant switch to piper",
+    then "Synthesis failed (piper): kokoro: ...").  The failure was logged,
+    written to piper's sidecar, counted and unloaded as piper's, so its
+    self-heal goal repaired piper and kokoro stayed broken (owner 12-06:
+    "lots of heal TTS cards for same engine why")."""
+    te = world.te
+    from tts import verified_synth as vs
+    mms, piper = te.BACKEND_MMS_TTS, te.BACKEND_PIPER
+    world.fails[mms] = [_start_failure(mms)]
+    made = te.TTSEngine._create_backend
+
+    def create(self, backend):
+        voice = made(self, backend)
+        if backend == mms:
+            speak = voice.synthesize
+
+            def synthesize(*a, **k):
+                self._active_backend = piper   # a line in another language took over
+                return speak(*a, **k)
+            voice.synthesize = synthesize
+        return voice
+    monkeypatch.setattr(te.TTSEngine, '_create_backend', create)
+    counted = []
+    record = te.TTSEngine._record_backend_failure
+
+    def count(self, backend, *a, **k):
+        counted.append(backend)
+        return record(self, backend, *a, **k)
+    monkeypatch.setattr(te.TTSEngine, '_record_backend_failure', count)
+    engine = world.boot()
+
+    with caplog.at_level(logging.ERROR):
+        world.line(engine)
+
+    assert world.starts[0] == (mms, 'ta')
+    assert counted[:1] == [mms], counted
+    assert os.path.isfile(vs._backend_err_log_path(mms))
+    assert not os.path.isfile(vs._backend_err_log_path(piper))
+    said = [r.getMessage() for r in caplog.records if 'Synthesis failed' in r.getMessage()]
+    assert said and said[0].startswith(f'Synthesis failed ({mms})'), said
+
+
+def test_every_spoken_line_reports_its_voice_worked_in_its_language(world):
+    """Owner 12-06 on duplicate heal goals: "Who will archive in our user's
+    systems? find a solution which works at scale".  Each spoken line tells
+    core.error_advice.report_recovery that its voice works in its language
+    (it throttles per voice and language and sweeps on its own thread, so
+    the line never waits); piper too, which keeps no record.  The language
+    keeps a Tamil line from closing a Japanese failure (review 12-06)."""
+    te = world.te
+    mms, piper = te.BACKEND_MMS_TTS, te.BACKEND_PIPER
+    engine = world.boot()
+    world.line(engine)                                            # Tamil: mms_tts
+    world.line(engine)                                            # again: reported again
+    world.line(engine, text='Hello there, how are you?', language='en')   # piper
+    # Every line reports (report_recovery throttles), so a goal filed after a
+    # voice's first line still closes on a later one (review 12-06).
+    assert world.recoveries == [('tts.', mms, 'ta', True), ('tts.', mms, 'ta', True),
+                                ('tts.', piper, 'en', True)]
 
 
 # ── its record decides how hard one failure counts ────────────────────

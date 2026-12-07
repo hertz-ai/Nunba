@@ -76,7 +76,10 @@ export function trailBody(row) {
 // older HARTOS does not check it), which is not tampering; orange "partly
 // checked (N ...)" means only N entries were read, because the walk stopped
 // before the oldest or a read failed partway.  "intact" only when both
-// stores were read whole and valid.
+// stores were read whole and valid.  HARTOS also says when it could not read
+// its list of closed days (manifest_unreadable: the error's type name): a
+// deleted day file would then not show as missing, so the trail is never
+// called intact and the title says why.
 // `check` is {state: 'checking'|'failed'|'done', ...answer}.
 export function trailCheckChip(check) {
   if (check.state === 'checking') {
@@ -106,10 +109,14 @@ export function trailCheckChip(check) {
     /broken at entr(?:y|ies) (.+?)(?: and \d+\+? more ranges|, between ids |: )/) || ['', ''])[1]
     .split(', '));
   const unnamed = ranges.filter((r) => !named.has(rangeText(r)));
+  const unlisted = check.manifest_unreadable;
   const title = [
     trailParts.length
       ? `Trail: ${trailParts.join('; ')}`
-      : `Trail: ${segments.length} day file(s) checked, every agent's lines, intact`,
+      : `Trail: ${segments.length} day file(s) checked, every agent's lines${unlisted ? '' : ', intact'}`,
+    unlisted
+      ? `The list of closed days could not be read (${unlisted}), so a deleted day would not show`
+      : '',
     ev ? `Security event log: ${ev.reason}` : 'Security event log: not checked by this node',
     ev && ev.newest_checked_id != null
       ? `Entries ${ev.oldest_checked_id} to ${ev.newest_checked_id} checked, newest first`

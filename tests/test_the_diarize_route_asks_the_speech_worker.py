@@ -44,8 +44,8 @@ def _wav(seconds, rate=16000, channels=1, width=2):
 def route(monkeypatch):
     """The route on a bare app; the speech worker's count stood in for, and
     any socket to the sidecar refused."""
-    from integrations.audio import speaker_turns
     import core.platform.events as events
+    from integrations.audio import speaker_turns
     seen = {'counted': [], 'events': []}
     answer = {'count': 2}
 

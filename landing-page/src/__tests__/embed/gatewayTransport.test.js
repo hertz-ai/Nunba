@@ -13,16 +13,18 @@ const ASK = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
 function transport(status = 200, body = {status: 'ok'}) {
   const posted = [];
-  const fetchImpl = jest.fn((url, init) => {
+  // Plain functions, not jest.fn: this folder also runs under vitest
+  // (npm run test:embed), where `jest` is undefined.  `posted` is the record.
+  const fetchImpl = (url, init) => {
     posted.push({url, init, body: JSON.parse(init.body)});
     return Promise.resolve({ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body)});
-  });
+  };
   const t = createGatewayTransport({
-    sink: {request: jest.fn(() => Promise.resolve({ok: true}))},
+    sink: {request: () => Promise.resolve({ok: true})},
     gatewayUrl: '/agent',
     getToken: async () => 'tok-person',
     fetchImpl,
-    realtime: {on: jest.fn(() => () => {}), off: jest.fn()},
+    realtime: {on: () => () => {}, off: () => {}},
   });
   return {t, posted};
 }
