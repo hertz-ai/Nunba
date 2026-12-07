@@ -133,6 +133,23 @@ class TestServingModelFileReadsTheServerNotTheConfig:
             {'models': [{'name': '/opt/models/Tiel-35B-Q4_K_XL.gguf'}]})
         assert c.serving_model_file() == 'Tiel-35B-Q4_K_XL.gguf'
 
+    def test_a_windows_path_reads_as_its_file_on_every_os(self, monkeypatch):
+        """A server started from a Windows path reports that path, and the
+        file is the part after its last backslash wherever this runs.  On
+        ubuntu and macOS os.path.basename keeps such a path whole, so the
+        file never matched a preset and _keep_main_server stopped our own
+        server (CI run 47710153497: test_it_reads_the_openai_shape and the
+        reused-server tests red there, green on Windows).  posixpath stands
+        in for how those hosts read paths, so this fails on Windows too."""
+        import posixpath
+        import types
+
+        import llama.llama_config as lc
+        c = self._cfg_with_response(
+            {'data': [{'id': 'C:\\models\\Qwen3.5-4B-UD-Q4_K_XL.gguf'}]})
+        monkeypatch.setattr(lc, 'os', types.SimpleNamespace(path=posixpath))
+        assert c.serving_model_file(8080) == 'Qwen3.5-4B-UD-Q4_K_XL.gguf'
+
     def test_a_non_200_is_unknown_not_a_mismatch(self):
         c = self._cfg_with_response({}, status=503)
         assert c.serving_model_file() is None

@@ -4738,7 +4738,10 @@ class LlamaConfig:
             body = resp.json()
             ident = ((body.get('data') or [{}])[0].get('id', '')
                      or (body.get('models') or [{}])[0].get('name', ''))
-            return os.path.basename(ident) if ident else None
+            # ntpath splits on both separators on every OS, as this module's
+            # other served-file reads do: os.path on ubuntu or macOS keeps a
+            # Windows path whole (CI run 47710153497).
+            return ntpath.basename(ident) if ident else None
         except Exception as exc:
             logger.debug("serving_model_file: no answer on %s (%r)", port, exc)
             return None
