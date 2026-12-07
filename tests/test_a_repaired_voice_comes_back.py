@@ -78,7 +78,7 @@ class _Machine:
                 self.root / 'kokoro' / 'lib' / 'python3.12' / 'site-packages')
         pkg = site / 'kokoro'
         pkg.mkdir(parents=True, exist_ok=True)
-        stamp = pkg / ('installed_%d' % len(list(pkg.iterdir())))
+        stamp = pkg / f'installed_{len(list(pkg.iterdir()))}'
         stamp.write_text('x', encoding='utf-8')
         later = time.time() + len(list(pkg.iterdir()))
         os.utime(pkg, (later, later))

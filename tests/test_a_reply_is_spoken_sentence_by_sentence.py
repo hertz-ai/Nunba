@@ -20,6 +20,7 @@ Faked: synth_fn (records the sentence, makes no audio).
 import os
 
 from integrations.channels.media.tts_text_normalizer import speech_runs
+
 from tts.language_segmenter import segment
 from tts.tts_engine import SentencePipeline
 

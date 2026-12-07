@@ -43,8 +43,8 @@ import types
 import wave
 
 import pytest
-
 from integrations.channels.media.tts_text_normalizer import speech_runs
+
 from tts import tts_engine, tts_handshake
 from tts.language_segmenter import segment
 from tts.tts_engine import SentencePipeline, TTSEngine
