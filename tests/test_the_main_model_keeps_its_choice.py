@@ -158,7 +158,7 @@ class _Box:
                           server_port=self.main_port, use_gpu=True)
         assert cfg._save_config()
         cfg.installer = _Installer(on_disk, projectors)
-        cfg._derive_ctx_size = lambda preset, model_path=None: 8192
+        cfg._derive_ctx_size = lambda preset, model_path=None, experts_in_ram=False: 8192
         cfg._moe_args = lambda model_path: []
         cfg._caption_server_port = lambda: CAPTION_PORT
         cfg._get_vram_manager = lambda: None
