@@ -470,8 +470,8 @@ def set_window_takes_keys(window_handle, take, *, _call=None):
         return False
     call = _call if _call is not None else next(_keys_calls)
     import ctypes
-    from desktop.win32_chrome import (SWP_FRAMECHANGED, SWP_NOACTIVATE,
-                                      SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER)
+
+    from desktop.win32_chrome import SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER
     frame = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
     if not _keys_lock.acquire(blocking=not _on_window_thread(window_handle)):
         logger.info('floating window keys (%s): another take or release is in '
