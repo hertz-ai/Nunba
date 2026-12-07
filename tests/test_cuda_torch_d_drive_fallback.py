@@ -27,6 +27,9 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
+_CU124_WHEEL = ("https://download-r2.pytorch.org/whl/cu124/"
+                "torch-2.6.0%2Bcu124-cp312-cp312-win_amd64.whl")
+
 
 class CudaTorchDDriveFallbackTests(unittest.TestCase):
     def _install_with_runs(self, run_pip_side_effect, gpu='nvidia', private=True):
@@ -68,9 +71,17 @@ class CudaTorchDDriveFallbackTests(unittest.TestCase):
                             with patch("integrations.service_tools.vram_manager.detect_gpu",
                                        return_value={"name": "NVIDIA RTX 4080",
                                                      "cuda_available": True}):
+                                # The build comes from the shared choice
+                                # (gpu_torch_builds) for the bundled torch
+                                # version; both are given here, so no index
+                                # is read.
                                 with patch("os.makedirs"), \
                                         patch.object(pi, "_make_private_d_drive_site",
-                                                     return_value=private):
+                                                     return_value=private), \
+                                        patch.object(pi, "_bundled_torch_version",
+                                                     return_value="2.6.0", create=True), \
+                                        patch.object(pi, "gpu_torch_builds", create=True,
+                                                     return_value=[("cu124", _CU124_WHEEL)]):
                                     ok, msg = pi.install_gpu_torch()
             return calls, ok, msg
 

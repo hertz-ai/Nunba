@@ -110,7 +110,7 @@ function ActionError({ state }) {
 
 // ─── Type-specific renderers ─────────────────────────────────────────
 
-function NotificationCard({ data, navigate, onDismiss }) {
+function NotificationCard({ data, navigate, onDismiss, onLater }) {
   const colors = { info: INFO_BLUE, success: SUCCESS, error: ERROR_RED, warning: '#F39C12' };
   const accent = colors[data.severity] || INFO_BLUE;
   // HARTOS COMPONENT_TYPES declares `actions` as a prop of
@@ -141,6 +141,9 @@ function NotificationCard({ data, navigate, onDismiss }) {
                   if (kind === 'navigate' && navigate && target) {
                     navigate(target);
                     if (onDismiss) onDismiss();
+                  } else if (kind === 'later' && onLater) {
+                    // The frame's Later (putOff), as an ask card's Later button.
+                    onLater();
                   } else if (kind === 'external' && target) {
                     // OAuth / external sign-in flows: open in a new tab
                     // with security-correct rel attributes.  Same
@@ -1515,7 +1518,7 @@ function ChannelConnectedOverlay({ data, onDismiss }) {
 export function OverlayContent({ data, onDismiss, navigate, onAction, onLater, inChat }) {
   const type = data.type || data.component_type || 'notification';
   switch (type) {
-    case 'notification': return <NotificationCard data={data} navigate={navigate} onDismiss={onDismiss} />;
+    case 'notification': return <NotificationCard data={data} navigate={navigate} onDismiss={onDismiss} onLater={onLater} />;
     case 'toast': {
       // HARTOS toast = transient notification — same renderer, default
       // severity 'info' when omitted.  Reuses NotificationCard so the
@@ -2082,15 +2085,28 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       type: 'notification',
       msg_id: `waiting:${key || owner}`,
       pointer_for: owner,
+      // The ask's own id: the notice's X dismisses the ask everywhere and its
+      // Later puts it off, as the card's own X and Later do (#150).
+      ask_id: card.ask_id,
+      // What its Later brings back after ASK_LATER_MS: the card, routed again
+      // (into its chat if that is in front by then, else this notice).
+      waits: card,
       title: `${name || 'An agent'} ${isAgentQuestion(card) ? 'asks you something' : 'needs your answer'}`,
       // A consent ask's note also carries its push's title (AGT-73, for the phone's
       // in-app card); this notice says what is asked, in the consent card's own words
       // (consentCardFor: its reason, else what it asks for) (owner 2026-12-03).
+      // Any other card: its question.  HARTOS titles an agent's question "Agent X
+      // asks you" and puts the question in its description (person_ask), so the
+      // title first read "X asks you something / Agent X asks you" with no
+      // question (owner 2026-12-05, #150).
       message: card.type === 'consent.request'
         ? consentCardFor(card).text
-        : (card.title || card.description || card.reason || ''),
+        : (card.description || card.title || card.reason || ''),
+      // Later only for an ask: putOff keys on its ask_id, and a consent
+      // request carries none (rv_150 F2).
       actions: [{ label: 'Open', kind: 'navigate',
-                  target: agentPath({ name: name || 'agent', prompt_id: owner }) }],
+                  target: agentPath({ name: name || 'agent', prompt_id: owner }) },
+                ...(card.ask_id ? [{ label: 'Later', kind: 'later' }] : [])],
     });
   }, []);
 
@@ -2224,6 +2240,15 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   // list), and the chat is told with its card.
   const toChat = useCallback((card) => {
     const askId = card.ask_id;
+    // An ask put off from its waiting notice (Later) and then opened in its
+    // chat is answerable there now: its put-off ends, as an answer ends it
+    // (dropAnswered), or the bubble said "Put off" until the timer ran out
+    // (rv_150 F1).
+    const putOff = laterRef.current.get(askId);
+    if (putOff) {
+      clearTimeout(putOff.timer);
+      laterRef.current.delete(askId);
+    }
     inChatRef.current.set(askId, card);
     bubbledRef.current.add(askId);
     parkedRef.current = parkedRef.current.filter((o) => o.ask_id !== askId);
@@ -2364,7 +2389,9 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
     if (!askId) return;
     const prior = laterRef.current.get(askId);
     if (prior) clearTimeout(prior.timer);
-    const held = { card: overlay, timer: null };
+    // A waiting notice brings back the card it waits with (waitForChat), so it
+    // is routed again; any other card comes back itself.
+    const held = { card: overlay.waits || overlay, timer: null };
     held.timer = setTimeout(() => {
       if (laterRef.current.get(askId) !== held) return;
       laterRef.current.delete(askId);
