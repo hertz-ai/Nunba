@@ -16,11 +16,18 @@ the pair (two "Ribbon tab created" 2 ms apart); the installed app's gui_app.log
 12:15:06-09 shows it too, 0.9 s apart, which only missed colliding by luck and
 still leaked a window.
 """
+import sys
 import threading
 import time
 import types
 
 import pytest
+
+# No ribbon is built on macOS at all (initialize_indicator refuses there: Tk
+# windows need the main thread), so "built once" has nothing to count.
+# test_indicator_window.py::TestNoRibbonOnMacOS holds the macOS behaviour.
+pytestmark = pytest.mark.skipif(
+    sys.platform == 'darwin', reason='no ribbon on macOS; see TestNoRibbonOnMacOS')
 
 
 @pytest.fixture
