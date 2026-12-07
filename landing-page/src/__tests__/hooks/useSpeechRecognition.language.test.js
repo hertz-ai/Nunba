@@ -68,7 +68,7 @@ Object.defineProperty(global.navigator, 'mediaDevices', {
 Object.defineProperty(global.navigator, 'language', {configurable: true, value: 'de-DE'});
 
 // eslint-disable-next-line global-require
-const {default: useSpeechRecognition, sttConfigMessage} = require('../../hooks/useSpeechRecognition');
+const {default: useSpeechRecognition, sttConfigMessage, micOf} = require('../../hooks/useSpeechRecognition');
 
 beforeEach(() => {
   lastWS = null;
@@ -85,6 +85,26 @@ test('sttConfigMessage carries a language only when one is pinned', () => {
   expect(sttConfigMessage()).toEqual({type: 'config'});
   expect(sttConfigMessage(null)).toEqual({type: 'config'});
   expect(sttConfigMessage('ta')).toEqual({type: 'config', language: 'ta'});
+});
+
+test('the open mic says which mic it opened, without the device id (#336)', () => {
+  const track = {
+    label: 'Microphone Array (Intel(R) Smart Sound Technology)',
+    getSettings: () => ({autoGainControl: true, echoCancellation: true, noiseSuppression: true,
+                         sampleRate: 16000, channelCount: 1, deviceId: 'abc', groupId: 'g'}),
+  };
+  const mic = micOf({getAudioTracks: () => [track]});
+  expect(mic).toEqual({
+    label: 'Microphone Array (Intel(R) Smart Sound Technology)',
+    settings: {autoGainControl: true, echoCancellation: true, noiseSuppression: true,
+               sampleRate: 16000, channelCount: 1},
+  });
+  expect(sttConfigMessage(undefined, {continuous: true, mic}))
+    .toEqual({type: 'config', continuous: true, mic});
+  expect(micOf({getAudioTracks: () => []})).toBeNull();
+  expect(micOf(null)).toBeNull();
+  expect(sttConfigMessage(undefined, {continuous: true, mic: null}))
+    .toEqual({type: 'config', continuous: true});
 });
 
 test('the chat mic (no pinned language) leaves the local Whisper to detect the language', async () => {
@@ -104,6 +124,26 @@ test('a pinned language (the kids games) is sent to the local Whisper', async ()
     await result.current.startListening();
   });
   expect(configSent(lastWS)).toEqual({type: 'config', language: 'en'});
+});
+
+test("the hook's own socket says which mic it opened too (#336, rv_hear N4)", async () => {
+  // KidsLearning, NunbaChatPanel and the embed stream through this socket;
+  // the server's log and hearing record name their mic as the chat page's.
+  const track = {label: 'Microphone (USB Audio)', stop: () => {},
+                 getSettings: () => ({autoGainControl: false, sampleRate: 48000, deviceId: 'x'})};
+  const {getUserMedia} = navigator.mediaDevices;
+  navigator.mediaDevices.getUserMedia = async () => ({
+    getTracks: () => [track], getAudioTracks: () => [track]});
+  try {
+    const {result} = renderHook(() => useSpeechRecognition({language: 'en'}));
+    await act(async () => {
+      await result.current.startListening();
+    });
+    expect(configSent(lastWS)).toEqual({type: 'config', language: 'en', mic: {
+      label: 'Microphone (USB Audio)', settings: {autoGainControl: false, sampleRate: 48000}}});
+  } finally {
+    navigator.mediaDevices.getUserMedia = getUserMedia;
+  }
 });
 
 test('the browser fallback takes the preferred language when nothing is pinned', async () => {
@@ -143,31 +183,4 @@ test('the browser fallback takes the pinned language over the preference, else t
     await bare.result.current.startListening();
   });
   expect(lastRecognition.lang).toBe('de-DE');
-});
-
-// The wake word ("Hey Nunba") listener restarts itself on every end.  Its
-// restart read the React state it was created with (true), so turning the
-// wake word off -- whose stop() fires onend -- restarted it, unreferenced and
-// unstoppable until reload.  The owner's mic button then did nothing.
-test('a continuous listener restarts on end until stopped, never after', () => {
-  const {startContinuousRecognition} = require('../../hooks/useSpeechRecognition');
-  let starts = 0;
-  class Rec {
-    start() { starts += 1; }
-    stop() { if (this.onend) this.onend(); }   // a real recognizer ends on stop
-  }
-  const onResult = () => {};
-  const listener = startContinuousRecognition(Rec, 'en-US', onResult);
-  expect(starts).toBe(1);
-  expect(listener.recognition.lang).toBe('en-US');
-  expect(listener.recognition.continuous).toBe(true);
-  expect(listener.recognition.onresult).toBe(onResult);
-
-  listener.recognition.onend();          // silence timeout: keep listening
-  expect(starts).toBe(2);
-
-  listener.stop();                       // owner turns the wake word off
-  expect(starts).toBe(2);
-  listener.recognition.onend();          // any late end event
-  expect(starts).toBe(2);
 });

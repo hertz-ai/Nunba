@@ -54,7 +54,7 @@ def picker(tmp_path, monkeypatch):
     def _make(os_name, gpu):
         inst = LlamaInstaller(install_dir=str(tmp_path / "l"), models_dir=str(tmp_path / "m"))
         inst.os_name = os_name
-        inst.gpu_available = gpu
+        inst._gpu = gpu
         return inst
 
     return _make

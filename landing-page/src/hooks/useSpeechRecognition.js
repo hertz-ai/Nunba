@@ -57,10 +57,29 @@ const SpeechRecognitionAPI =
 // nobody releases it, so the server ends each utterance at a pause instead of
 // waiting for {control:'final'} (whisper_tool._stt_stream_handler; owner
 // 2026-11-24: an open mic's words otherwise waited for the 30 s flush).
-export function sttConfigMessage(language, {continuous = false} = {}) {
+//
+// `mic` says which mic the stream comes from (micOf), so the server's log and
+// its hearing record name the device (#336, owner 2026-12-05: "these stray
+// speech heard are via the correct mic? or some other mic?").
+export function sttConfigMessage(language, {continuous = false, mic = null} = {}) {
   const message = language ? {type: 'config', language} : {type: 'config'};
   if (continuous) message.continuous = true;
+  if (mic) message.mic = mic;
   return message;
+}
+
+// The mic a getUserMedia stream comes from: the device's name and how the
+// browser processes it (its echo cancelling, noise suppression and auto gain,
+// rate and channels, as the track reports them).  Null when the stream has no
+// audio track.  The device id is never sent.
+export function micOf(stream) {
+  const track = stream && stream.getAudioTracks ? stream.getAudioTracks()[0] : null;
+  if (!track) return null;
+  const reported = track.getSettings ? (track.getSettings() || {}) : {};
+  const settings = {};
+  ['autoGainControl', 'echoCancellation', 'noiseSuppression', 'sampleRate', 'channelCount']
+    .forEach((k) => { if (reported[k] !== undefined) settings[k] = reported[k]; });
+  return {label: track.label || '', settings};
 }
 
 // How long a mic stays deaf after the agent's voice stops on the page, in
@@ -95,8 +114,14 @@ export const STT_HELD_AUDIO_BYTES = 16000 * 2 * 30;
 // A socket that stayed open this long earns a fresh set of retries.
 const STT_STEADY_MS = 5000;
 // The marker that ends the utterance the speech server holds: what a stop
-// sends (finish) and what endUtterance sends in mid-stream.
+// sends (finish).
 const END_OF_UTTERANCE = JSON.stringify({control: 'final'});
+// What the server sends once a flush is done, after that flush's final if it
+// had words (whisper_tool._stt_stream_handler).  Every reader of the socket
+// skips it: it carries no text.
+const isFlushDone = (event) => {
+  try { return JSON.parse(event.data).flushed === true; } catch (_) { return false; }
+};
 
 // One speech socket for a mic, kept open for as long as the mic is: every mic
 // that streams to the local Whisper uses this (the chat page's own mic and
@@ -104,11 +129,11 @@ const END_OF_UTTERANCE = JSON.stringify({control: 'final'});
 //
 //   send(frame)   streams a PCM frame; while the socket is down the frame is
 //                 held and sent, in order, once it is back
-//   endUtterance()  ends the utterance the server holds now (the marker a
-//                 stop sends, {control:'final'}), in order after the frames
-//                 before it; the socket stays open
-//   finish(waitMs, then)  ends the stream: asks for the last words
-//                 ({control:'final'}), closes after waitMs, then calls `then`
+//   finish(then)  ends the stream: asks for the last words ({control:'final'})
+//                 and closes once the server says that flush is done, or the
+//                 socket ends, then calls `then`.  No client timer: the server
+//                 bounds the flush (the utterance's 60 s ceiling, the speech
+//                 worker's 180 s bound).
 //
 // A socket that never opened is not retried (the caller falls back at once);
 // one that was working is retried on STT_RECONNECT_DELAYS_MS, the config sent
@@ -122,11 +147,19 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
   let retry = null;
   const held = [];
   let heldBytes = 0;
+  // The finish() waiting for the server to say its flush is done: its `then`,
+  // run once, when the marker comes or the socket ends.
+  let ending = null;
+  const endFinish = () => {
+    const then = ending;
+    if (!then) return;
+    ending = null;
+    try { if (ws) ws.close(); } catch (_) { /* already closed */ }
+    then();
+  };
 
   const isOpen = () => !!ws && ws.readyState === WebSocket.OPEN;
 
-  // An end marker (endUtterance) is held as text among the frames, in
-  // order, and counts no bytes.
   const flush = () => {
     while (held.length && isOpen()) {
       const frame = held.shift();
@@ -152,14 +185,20 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
       flush();
       if (onOpen) onOpen();
     };
-    sock.onmessage = (event) => { if (ws === sock && onMessage) onMessage(event); };
+    sock.onmessage = (event) => {
+      if (ws !== sock) return;
+      if (ending && isFlushDone(event)) { endFinish(); return; }
+      if (onMessage) onMessage(event);
+    };
     // A socket that never opened gives up on its error, so the caller falls
     // back at once; for one that was working the close that follows decides.
     sock.onerror = () => {
+      if (ws === sock && ending) { endFinish(); return; }
       if (ws === sock && !opened && !finished) giveUp('it never opened');
     };
     sock.onclose = (event) => {
-      if (ws !== sock || finished) return;
+      if (ws !== sock) return;
+      if (finished) { endFinish(); return; }
       const code = event && event.code;
       const reason = (event && event.reason) || '';
       if (!opened) {
@@ -200,19 +239,6 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
       flush();
     },
     isOpen,
-    // End the utterance the server holds now, after the frames already
-    // given; held like a frame while the socket is down.  The chat page
-    // sends it when the agent starts speaking (#289), so words said before
-    // are never joined to what is heard after.
-    endUtterance() {
-      if (finished) return;
-      if (isOpen() && !held.length) {
-        ws.send(END_OF_UTTERANCE);
-        return;
-      }
-      held.push(END_OF_UTTERANCE);
-      flush();
-    },
     // Drop the stream without asking for its last words (unmount, a page
     // that went away): no final, no reconnect.
     close() {
@@ -220,16 +246,15 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
       if (retry) { clearTimeout(retry); retry = null; }
       try { if (ws) ws.close(); } catch (_) { /* already closed */ }
     },
-    finish(waitMs = 600, then) {
+    finish(then) {
+      // A second stop while the first waits: the first's `then` runs.
+      if (ending) return;
       finished = true;
       if (retry) { clearTimeout(retry); retry = null; }
       const sock = ws;
       if (sock && sock.readyState === WebSocket.OPEN) {
-        try { sock.send(END_OF_UTTERANCE); } catch (_) { /* closing anyway */ }
-        setTimeout(() => {
-          try { sock.close(); } catch (_) { /* already closed */ }
-          if (then) then();
-        }, waitMs);
+        ending = then || (() => {});
+        try { sock.send(END_OF_UTTERANCE); } catch (_) { endFinish(); }
       } else {
         try { if (sock) sock.close(); } catch (_) { /* already closed */ }
         if (then) then();
@@ -238,49 +263,15 @@ export function openSttLink(url, {config, onMessage, onOpen, onGiveUp} = {}) {
   };
 }
 
-// A browser recognizer that keeps listening: it restarts on every end
-// (silence timeout, network blip) until stop() is called.  The restart reads
-// this listener's own flag.  The wake-word listener used to read the React
-// state it was created with, which stayed true after the owner turned it off:
-// stop() fires onend, onend restarted it, and the orphaned listener held the
-// mic until a reload (2026-10-03: the mic button then did nothing).
-export function startContinuousRecognition(Recognition, lang, onResult) {
-  let stopped = false;
-  const recognition = new Recognition();
-  recognition.continuous = true;
-  recognition.interimResults = false;
-  recognition.lang = lang;
-  recognition.onresult = onResult;
-  recognition.onend = () => { if (!stopped) recognition.start(); };
-  recognition.start();
-  return {
-    recognition,
-    stop: () => { stopped = true; recognition.stop(); },
-  };
-}
-
-// Speech is meant for Nunba when it names Nunba ("Hey Nunba, ...").  Returns
-// what was said after the name -- leading punctuation dropped, words as
-// spoken -- '' when the name came with nothing after it, and null when the
-// name is not in it.  Only the "Hey Nunba" listener uses it; the chat page's
-// mic does not (micTurnText below).  The name counts only as a whole word:
-// "the nunbas are here" does not name Nunba (it used to send "s are here").
-const WAKE_WORD = /\bnunba\b/i;
-export function addressedToNunba(text) {
-  const said = String(text || '');
-  const named = WAKE_WORD.exec(said);
-  if (!named) return null;
-  return said.slice(named.index + named[0].length).replace(/^[\s,.:;!?-]+/, '').trim();
-}
-
 // What one final transcript from the chat page's mic sends as a turn, or null
 // to send nothing: what was said, for a mic the person clicked open and for
 // one the page opened by itself alike.  The page used to send an open mic's
 // speech only after the word "Nunba" (11-03, after room speech became agent
 // turns).  Owner 2026-11-24/25: the mic is on by default, and whether speech
 // was meant for the agent is worked out from context, not a keyword.  So the
-// page sends it marked as heard by the open mic, and HARTOS (addressee)
-// decides whether the agent answers or stays silent.
+// page sends it marked as heard by the open mic, and since 2026-12-01 (owner:
+// no "is this for me?" judge) every such final is a turn of the person's
+// session, like a typed message.
 export function micTurnText(said) {
   return String(said || '').trim() || null;
 }
@@ -288,11 +279,6 @@ export function micTurnText(said) {
 // What the person is told when the page opens the mic by itself: that it is
 // on.  It used to say 'Start with "Nunba" to talk to me.'
 export const OPEN_MIC_CUE = 'The microphone is on. I\'m listening.';
-
-// The tag on a person's bubble the open mic heard and the agent judged not
-// meant for it (HARTOS addressee): the words stay in the chat, muted, so the
-// whole session is kept, and the agent did not answer them.
-export const HEARD_NOT_FOR_ME = 'Heard - not for me';
 
 // What the person is told when a mic's speech socket did not come back, so the
 // button never shows a mic that hears nothing (owner 2026-11-24, "I see stop
@@ -477,7 +463,7 @@ export default function useSpeechRecognition(config = {}) {
         let link;
         try {
           link = openSttLink(url, {
-            config: sttConfigMessage(lang), onMessage, onOpen, onGiveUp});
+            config: sttConfigMessage(lang, {mic: micOf(stream)}), onMessage, onOpen, onGiveUp});
         } catch (_) {
           settled = true;
           clearTimeout(timeout);
@@ -603,12 +589,13 @@ export default function useSpeechRecognition(config = {}) {
     // emits {is_final:true} — which is what drives onResult — when it receives
     // {control:'final'} (or at the 30s max-buffer). Closing the socket without
     // it means the trailing audio is never transcribed and onResult NEVER
-    // fires: every short utterance looked "broken". Send the flush, keep the
-    // socket open briefly so the final reply (handled by the link's onMessage
-    // above) arrives, then close.  finish() also stops any reconnect.
+    // fires: every short utterance looked "broken". Send the flush and keep
+    // the socket open until the server says it is done, so the final reply
+    // (handled by the link's onMessage above) arrives, then close.  finish()
+    // also stops any reconnect.
     const link = wsRef.current;
     wsRef.current = null;
-    if (link) link.finish(600);
+    if (link) link.finish();
 
     // Stop browser SpeechRecognition
     if (recognitionRef.current) {

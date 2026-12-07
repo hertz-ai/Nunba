@@ -10,6 +10,7 @@ import realtimeService from '../../services/realtimeService';
 import { agentFormApi, chatApi, consentApi, notificationsApi } from '../../services/socialApi';
 import { HART_GLASS_SURFACE } from '../../theme/hartGlass';
 import { withPersona } from '../../utils/agentPersona';
+import { agentPath } from '../../utils/agentSlug';
 import { rememberOwnTurn } from '../../utils/chatRetry';
 
 
@@ -104,7 +105,7 @@ function ActionError({ state }) {
 
 // ─── Type-specific renderers ─────────────────────────────────────────
 
-function NotificationCard({ data, navigate, onDismiss }) {
+function NotificationCard({ data, navigate, onDismiss, onLater }) {
   const colors = { info: INFO_BLUE, success: SUCCESS, error: ERROR_RED, warning: '#F39C12' };
   const accent = colors[data.severity] || INFO_BLUE;
   // HARTOS COMPONENT_TYPES declares `actions` as a prop of
@@ -135,6 +136,9 @@ function NotificationCard({ data, navigate, onDismiss }) {
                   if (kind === 'navigate' && navigate && target) {
                     navigate(target);
                     if (onDismiss) onDismiss();
+                  } else if (kind === 'later' && onLater) {
+                    // The frame's Later (putOff), as an ask card's Later button.
+                    onLater();
                   } else if (kind === 'external' && target) {
                     // OAuth / external sign-in flows: open in a new tab
                     // with security-correct rel attributes.  Same
@@ -450,11 +454,6 @@ function settledHere(askId) {
   });
 }
 
-/** Whether ask `askId` was answered or dismissed from this window. */
-export function askAnsweredHere(askId) {
-  return answeredHere.has(askId);
-}
-
 async function answerAsk(askId, answer) {
   // Answered in this window: what HARTOS voices for it is this device's
   // (utils/ttsGuards.shouldPlayPushedClip: only the device used speaks).
@@ -509,10 +508,79 @@ async function readAsk(askId) {
 // does any ask with a field that looks like a secret.
 
 const ASK_CHAT_TYPES = new Set(['approval', 'form', 'file_request']);
+
+/**
+ * The cards a person answers or acts on.  In the main window (AgentOverlay
+ * cardsInChat) each is a message in its agent's chat, never drawn over the
+ * chat (owner 2026-12-01 ~13:00 IST: "all the questions shd be part of the
+ * agent chat like auto setuo wizards cards and not floating on top of app ...
+ * basically the consent cards and all gets embedded into the chat as well
+ * and are shown as notifications").  Notifications, toasts and progress stay
+ * notices; channel pairing (qr_pair) keeps its card, which it replaces in
+ * place as the code rotates.
+ */
+export const CHAT_CARD_TYPES = new Set([
+  'approval', 'form', 'file_request', 'consent_prompt', 'consent.request', 'checkout',
+  'product_card', 'cart', 'comparison', 'layout', 'post_preview', 'meet_copilot']);
+
+/**
+ * What a card hands its onDismiss when its answer went through (a consent
+ * granted or declined, a decision, a form or files sent, a post confirmed).
+ * Any other close ("Not now", Cancel, the close) hands nothing of the kind:
+ * it puts the card off, and the agent asking again shows it again.  Over
+ * the chat both close the card as before; in the chat the first says
+ * "Answered here." and the second does not (rv_36c0 on 17a3d4e2, F1).
+ */
+export const ANSWERED = Object.freeze({answered: true});
+
+/** Whether a card's close says its answer went through (ANSWERED). */
+export function closedWithAnswer(arg) {
+  return Boolean(arg && arg.answered === true);
+}
+
+/**
+ * The chat after a card comes into it (Demopage onInlineChatCard): the row
+ * of the same card (its msg_id) takes it again, open, wherever it stands;
+ * any other card is a new row.  HARTOS sends a waiting ask again with the
+ * same msg_id on every look, so a card put off comes back where it was, and
+ * a card restored from the saved chat is not shown twice (rv_36c0 on
+ * 17a3d4e2, F1 and F2).
+ */
+export function chatMessagesAfterCard(prev, card) {
+  const id = card && card.msg_id;
+  const i = id ? prev.findIndex((m) => m && m.type === 'agent_ui'
+    && m.component && m.component.msg_id === id) : -1;
+  if (i < 0) {
+    return [...prev, {type: 'agent_ui', component: card, timestamp: new Date(), sender: 'agent'}];
+  }
+  const next = [...prev];
+  const row = {...prev[i], component: card};
+  delete row.cardState; // open again
+  next[i] = row;
+  return next;
+}
+
+/**
+ * The chat a card belongs in, as a prompt id: its prompt_id, else an
+ * agent_id that is one (digits); '' when it names no agent's chat (a setup
+ * or system card, which belongs in the chat in front).
+ */
+export function cardChatOf(card) {
+  if (!card) return '';
+  if (card.prompt_id != null && String(card.prompt_id) !== '') return String(card.prompt_id);
+  const agent = card.agent_id;
+  return agent != null && /^\d+$/.test(String(agent)) ? String(agent) : '';
+}
 const SECRET_FIELD = /pass(word|code|phrase)?|secret|token|api[\s_-]?key|otp|\bpin\b|cvv|cvc|card[\s_-]?number|credential/i;
 
-/** Whether an ask's card asks for something that looks like a secret. */
+/**
+ * Whether an ask's card asks for something that looks like a secret.  A
+ * credential consent asks for one by its kind (the vault's own test,
+ * consentAsks.asksForSecret: its value is typed into the card and stored in
+ * the vault), whether or not it lists fields (rv_36c0 on 17a3d4e2, F4).
+ */
 export function askHasSecret(card) {
+  if (card && asksForSecret(card.consent_type)) return true;
   const fields = Array.isArray(card && card.fields) ? card.fields : [];
   return fields.some((f) => f && typeof f === 'object' && (
     /^(password|secret)$/i.test(String(f.type || f.input_type || f.inputType || ''))
@@ -554,11 +622,11 @@ export function askChatMessage(card) {
 /**
  * The chat's messages after one onChatAsk event (Demopage's handleChatAsk
  * applies it with setMessages): an ask now 'open' in the chat gets its
- * message once; a closed one (ASK_CLOSED_STATES) records how it closed, and
- * its reason when the drop gave one, once (the list is unchanged when it
- * already says so); any other state leaves the messages as they are.
+ * message once; a closed one (ASK_CLOSED_STATES) records how it closed, once
+ * (the list is unchanged when it already says so); any other state leaves the
+ * messages as they are.
  */
-export function chatMessagesAfterAsk(prev, { askId, state, card, reason } = {}) {
+export function chatMessagesAfterAsk(prev, { askId, state, card } = {}) {
   const list = Array.isArray(prev) ? prev : [];
   if (!askId) return list;
   const isIt = (m) => m && m.type === 'agent_ask' && m.askId === askId;
@@ -567,7 +635,7 @@ export function chatMessagesAfterAsk(prev, { askId, state, card, reason } = {}) 
   }
   if (ASK_CLOSED_STATES.has(state)) {
     if (!list.some((m) => isIt(m) && m.closed !== state)) return list;
-    return list.map((m) => (isIt(m) ? { ...m, closed: state, ...(reason ? { closedReason: reason } : {}) } : m));
+    return list.map((m) => (isIt(m) ? { ...m, closed: state } : m));
   }
   return list;
 }
@@ -595,13 +663,11 @@ export function dismissAskEverywhere(askId) {
 }
 
 /**
- * What a closed ask's bubble says, by how it closed.  `reason`: the drop's
- * own word on why, when it says one.  A drop this window did not make is
- * neutral: the same drop comes for an answer on another device, an expiry
- * and a finished CREATE run (review of a038f23a).
+ * What a closed ask's bubble says, by how it closed.  A drop this window did
+ * not make is neutral: the same drop comes for an answer on another device,
+ * an expiry and a finished CREATE run (review of a038f23a).
  */
-export function askClosedText(state, reason) {
-  if (reason && typeof reason === 'string' && state !== 'here' && state !== 'dismissed') return reason;
+export function askClosedText(state) {
   switch (state) {
     case 'here': return 'Answered here.';
     case 'dismissed': return 'Dismissed here.';
@@ -714,7 +780,7 @@ function FileRequestOverlay({ data, onDismiss, onAction }) {
       return;
     }
     setPhase(null);
-    onDismiss();
+    onDismiss(ANSWERED);
   };
 
   const label = !busy ? (data.button_label || 'Choose files')
@@ -773,7 +839,7 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
       // Embed: the session decides (AP2 goes through the host first).  The
       // card stays up with its error if the decision did not land.
       const res = await run('approval.decide', { ...data, decision });
-      if (!res || res.ok !== false) onDismiss();
+      if (!res || res.ok !== false) onDismiss(ANSWERED);
       return;
     }
     if (busy) return;
@@ -798,7 +864,7 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
     // camera on (its action words are the agent's own).
     if (!data.ask_id) applyCamera(decision);
     setBusy(null);
-    onDismiss();
+    onDismiss(ANSWERED);
   };
 
   // An agent's ask also takes a typed answer, beside its buttons (owner
@@ -822,7 +888,7 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
     }
     setBusy(null);
     setTyped('');
-    onDismiss();
+    onDismiss(ANSWERED);
   };
 
   // `options` labels the three choices POSITIONALLY: [approve, deny, defer].
@@ -986,7 +1052,7 @@ function FormOverlay({ data, onDismiss, onAction }) {
       // an agent-supplied URL.
       const res = await run('form.submit', { action: data.action, values, form: data });
       setErrors((res && res.fieldErrors) || {});
-      if (res && res.ok !== false) onDismiss();
+      if (res && res.ok !== false) onDismiss(ANSWERED);
       return;
     }
     if (busy) return;
@@ -1004,7 +1070,7 @@ function FormOverlay({ data, onDismiss, onAction }) {
         return;
       }
       setBusy(false);
-      onDismiss();
+      onDismiss(ANSWERED);
       return;
     }
     if (!data.action && !local) {
@@ -1029,7 +1095,7 @@ function FormOverlay({ data, onDismiss, onAction }) {
       return;
     }
     setBusy(false);
-    onDismiss();
+    onDismiss(ANSWERED);
   };
   return (
     <Box>
@@ -1447,7 +1513,7 @@ function ChannelConnectedOverlay({ data, onDismiss }) {
 export function OverlayContent({ data, onDismiss, navigate, onAction, onLater, inChat }) {
   const type = data.type || data.component_type || 'notification';
   switch (type) {
-    case 'notification': return <NotificationCard data={data} navigate={navigate} onDismiss={onDismiss} />;
+    case 'notification': return <NotificationCard data={data} navigate={navigate} onDismiss={onDismiss} onLater={onLater} />;
     case 'toast': {
       // HARTOS toast = transient notification — same renderer, default
       // severity 'info' when omitted.  Reuses NotificationCard so the
@@ -1749,7 +1815,7 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
     }
     applyCamera(approved);
     setBusy(null);
-    if (onDismiss) onDismiss();
+    if (onDismiss) onDismiss(ANSWERED);
   };
   return (
     <Box data-testid="liquid-consent-prompt" sx={{p: 1.5}}>
@@ -1855,6 +1921,7 @@ function PostPreviewOverlay({ data, onDismiss }) {
   const confirm = async () => {
     if (posting) return;
     setPosting(true);
+    let sent = false;
     try {
       // Re-invoke the originating tool with dry_run=False.  We hit /chat with
       // a synthetic tool-call message; HARTOS dispatches to Post_As_User.
@@ -1867,11 +1934,12 @@ function PostPreviewOverlay({ data, onDismiss }) {
           tool_call: {name: data?.confirm_tool || 'Post_As_User', args},
         }),
       });
+      sent = true;
     } catch (e) {
       console.error('[post_preview] confirm failed', e);
     } finally {
       setPosting(false);
-      if (onDismiss) onDismiss();
+      if (onDismiss) onDismiss(sent ? ANSWERED : undefined);
     }
   };
   return (
@@ -1920,17 +1988,16 @@ function PostPreviewOverlay({ data, onDismiss }) {
 //   chatAsks {promptId, userId}         the agent chat in front (Demopage):
 //                                       its asks are shown in the chat, not
 //                                       here (askBelongsInChat)
-//   onChatAsk({askId, state, card,      an ask of that chat: 'open' (show it
-//              reason})                 in the chat, with its card), 'moved'
+//   onChatAsk({askId, state, card})     an ask of that chat: 'open' (show it
+//                                       in the chat, with its card), 'moved'
 //                                       (back to a card here), 'later' (put
 //                                       off with the card's Later: no card
 //                                       shows until ASK_LATER_MS ends),
 //                                       'here' (answered on this window),
 //                                       'dismissed' (dismissed on this
 //                                       window), 'elsewhere' (closed by a
-//                                       drop this window did not make; with
-//                                       the drop's reason when it gives
-//                                       one), 'gone' (no longer open, by
+//                                       drop this window did not make),
+//                                       'gone' (no longer open, by
 //                                       HARTOS's read), 'unknown' (could not
 //                                       be read).  'moved' and 'later' only
 //                                       for an ask that has a bubble.
@@ -1938,7 +2005,7 @@ function PostPreviewOverlay({ data, onDismiss }) {
 //                                       whose state this window does not
 //                                       know (after a reload): read from
 //                                       HARTOS, never taken from history
-export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, onAction, containerSx, cardSx, cardTransition: CardTransition = Grow,
+export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat = false, subscribe, onAction, containerSx, cardSx, cardTransition: CardTransition = Grow,
   chatAsks = null, onChatAsk, askIdsToCheck }) {
   const [overlays, setOverlays] = useState([]);
   const timersRef = useRef({});
@@ -1965,6 +2032,62 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
   // card.  Once that card is answered, dismissed or evicted, its msg_id is
   // forgotten, so a later ask with the same id (after a revoke) shows.
   const showingRef = useRef(new Map());
+
+  // cardsInChat: another agent's cards waiting for its chat to come to the
+  // front (then they are its messages).
+  const pendingRef = useRef([]);
+  const onInlineChatCardRef = useRef(onInlineChatCard);
+  onInlineChatCardRef.current = onInlineChatCard;
+  const handleEventRef = useRef(null);
+
+  // A card into the chat in front, as its message (Demopage's
+  // onInlineChatCard).  Every time it is sent: the chat keeps one row per
+  // card (chatMessagesAfterCard, by msg_id), so the same ask sent again
+  // reopens a card put off with "Not now", also after a reload, where a
+  // memory of what was handed over here would have swallowed it (rv_36c0
+  // on 17a3d4e2, F1/F2).
+  const toThisChat = useCallback((card) => {
+    if (onInlineChatCardRef.current) onInlineChatCardRef.current(card);
+  }, []);
+
+  // Another agent's card waits for its chat; unless quiet (an ask the person
+  // just left, still open in that chat), a notification names the agent and
+  // its Open goes to that chat (the same navigation as useOpenAgentChat).
+  const waitForChat = useCallback((card, owner, quiet) => {
+    const key = card.ask_id || card.msg_id;
+    if (!key || !pendingRef.current.some((c) => (c.ask_id || c.msg_id) === key)) {
+      pendingRef.current.push(card);
+    }
+    if (quiet || !handleEventRef.current) return;
+    const name = card.agent_name || '';
+    handleEventRef.current({
+      type: 'notification',
+      msg_id: `waiting:${key || owner}`,
+      pointer_for: owner,
+      // The ask's own id: the notice's X dismisses the ask everywhere and its
+      // Later puts it off, as the card's own X and Later do (#150).
+      ask_id: card.ask_id,
+      // What its Later brings back after ASK_LATER_MS: the card, routed again
+      // (into its chat if that is in front by then, else this notice).
+      waits: card,
+      title: `${name || 'An agent'} ${isAgentQuestion(card) ? 'asks you something' : 'needs your answer'}`,
+      // A consent ask's note also carries its push's title (AGT-73, for the phone's
+      // in-app card); this notice says what is asked, in the consent card's own words
+      // (consentCardFor: its reason, else what it asks for) (owner 2026-12-03).
+      // Any other card: its question.  HARTOS titles an agent's question "Agent X
+      // asks you" and puts the question in its description (person_ask), so the
+      // title first read "X asks you something / Agent X asks you" with no
+      // question (owner 2026-12-05, #150).
+      message: card.type === 'consent.request'
+        ? consentCardFor(card).text
+        : (card.description || card.title || card.reason || ''),
+      // Later only for an ask: putOff keys on its ask_id, and a consent
+      // request carries none (rv_150 F2).
+      actions: [{ label: 'Open', kind: 'navigate',
+                  target: agentPath({ name: name || 'agent', prompt_id: owner }) },
+                ...(card.ask_id ? [{ label: 'Later', kind: 'later' }] : [])],
+    });
+  }, []);
 
   const forgetShowing = useCallback((id) => {
     for (const [msgId, overlayId] of showingRef.current) {
@@ -1995,8 +2118,11 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
   }, [forgetShowing]);
 
   // A card that is not waiting on anyone goes by itself after AUTO_DISMISS_MS.
+  // A notice pointing at a card that waits in another agent's chat
+  // (pointer_for) stays until the card is answered or its chat is opened: an
+  // ask must not vanish after 15 s (rv_36c0 on 17a3d4e2, F3).
   const arm = useCallback((o) => {
-    if (!PERSIST_TYPES.has(o._type)) {
+    if (!PERSIST_TYPES.has(o._type) && !o.pointer_for) {
       timersRef.current[o._id] = setTimeout(() => dismiss(o._id), AUTO_DISMISS_MS);
     }
   }, [dismiss]);
@@ -2023,6 +2149,21 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
   // device, a network guest) closes its card here: HARTOS broadcasts the
   // answer to every device of the user (constants/consentAsks).
   const settleAsks = useCallback((answer) => {
+    // A consent card waiting for another agent's chat (cardsInChat) is done
+    // too, with its notification: it never comes into that chat answered.
+    const settled = pendingRef.current.filter((c) => c.type === 'consent.request'
+      && answerCoversAsk(answer, c));
+    if (settled.length) {
+      pendingRef.current = pendingRef.current.filter((c) => !settled.includes(c));
+      const notices = new Set(settled.map((c) => `waiting:${c.ask_id || c.msg_id}`));
+      const pointers = overlaysRef.current.filter((o) => notices.has(o.msg_id));
+      pointers.forEach((o) => {
+        clearTimeout(timersRef.current[o._id]);
+        delete timersRef.current[o._id];
+        forgetShowing(o._id);
+      });
+      if (pointers.length) setOverlays((prev) => prev.filter((o) => !pointers.includes(o)));
+    }
     setOverlays((prev) => {
       const gone = prev.filter((o) => o._type === 'consent.request'
         && answerCoversAsk(answer, o));
@@ -2043,17 +2184,25 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     const askId = answered && answered.ask_id;
     if (!askId) return;
     parkedRef.current = parkedRef.current.filter((o) => o.ask_id !== askId);
+    // One waiting for its chat (cardsInChat) is done too, with its notification.
+    pendingRef.current = pendingRef.current.filter((c) => c.ask_id !== askId);
+    const pointer = overlaysRef.current.find((o) => o.msg_id === `waiting:${askId}`);
+    if (pointer) {
+      clearTimeout(timersRef.current[pointer._id]);
+      delete timersRef.current[pointer._id];
+      forgetShowing(pointer._id);
+      setOverlays((prev) => prev.filter((o) => o._id !== pointer._id));
+    }
     const putOff = laterRef.current.get(askId);
     if (putOff) {
       clearTimeout(putOff.timer);
       laterRef.current.delete(askId);
     }
     // The chat's bubble of the ask (if any) says how it closed: here, or
-    // closed (with the drop's own reason when it gives one).
+    // closed.
     inChatRef.current.delete(askId);
-    const reason = typeof answered.reason === 'string' ? answered.reason : undefined;
     const how = dismissedHere.has(askId) ? 'dismissed' : answeredHere.has(askId) ? 'here' : 'elsewhere';
-    tellChat({ askId, state: how, ...(reason ? { reason } : {}) });
+    tellChat({ askId, state: how });
     setOverlays((prev) => {
       const gone = prev.filter((o) => o.ask_id === askId);
       if (gone.length === 0) return prev;
@@ -2070,6 +2219,15 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
   // list), and the chat is told with its card.
   const toChat = useCallback((card) => {
     const askId = card.ask_id;
+    // An ask put off from its waiting notice (Later) and then opened in its
+    // chat is answerable there now: its put-off ends, as an answer ends it
+    // (dropAnswered), or the bubble said "Put off" until the timer ran out
+    // (rv_150 F1).
+    const putOff = laterRef.current.get(askId);
+    if (putOff) {
+      clearTimeout(putOff.timer);
+      laterRef.current.delete(askId);
+    }
     inChatRef.current.set(askId, card);
     bubbledRef.current.add(askId);
     parkedRef.current = parkedRef.current.filter((o) => o.ask_id !== askId);
@@ -2085,7 +2243,7 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     tellChat({ askId, state: 'open', card });
   }, [forgetShowing, tellChat]);
 
-  const handleEvent = useCallback((payload) => {
+  const handleEvent = useCallback((payload, opts) => {
     if (!payload) return;
     const type = payload.type || payload.component_type || 'notification';
 
@@ -2125,6 +2283,27 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     if (askBelongsInChat({ ...payload, type }, chatRef.current)) {
       toChat({ ...payload, type });
       return;
+    }
+    // The main window draws no card over the chat (cardsInChat; owner
+    // 2026-12-01 ~13:00 IST): a card is its agent's chat's message, the chat
+    // in front's when it names none; another agent's card waits for its chat,
+    // with a notification whose Open goes there.  A card asking for a secret
+    // keeps its own card (it answers to the vault, askHasSecret).
+    if (cardsInChat && CHAT_CARD_TYPES.has(type) && !askHasSecret(payload)) {
+      const card = { ...payload, type };
+      const owner = cardChatOf(card);
+      const front = chatRef.current && chatRef.current.promptId != null
+        ? String(chatRef.current.promptId) : '';
+      if (owner && owner !== front) {
+        waitForChat(card, owner, Boolean(opts && opts.quiet));
+        return;
+      }
+      if (!isAgentQuestion(card)) {
+        toThisChat(card);
+        return;
+      }
+      // An ask of the chat in front that is not this person's (a shared
+      // surface) is shown as before.
     }
     // The same ask sent again shows now, so its parked copy does not come back.
     if (payload.ask_id) {
@@ -2173,7 +2352,9 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     });
 
     arm(entry);
-  }, [navigate, onInlineChatCard, arm, evictOver, forgetShowing, toChat, tellChat]);
+  }, [navigate, onInlineChatCard, cardsInChat, arm, evictOver, forgetShowing, toChat, tellChat,
+      toThisChat, waitForChat]);
+  handleEventRef.current = handleEvent;
 
   // "Later" on an ask's card: off this screen now, back after ASK_LATER_MS
   // as if the ask had just arrived.  Nothing is sent: the ask stays open on
@@ -2184,7 +2365,9 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
     if (!askId) return;
     const prior = laterRef.current.get(askId);
     if (prior) clearTimeout(prior.timer);
-    const held = { card: overlay, timer: null };
+    // A waiting notice brings back the card it waits with (waitForChat), so it
+    // is routed again; any other card comes back itself.
+    const held = { card: overlay.waits || overlay, timer: null };
     held.timer = setTimeout(() => {
       if (laterRef.current.get(askId) !== held) return;
       laterRef.current.delete(askId);
@@ -2258,13 +2441,38 @@ export default function AgentOverlay({ navigate, onInlineChatCard, subscribe, on
       if (!askBelongsInChat(card, chat)) {
         inChatRef.current.delete(askId);
         tellChat({ askId, state: 'moved' });
-        handleEvent(card);
+        // cardsInChat: it waits for its chat quietly (no notification for an
+        // ask the person just left); elsewhere it is a card again.
+        handleEvent(card, { quiet: true });
       }
     }
     const waiting = [...overlaysRef.current, ...parkedRef.current]
       .filter((o) => askBelongsInChat(o, chat));
     waiting.forEach((o) => toChat(o));
-  }, [chatKey, handleEvent, toChat, tellChat]);
+    if (cardsInChat) {
+      // The cards that waited for this chat are its messages now, and their
+      // notifications go.
+      const front = chat && chat.promptId != null ? String(chat.promptId) : '';
+      const here = front ? pendingRef.current.filter((c) => cardChatOf(c) === front) : [];
+      if (here.length) {
+        pendingRef.current = pendingRef.current.filter((c) => !here.includes(c));
+        here.forEach((c) => {
+          if (askBelongsInChat(c, chat)) toChat(c);
+          else if (!isAgentQuestion(c)) toThisChat(c);
+          else pendingRef.current.push(c);   // another person's ask: keeps waiting
+        });
+      }
+      const pointers = front ? overlaysRef.current.filter((o) => o.pointer_for === front) : [];
+      if (pointers.length) {
+        pointers.forEach((o) => {
+          clearTimeout(timersRef.current[o._id]);
+          delete timersRef.current[o._id];
+          forgetShowing(o._id);
+        });
+        setOverlays((prev) => prev.filter((o) => !pointers.includes(o)));
+      }
+    }
+  }, [chatKey, handleEvent, toChat, tellChat, cardsInChat, toThisChat, forgetShowing]);
 
   // What the chat's history shows of an ask whose state this window does not
   // know comes from HARTOS (its read), never from the history: an open one
