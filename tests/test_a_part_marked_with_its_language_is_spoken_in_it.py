@@ -42,8 +42,7 @@ if PROJECT_ROOT not in sys.path:
 
 import pytest  # noqa: E402
 
-from tts.language_segmenter import (  # noqa: E402
-    _segment_speech, has_language_mark, segment)
+from tts.language_segmenter import _segment_speech, has_language_mark, segment  # noqa: E402
 
 FIXTURE = os.path.join(PROJECT_ROOT, 'tests', 'fixtures', 'speech_tags_cases.json')
 # The same constant is in HARTOS tests/unit/

@@ -83,13 +83,16 @@ def _nvidia_cuda_readiness(gpu_name):
                              timeout=6, creationflags=cf)
         if out.returncode == 0 and out.stdout:
             import re
-            mc = re.search(r"CUDA Version:\s*([0-9]+)\.([0-9]+)", out.stdout)
+
+            # The one parser of nvidia-smi's "CUDA Version: X.Y" line.
+            from integrations.service_tools.vram_manager import nvidia_smi_cuda_version
+            cuda = nvidia_smi_cuda_version(out.stdout)
             md = re.search(r"Driver Version:\s*([0-9.]+)", out.stdout)
             drv = md.group(1) if md else None
-            if mc:
-                ok = int(mc.group(1)) >= 12
+            if cuda:
+                ok = int(cuda.split(".")[0]) >= 12
                 g = None if ok else _gpu_driver_guidance(
-                    gpu_name, drv or "installed", f"CUDA {mc.group(1)}.{mc.group(2)}")
+                    gpu_name, drv or "installed", f"CUDA {cuda}")
                 return ok, drv, g
     except Exception:
         pass

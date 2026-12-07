@@ -247,7 +247,7 @@ describe('the mic button starts the same always-on mic', () => {
     expect(SRC).not.toContain('UNPROMPTED_MIC');
     expect(SRC).not.toMatch(/\bunprompted\b/);
     expect(SRC).toContain('const handleStart = () => {');
-    expect(SRC).toContain('sttConfigMessage(undefined, { continuous: true })');
+    expect(SRC).toContain('sttConfigMessage(undefined, { continuous: true, mic: micOf(stream) })');
     expect(SRC).toContain("handleSendRef.current({ openMic: true, text: fullText });");
     // The mic's Stop sends its last words as its own text, never the box.
     expect(SRC).not.toMatch(/fullText\.trim\(\) && handleSendRef\.current\) \{\s+handleSendRef\.current\(\);/);
