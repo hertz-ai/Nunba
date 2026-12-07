@@ -124,7 +124,7 @@ def spawn(tmp_path, monkeypatch):
         cfg._save_config = lambda: True
         cfg.check_server_running = lambda port=None: False
         cfg.check_server_type = lambda port: (ServerType.NOT_RUNNING, None)
-        cfg._derive_ctx_size = lambda preset, model_path=None: 8192
+        cfg._derive_ctx_size = lambda preset, model_path=None, experts_in_ram=False: 8192
         cfg._moe_args = lambda model_path: []
         cfg._get_vram_manager = lambda: None
         cfg._caption_server_port = lambda: 8081

@@ -146,8 +146,9 @@ def test_qwen36_and_tiel_coder_presets_have_their_real_projectors():
 def test_qwen35_architecture_presets_declare_their_runtime_family():
     """llama_config sizes context and sets sampler flags off the DECLARED
     family, so every preset that ships the Qwen3.5-MoE architecture must
-    declare it, and the older Qwen3 rows must not."""
-    from llama.llama_config import _uses_qwen35_runtime
+    declare it, and the older Qwen3 rows must not.  _runtime_family is the
+    one family predicate (Qwen4 declares its own family, 12-04)."""
+    from llama.llama_config import _runtime_family
     from llama.llama_installer import QWEN35_RUNTIME_FAMILY
     by_name = {p.display_name: p for p in MODEL_PRESETS}
     declared = {n for n, p in by_name.items() if p.runtime_family == QWEN35_RUNTIME_FAMILY}
@@ -161,7 +162,7 @@ def test_qwen35_architecture_presets_declare_their_runtime_family():
         'Tiel-Coder-35B-A3B MoE MTP UD-Q4_K_XL',
     }
     for name, preset in by_name.items():
-        assert _uses_qwen35_runtime(preset) is (name in declared), name
+        assert (_runtime_family(preset) == QWEN35_RUNTIME_FAMILY) is (name in declared), name
 
 
 def test_at_least_1_text_only():
