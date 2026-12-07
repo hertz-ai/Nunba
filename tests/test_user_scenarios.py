@@ -127,9 +127,14 @@ class TestTTSScenario:
         assert BACKEND_PIPER in prefs  # Piper always available as fallback
 
     def test_tamil_prefers_indic_parler(self):
-        """Tamil users get Indic Parler (native quality) not Piper (English accent)."""
-        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference
-        prefs = _get_lang_preference('ta')
+        """Tamil users get Indic Parler (native quality) not Piper (English accent).
+
+        The catalog's Tamil ladder starts with omnivoice (HARTOS a54de2712),
+        which Nunba has no backend for; _select_backend_for_language keeps
+        only the names _is_engine_backend can build, so the first of those
+        is the voice a Tamil user gets."""
+        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference, _is_engine_backend
+        prefs = [b for b in _get_lang_preference('ta') if _is_engine_backend(b)]
         assert prefs[0] == BACKEND_INDIC_PARLER
 
     def test_piper_always_in_english_chain(self):

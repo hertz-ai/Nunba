@@ -555,13 +555,17 @@ class TestGetLangPreferenceCatalogIntegration:
     """Tests for _get_lang_preference() catalog shim and fallback."""
 
     def test_ta_preference_starts_with_indic_parler(self):
-        """Tamil (ta) must prefer Indic Parler TTS as the first choice."""
-        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference
+        """Tamil (ta) prefers Indic Parler TTS first among the voices Nunba can
+        build.  The catalog's ladder starts with omnivoice (HARTOS a54de2712),
+        which has no Nunba backend; _select_backend_for_language keeps only
+        the names _is_engine_backend can build before it picks."""
+        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference, _is_engine_backend
         pref = _get_lang_preference('ta')
         assert isinstance(pref, list)
-        assert len(pref) > 0, "Expected at least one backend for 'ta'"
-        assert pref[0] == BACKEND_INDIC_PARLER, (
-            f"Expected '{BACKEND_INDIC_PARLER}' first for 'ta', got '{pref[0]}'"
+        buildable = [b for b in pref if _is_engine_backend(b)]
+        assert len(buildable) > 0, f"Expected a voice Nunba can build for 'ta', got {pref}"
+        assert buildable[0] == BACKEND_INDIC_PARLER, (
+            f"Expected '{BACKEND_INDIC_PARLER}' first for 'ta', got '{buildable[0]}' (ladder {pref})"
         )
 
     def test_hi_preference_starts_with_dvitts_nano(self):

@@ -78,10 +78,15 @@ def _install_synthetic_cuda(monkeypatch) -> None:
         import torch  # type: ignore
     except ImportError:
         # No torch at all — create a minimal stub module so importers don't crash.
+        # Through monkeypatch, so teardown takes the stub out again: left in
+        # sys.modules after its is_available was removed, it made a later
+        # test's `import torch` succeed with a cuda that has no is_available
+        # (AttributeError in get_tts_status, CI run 47710153497), where a box
+        # without torch should get ImportError.
         torch = types.ModuleType("torch")
         torch.cuda = types.ModuleType("torch.cuda")  # type: ignore[attr-defined]
-        sys.modules["torch"] = torch
-        sys.modules["torch.cuda"] = torch.cuda  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        monkeypatch.setitem(sys.modules, "torch.cuda", torch.cuda)  # type: ignore[attr-defined]
 
     cuda = torch.cuda
 

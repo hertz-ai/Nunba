@@ -23,14 +23,35 @@ import pytest
 # ══════════════════════════════════════════════════════════════════════
 
 class TestShouldBootDraftThreshold:
-    """Draft boot ≥10GB total AND ≥1GB free; else main-only."""
+    """Whether boot pre-starts the 0.8B caption server ("draft" is the
+    rule's old name): >= 10 GB total and >= 1 GB free, or 8-10 GB for
+    English with a small voice (kokoro, piper); else main only at boot."""
 
-    def test_8gb_card_does_not_boot_draft(self, synthetic_cuda):
+    @staticmethod
+    def _pin_language_and_voice(monkeypatch, lang, voice):
+        """The rule reads the person's language (core.user_lang) and the
+        process-wide TTS engine's active voice.  Left unpinned, an earlier
+        test that set that engine to piper made an 8 GB card pre-start
+        (CI run 47710153497)."""
+        from llama.llama_config import LlamaConfig
+        monkeypatch.setattr(LlamaConfig, '_read_preferred_lang', staticmethod(lambda: lang))
+        monkeypatch.setattr(LlamaConfig, '_read_active_tts', staticmethod(lambda: voice))
+
+    def test_8gb_card_does_not_boot_draft(self, synthetic_cuda, monkeypatch):
         synthetic_cuda(total_gb=8.0, free_gb=6.5)
+        self._pin_language_and_voice(monkeypatch, 'en', 'indic_parler')
         from llama.llama_config import LlamaConfig
         assert LlamaConfig.should_boot_draft(refresh=True) is False, (
-            "8GB card must NOT boot draft — leaves no room for TTS"
+            "8GB card with Indic Parler must NOT pre-start the 0.8B — "
+            "leaves no room for TTS"
         )
+
+    def test_8gb_card_english_small_voice_boots_draft(self, synthetic_cuda, monkeypatch):
+        """English with piper fits beside the 0.8B on 8 GB (Nunba 12c93048)."""
+        synthetic_cuda(total_gb=8.0, free_gb=6.5)
+        self._pin_language_and_voice(monkeypatch, 'en', 'piper')
+        from llama.llama_config import LlamaConfig
+        assert LlamaConfig.should_boot_draft(refresh=True) is True
 
     def test_10gb_card_boots_draft(self, synthetic_cuda):
         synthetic_cuda(total_gb=10.0, free_gb=6.0)

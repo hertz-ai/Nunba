@@ -186,9 +186,13 @@ def test_tamil_with_indic_parler_uses_indic_parler():
         raise RuntimeError(f"{name} not available")
 
     # Indic Parler is venv-backed; "fits" includes a venv this interpreter
-    # runs, which the ladder asks the venv layer before starting it.
+    # runs, which the ladder asks the venv layer before starting it.  The
+    # class-wide import-check cache starts empty: a "parler_tts does not
+    # import" left by an earlier test would drop Indic Parler before it is
+    # asked (Windows CI, run 47710153497).
     with patch.object(engine, '_create_backend', side_effect=_create), \
-            patch('tts.backend_venv.is_venv_healthy', return_value=True):
+            patch('tts.backend_venv.is_venv_healthy', return_value=True), \
+            patch.object(TTSEngine, '_import_check_cache', {}):
         result = engine._synthesize_with_fallback(
             text="வணக்கம்",
             output_path="/tmp/out.wav",
@@ -213,7 +217,8 @@ def test_hindi_with_indic_parler_uses_indic_parler():
         raise RuntimeError(f"{name} not available")
 
     with patch.object(engine, '_create_backend', side_effect=_create), \
-            patch('tts.backend_venv.is_venv_healthy', return_value=True):
+            patch('tts.backend_venv.is_venv_healthy', return_value=True), \
+            patch.object(TTSEngine, '_import_check_cache', {}):
         result = engine._synthesize_with_fallback(
             text="नमस्ते",
             output_path="/tmp/out.wav",

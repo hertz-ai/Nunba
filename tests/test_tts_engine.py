@@ -549,7 +549,11 @@ class TestGetEngineCapabilities:
         assert BACKEND_PIPER in result
 
     def test_single_backend_fallback(self):
-        result = _get_engine_capabilities(BACKEND_PIPER)
+        """With no catalog, one backend's row is the local fallback's.  With
+        HARTOS's catalog present the row is the catalog's, named 'piper'
+        since HARTOS 126798a5b, so the catalog is hidden here."""
+        with patch.dict('sys.modules', {'models.catalog': None}):
+            result = _get_engine_capabilities(BACKEND_PIPER)
         assert result['name'] == 'Piper TTS (CPU)'
 
     def test_unknown_backend_returns_empty(self):
@@ -1317,9 +1321,14 @@ class TestTTSEngineProperties:
         assert engine.backend == BACKEND_PIPER
 
     def test_backend_name_from_capabilities(self):
+        """The name is the capability row's, not the backend id.  The
+        catalog is hidden so the row is the local fallback's, whose name
+        differs from the id; HARTOS's catalog row is named 'piper', the id
+        itself."""
         engine = TTSEngine(auto_init=False)
         engine._active_backend = BACKEND_PIPER
-        assert engine.backend_name == 'Piper TTS (CPU)'
+        with patch.dict('sys.modules', {'models.catalog': None}):
+            assert engine.backend_name == 'Piper TTS (CPU)'
 
     def test_backend_name_unknown_returns_raw(self):
         engine = TTSEngine(auto_init=False)

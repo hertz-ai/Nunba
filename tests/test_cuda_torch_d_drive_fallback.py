@@ -66,9 +66,15 @@ class CudaTorchDDriveFallbackTests(unittest.TestCase):
                         # Mock get_embed_site_packages so the stub-cleanup block
                         # doesn't error when torch/ doesn't exist.
                         with patch.object(pi, "get_embed_site_packages", return_value=None):
-                            # Detect gpu via a patched detect_gpu at the
-                            # top of install_gpu_torch
-                            with patch("integrations.service_tools.vram_manager.detect_gpu",
+                            # The GPU reading at the top of install_gpu_torch
+                            # is _gpu_kind's call to the vram_manager
+                            # singleton's detect_gpu, so that is what is
+                            # patched.  The module-level detect_gpu is only a
+                            # wrapper around it: patched instead, a runner
+                            # with no GPU answered "No GPU detected" (CI run
+                            # 47710153497).
+                            with patch("integrations.service_tools.vram_manager"
+                                       ".vram_manager.detect_gpu",
                                        return_value={"name": "NVIDIA RTX 4080",
                                                      "cuda_available": True}):
                                 # The build comes from the shared choice
