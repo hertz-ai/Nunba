@@ -1207,6 +1207,12 @@ if getattr(sys, 'frozen', False):
     if _is_stream_broken(sys.stderr):
         sys.stderr = _safe_devnull()
 
+# The models folder the person chose is where HARTOS's model storage puts new downloads and
+# voice-engine venvs (#149), set before those stores are used.  Never raises.
+from desktop.models_location import apply_saved_models_location  # noqa: E402
+
+apply_saved_models_location()
+
 
 # ════════════════════════════════════════════════════════════════════
 # STATIC SPLASH — must appear BEFORE frozen fixes (which take 20+s).

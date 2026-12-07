@@ -146,6 +146,13 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, 'integrations.service_tools.vram_manager', vram_mod)
     monkeypatch.setattr(mod, '_LADDER_FILTER_CACHE', {})
     monkeypatch.setattr(mod, '_clear_cuda_cache', lambda: None)
+    # Each voice's venv as this test lays it out (no torch unless a test
+    # writes one): the order rule reads a GPU voice's torch build from it
+    # (_gpu_voice_on_cpu_torch), never this machine's own venvs.
+    import core.venv_paths as venv_paths
+    venvs = tmp_path / 'venvs'
+    monkeypatch.setattr(venv_paths, 'venv_site_packages',
+                        lambda backend: str(venvs / backend / 'Lib' / 'site-packages'))
 
     # The catalog is not loaded; these are the ladders it gave live.
     monkeypatch.setitem(sys.modules, 'models.catalog', None)
@@ -212,7 +219,7 @@ def rig(monkeypatch, tmp_path):
         return eng
 
     return types.SimpleNamespace(mod=mod, start=start, log=log, vram=vram,
-                                 out=str(tmp_path / 'line.wav'))
+                                 out=str(tmp_path / 'line.wav'), venvs=venvs)
 
 
 def _speak(rig, eng, entry, text, lang):
@@ -363,3 +370,64 @@ def test_a_running_kokoro_without_headroom_hands_an_english_line_to_piper(rig, e
     assert rig.log.spoken == [(mod.BACKEND_PIPER, EN, 'en')]
     assert eng._active_backend == mod.BACKEND_KOKORO
     assert not eng._consecutive_failures.get(mod.BACKEND_KOKORO)
+
+
+# Owner 2026-12-06: "the task of talking realtime for a realtime capability take
+# more priority than ladder won engine working via CPU ... all following existing
+# framework not a new design".  Live that day English spoke on kokoro, whose venv
+# held torch 2.14.1+cpu: 13 lines, mean 9.9 s, 12 over the 3 s budget; piper's
+# English first sentence takes 0.59 s.  kokoro's 0.5 GB budget fits, so the order
+# rule above counted it as fitting as it is, though it ran on the CPU anyway.
+
+def _torch_build(rig, backend, version):
+    """The torch a voice's venv holds, as pip writes torch/version.py."""
+    torch_dir = rig.venvs / backend / 'Lib' / 'site-packages' / 'torch'
+    torch_dir.mkdir(parents=True, exist_ok=True)
+    (torch_dir / 'version.py').write_text(
+        f"from typing import Optional\n\n__version__ = '{version}'\n", encoding='utf-8')
+
+
+@pytest.mark.parametrize('torch_build, expected', [('2.14.1+cpu', 'piper'),
+                                                   ('2.14.1+cu124', 'kokoro')],
+                         ids=['cpu-torch', 'gpu-torch'])
+def test_a_gpu_voice_on_cpu_torch_goes_after_the_voices_that_run_as_they_are(
+        rig, monkeypatch, torch_build, expected):
+    """1021 MiB free, kokoro's 0.5 GB fits: with the CPU torch build in its venv
+    kokoro runs on the CPU whatever the room, so it goes after Piper and English
+    picks Piper; with the GPU build it keeps the pick it had."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _torch_build(rig, mod.BACKEND_KOKORO, torch_build)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    want = {'kokoro': mod.BACKEND_KOKORO, 'piper': mod.BACKEND_PIPER}[expected]
+    assert eng._select_backend_for_language('en') == want
+    ladder = mod._get_lang_preference('en')
+    if expected == 'piper':
+        assert ladder.index(mod.BACKEND_KOKORO) > ladder.index(mod.BACKEND_PIPER), ladder
+
+
+def test_a_voice_given_gpu_torch_gets_its_place_back_with_no_cache_cleared(rig, monkeypatch):
+    """The swap that gives kokoro its GPU build (backend_venv._swap_in_gpu_torch)
+    changes the order on the next read: the ladder's cache knows the build."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _torch_build(rig, mod.BACKEND_KOKORO, '2.14.1+cpu')
+    before = mod._get_lang_preference('en')
+    assert before.index(mod.BACKEND_KOKORO) > before.index(mod.BACKEND_PIPER), before
+    _torch_build(rig, mod.BACKEND_KOKORO, '2.14.1+cu124')
+    after = mod._get_lang_preference('en')
+    assert after.index(mod.BACKEND_KOKORO) < after.index(mod.BACKEND_PIPER), after
+
+
+def test_a_cpu_only_voice_with_cpu_torch_is_not_counted_as_a_gpu_voice_on_cpu(rig, monkeypatch):
+    """CPU torch is a CPU_ONLY voice's own build (the registry's device), so the
+    check the order rule reads does not count it: only GPU voices are moved."""
+    mod = rig.mod
+    registry = mod._get_engine_registry()
+    from integrations.channels.media.tts_router import TTSDevice
+    cpu_only = [be for be, key in mod._BACKEND_TO_REGISTRY_KEY.items()
+                if registry.get(key) is not None and registry[key].device == TTSDevice.CPU_ONLY]
+    assert cpu_only, 'no CPU_ONLY voice in the registry map to check'
+    for be in cpu_only:
+        _torch_build(rig, be, '2.14.1+cpu')
+        assert not mod._gpu_voice_on_cpu_torch(be), be
