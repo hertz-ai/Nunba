@@ -363,3 +363,81 @@ describe('what is not a card the person answers stays as it was', () => {
     expect(screen.getAllByText('Approve')).toHaveLength(1);
   });
 });
+
+/**
+ * Owner 2026-12-05 ~22:15 IST (#150): "the nunba card which says your agent
+ * asks you something open as a button looks redudant and worser than what we
+ * used to see later dismiss".  HARTOS titles an agent's question "Agent X asks
+ * you" (person_ask) and puts the question in its description; the waiting
+ * notice showed the title as its text, so it read "Einstein asks you
+ * something / Agent Einstein asks you" with no question, and only Open.  The
+ * notice now says the question, and has the card's Later and its X.
+ */
+describe("another agent's waiting notice says what is asked, with Later and its X (#150)", () => {
+  afterEach(() => { jest.useRealTimers(); });
+  const QUESTION = 'Which book shall we read tonight?';
+  const einsteinAsks = () => ask({prompt_id: '999', agent_id: '999', agent_name: 'Einstein',
+                                  title: 'Agent Einstein asks you', description: QUESTION});
+  const notice = () => inOverlay('Einstein asks you something');
+
+  test('the notice shows the question, not the card title a second time', () => {
+    const {send} = mount();
+    send(einsteinAsks());
+    expect(notice()).toBe(true);
+    expect(inOverlay(QUESTION)).toBe(true);
+    expect(screen.getByTestId('overlay').textContent.split('asks you').length - 1).toBe(1);
+  });
+
+  test('Later puts the notice off; it comes back after ASK_LATER_MS, the ask still open', () => {
+    jest.useFakeTimers();
+    const {send} = mount();
+    send(einsteinAsks());
+    fireEvent.click(screen.getByText('Later'));
+    expect(notice()).toBe(false);
+    expect(global.fetch).not.toHaveBeenCalled();
+    act(() => { jest.advanceTimersByTime(overlayModule.ASK_LATER_MS + 1000); });
+    expect(notice()).toBe(true);
+    expect(inOverlay(QUESTION)).toBe(true);
+  });
+
+  test('put off, then its chat opened: the question is in that chat and no notice comes back', () => {
+    jest.useFakeTimers();
+    const {send, switchTo} = mount();
+    send(einsteinAsks());
+    fireEvent.click(screen.getByText('Later'));
+    switchTo(EINSTEIN);
+    expect(screen.getByTestId('chat-ask').getAttribute('data-ask-state')).toBe('open');
+    act(() => { jest.advanceTimersByTime(overlayModule.ASK_LATER_MS + 1000); });
+    expect(notice()).toBe(false);
+    expect(screen.getAllByTestId('chat-ask')).toHaveLength(1);
+  });
+
+  test('put off, opened in its chat, left and opened again: answerable, not "Put off" (rv_150 F1)', () => {
+    jest.useFakeTimers();
+    const {send, switchTo} = mount();
+    send(einsteinAsks());
+    fireEvent.click(screen.getByText('Later'));
+    switchTo(EINSTEIN);
+    switchTo(CHAT);
+    switchTo(EINSTEIN);
+    expect(screen.getByTestId('chat-ask').getAttribute('data-ask-state')).toBe('open');
+    expect(inChat('Put off for now')).toBe(false);
+  });
+
+  test('a consent notice offers no Later: it has no ask to put off (rv_150 F2)', () => {
+    const {send} = mount();
+    send(consent({agent_id: '999', prompt_id: '999', agent_name: 'Einstein'}));
+    expect(screen.getByText('Open')).toBeTruthy();
+    expect(screen.queryByText('Later')).toBeNull();
+  });
+
+  test("its X dismisses the ask everywhere, as the card's X does", () => {
+    const {send} = mount();
+    const q = einsteinAsks();
+    send(q);
+    fireEvent.click(screen.getByLabelText('Dismiss'));
+    expect(notice()).toBe(false);
+    const bodies = global.fetch.mock.calls.map(([, init]) => String((init && init.body) || ''));
+    expect(bodies.some((b) => b.includes(q.ask_id) && b.includes('"dismiss":true'))).toBe(true);
+  });
+});

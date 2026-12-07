@@ -54,10 +54,9 @@ def _upload(client, name, data):
 
 def test_a_wallpaper_too_big_for_one_link_reply_is_stored_at_the_largest_size_that_fits(
         client, tmp_path):
-    from PIL import Image
-
     from integrations.mobile_adapter.adapter import MAX_BODY_BYTES
     from integrations.vision.frame_store import shrink_frame
+    from PIL import Image
     sent = _png((2160, 3840))
     assert len(sent) > MAX_BODY_BYTES   # the live case: one link reply cannot carry it
     resp = _upload(client, 'Rumi.png', sent)
