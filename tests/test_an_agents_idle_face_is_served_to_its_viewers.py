@@ -42,8 +42,9 @@ def agent(monkeypatch, tmp_path):
 
 
 def _phone(monkeypatch, user):
-    import main
     from flask import g
+
+    import main
 
     def admitted():
         g.auth_source = 'device'
