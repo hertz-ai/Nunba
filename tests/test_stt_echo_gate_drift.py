@@ -59,10 +59,51 @@ def _onaudioprocess_body(src):
     identifier: the bare string also appears in the ttsActiveRef declaration's
     comment ~2900 lines earlier, and matching that instead made this guard scan
     the wrong region entirely on its first run.
+
+    The whole callback, its comments left out, up to the brace that closes it.
+    This used to be the 1600 characters after the assignment, comments
+    included.  The callback's opening comment grew past that (the #289 tail,
+    2e866857, 2026-11-26) and its first ref read moved below the window, so
+    the guard failed with the gate still reading ttsActiveRef.current.
     """
     m = re.search(r'processor\.onaudioprocess\s*=', src)
     assert m, 'processor.onaudioprocess assignment vanished — re-point this guard'
-    return src[m.start():m.start() + 1600]
+    code = _strip_js_line_comments(src[m.start():])
+    opened = code.find('{')
+    assert opened != -1, 'processor.onaudioprocess has no body — re-point this guard'
+    depth = 0
+    for i in range(opened, len(code)):
+        if code[i] == '{':
+            depth += 1
+        elif code[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return code[:i + 1]
+    raise AssertionError('processor.onaudioprocess body never closes — re-point this guard')
+
+
+# The ref is fed either directly or through a name the render body gives the
+# same expression first:
+#   ttsActiveRef.current = tts.isSpeaking || isPlayingResponse;
+#   const agentVoiceOn = tts.isSpeaking || isPlayingResponse;   (2e866857: the
+#   ...                                                          stop time of
+#   ttsActiveRef.current = agentVoiceOn;                         the voice is
+#                                                                noted between)
+_LIVE_PLAYBACK = r'tts\.isSpeaking\s*\|\|\s*isPlayingResponse'
+
+
+def _sync_assignment(code):
+    """Where in ``code`` (comments left out) the ref is fed live playback
+    state, or -1."""
+    for m in re.finditer(r'ttsActiveRef\.current\s*=\s*([^;]+);', code):
+        expr = m.group(1).strip()
+        if re.fullmatch(_LIVE_PLAYBACK, expr):
+            return m.start()
+        if re.fullmatch(r'[A-Za-z_$][\w$]*', expr) and re.search(
+                r'const\s+' + re.escape(expr) + r'\s*=\s*' + _LIVE_PLAYBACK + r'\s*;',
+                code[:m.start()]):
+            return m.start()
+    return -1
 
 
 def test_gate_reads_through_the_ref(src):
@@ -86,7 +127,7 @@ def test_gate_does_not_read_render_scope_state_directly(src):
 def test_the_ref_is_declared_and_kept_in_sync(src):
     assert re.search(r'const\s+ttsActiveRef\s*=\s*useRef\(', src), \
         'ttsActiveRef declaration missing'
-    assert re.search(r'ttsActiveRef\.current\s*=\s*tts\.isSpeaking\s*\|\|\s*isPlayingResponse', src), \
+    assert _sync_assignment(_strip_js_line_comments(src)) != -1, \
         ('ttsActiveRef is never refreshed — a ref that is not re-assigned each '
          'render is just a slower stale closure')
 
@@ -97,9 +138,10 @@ def test_sync_happens_in_render_body_not_an_effect(src):
     Assigning in the render body (as handleSendRef does) means the ref is
     already current when the next frame is processed.
     """
-    i = src.find('ttsActiveRef.current = tts.isSpeaking')
+    code = _strip_js_line_comments(src)
+    i = _sync_assignment(code)
     assert i != -1
-    preceding = src[max(0, i - 400):i]
+    preceding = code[max(0, i - 400):i]
     assert 'useEffect' not in preceding.split('handleSendRef.current')[-1], (
         'the ttsActiveRef sync appears to sit inside a useEffect — keep it in '
         'the render body next to handleSendRef.current = handleSend')
