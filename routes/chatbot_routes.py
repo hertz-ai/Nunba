@@ -3687,9 +3687,11 @@ def _run_chat_turn(data):
                                     or agentic_execute or agentic_plan
                                     or autonomous_creation)
                 _casual_hint = not _needs_tools
+                # How long the turn was, never what was said (owner rule C1:
+                # the person's words are not logged; counts and scores only).
                 logger.info(
                     f"hevolve_chat dispatch: media_mode={media_mode} "
-                    f"text[:160]={text[:160]!r} "
+                    f"chars={len(text)} words={len(text.split())} "
                     f"conv_id={conversation_id} casual_hint={_casual_hint}"
                 )
                 result = hevolve_chat(
@@ -4470,7 +4472,12 @@ def agents_sync_get():
             except Exception as e:
                 logger.warning(f'Error reading prompt {fname}: {e}')
 
-    return jsonify({'success': True, 'agents': agents})
+    # Each agent once: a record whose id sync recorded as a listed agent's
+    # central copy (the copy pulled under central's id) is left out.  The
+    # page merges this list into its agent list by prompt_id, so the copy
+    # came back as a second card (#346, review afafd08b).
+    from integrations.social.sync_engine import one_card_per_agent
+    return jsonify({'success': True, 'agents': one_card_per_agent(agents)})
 
 
 def agents_sync_post():

@@ -136,6 +136,13 @@ from io import BytesIO
 import requests
 from PIL import Image
 
+# HARTOS's model storage, the voice-engine venvs and pip's cache follow the person's chosen models
+# folder (#149); app.py did this first in the installed app, and a source run starts here.  Never
+# raises; a variable already set is kept.
+from desktop.models_location import apply_saved_models_location
+
+apply_saved_models_location()
+
 try:
     from desktop.indicator_window import get_status, initialize_indicator, toggle_indicator
 except ImportError:
