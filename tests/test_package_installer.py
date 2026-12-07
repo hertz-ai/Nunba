@@ -366,9 +366,15 @@ class TestEnsureUserSiteOnPath:
 class _FakePopen:
     """Minimal Popen stand-in covering the exact surface _run_pip uses:
     stdout iteration in the drain thread, poll() to exit the wait loop,
-    wait(), kill().  Returncode is seeded by the test; stdout yields the
-    provided lines then EOF.
+    wait(), kill(), and pid.  Returncode is seeded by the test; stdout
+    yields the provided lines then EOF.
     """
+
+    # _run_pip reads proc.pid for the stall detector's byte counters
+    # (dce201aa).  psutil refuses a negative pid, so the counters read as
+    # unavailable, as for a process that has gone.  With no pid at all,
+    # every test here ended in an AttributeError (CI run 47710153497).
+    pid = -1
 
     def __init__(self, stdout_lines=None, returncode=0, wait_exc=None):
         self._lines = list(stdout_lines or ['ok'])
@@ -414,14 +420,28 @@ class _FakePopen:
             return ''
 
 
+@pytest.fixture
+def scratch_home_and_site(tmp_path, monkeypatch):
+    """_run_pip writes its pip log under ~/Documents/Nunba/logs and the
+    constraints file into the user site.  Both land in this test's folder,
+    never in the person's home, a C:\\usp or a C:\\user\\sp.  Returns the
+    user site for get_user_site_packages to hand out."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    return str(tmp_path / 'sp')
+
+
 class TestRunPip:
 
-    @staticmethod
-    def _common_patches(popen_return=None, popen_side_effect=None):
+    @pytest.fixture(autouse=True)
+    def _scratch_home_and_site(self, scratch_home_and_site):
+        self.user_sp = scratch_home_and_site
+
+    def _common_patches(self, popen_return=None, popen_side_effect=None):
         """Return the context-manager stack every _run_pip test needs."""
         return [
             patch.object(pi, 'get_embed_python', return_value='/fake/python.exe'),
-            patch.object(pi, 'get_user_site_packages', return_value='/user/sp'),
+            patch.object(pi, 'get_user_site_packages', return_value=self.user_sp),
             patch.object(pi, 'ensure_user_site_on_path'),
             patch('subprocess.Popen',
                   **({'return_value': popen_return} if popen_return is not None
@@ -484,13 +504,13 @@ class TestRunPip:
         with contextlib.ExitStack() as stack:
             popen_patch = patch('subprocess.Popen', return_value=fake)
             stack.enter_context(patch.object(pi, 'get_embed_python', return_value='/fake/python.exe'))
-            stack.enter_context(patch.object(pi, 'get_user_site_packages', return_value='/user/sp'))
+            stack.enter_context(patch.object(pi, 'get_user_site_packages', return_value=self.user_sp))
             stack.enter_context(patch.object(pi, 'ensure_user_site_on_path'))
             mock_popen = stack.enter_context(popen_patch)
             pi._run_pip(['install', 'pkg'])
             cmd = mock_popen.call_args[0][0]
             assert '--target' in cmd
-            assert '/user/sp' in cmd
+            assert self.user_sp in cmd
 
     def test_non_install_no_target(self):
         import contextlib
@@ -498,7 +518,7 @@ class TestRunPip:
         with contextlib.ExitStack() as stack:
             popen_patch = patch('subprocess.Popen', return_value=fake)
             stack.enter_context(patch.object(pi, 'get_embed_python', return_value='/fake/python.exe'))
-            stack.enter_context(patch.object(pi, 'get_user_site_packages', return_value='/user/sp'))
+            stack.enter_context(patch.object(pi, 'get_user_site_packages', return_value=self.user_sp))
             stack.enter_context(patch.object(pi, 'ensure_user_site_on_path'))
             mock_popen = stack.enter_context(popen_patch)
             pi._run_pip(['uninstall', '-y', 'pkg'])
@@ -1985,14 +2005,15 @@ class TestRunPipEnv:
     regression is caught at unit-test time, not on the user's bundle.
     """
 
-    def test_run_pip_does_not_force_setuptools_stdlib_distutils(self):
+    def test_run_pip_does_not_force_setuptools_stdlib_distutils(
+            self, scratch_home_and_site):
         from unittest.mock import MagicMock, patch
         captured = {}
 
         def fake_popen(cmd, **kwargs):
             captured['env'] = kwargs.get('env')
             proc = MagicMock()
-            proc.stdout = iter([])
+            proc.stdout = _FakePopen._Stdout([])
             proc.poll.return_value = 0
             proc.returncode = 0
             proc.wait.return_value = 0
@@ -2000,7 +2021,9 @@ class TestRunPipEnv:
 
         with patch.object(pi.subprocess, 'Popen', side_effect=fake_popen), \
              patch.object(pi, 'get_embed_python', return_value='python.exe'), \
-             patch.object(pi, 'get_user_site_packages', return_value='C:/usp'):
+             patch.object(pi, 'get_user_site_packages',
+                          return_value=scratch_home_and_site), \
+             patch.object(pi, 'ensure_user_site_on_path'):
             try:
                 pi._run_pip(['install', 'antlr4-python3-runtime==4.9.3'])
             except Exception:
@@ -2102,14 +2125,15 @@ class TestRuntimeInstallConstraints:
                           side_effect=md.PackageNotFoundError('hart-backend')):
             assert pi._write_hart_constraints(str(tmp_path)) is None
 
-    def test_run_pip_install_carries_the_constraint_flag(self, tmp_path):
+    def test_run_pip_install_carries_the_constraint_flag(
+            self, tmp_path, scratch_home_and_site):
         from unittest.mock import MagicMock, patch
         captured = {}
 
         def fake_popen(cmd, **kwargs):
             captured['cmd'] = list(cmd)
             proc = MagicMock()
-            proc.stdout = iter([])
+            proc.stdout = _FakePopen._Stdout([])
             proc.poll.return_value = 0
             proc.returncode = 0
             proc.wait.return_value = 0
@@ -2120,7 +2144,9 @@ class TestRuntimeInstallConstraints:
 
         with patch.object(pi.subprocess, 'Popen', side_effect=fake_popen), \
              patch.object(pi, 'get_embed_python', return_value='python.exe'), \
-             patch.object(pi, 'get_user_site_packages', return_value=str(tmp_path)), \
+             patch.object(pi, 'get_user_site_packages',
+                          return_value=scratch_home_and_site), \
+             patch.object(pi, 'ensure_user_site_on_path'), \
              patch.object(pi, '_write_hart_constraints', return_value=cfile):
             pi._run_pip(['install', 'ctranslate2'])
 
@@ -2132,7 +2158,7 @@ class TestRuntimeInstallConstraints:
         )
         assert cmd[cmd.index('--constraint') + 1] == cfile
 
-    def test_non_install_commands_are_untouched(self, tmp_path):
+    def test_non_install_commands_are_untouched(self, scratch_home_and_site):
         """`pip list`/`show` take no --constraint; adding it would error."""
         from unittest.mock import MagicMock, patch
         captured = {}
@@ -2140,7 +2166,7 @@ class TestRuntimeInstallConstraints:
         def fake_popen(cmd, **kwargs):
             captured['cmd'] = list(cmd)
             proc = MagicMock()
-            proc.stdout = iter([])
+            proc.stdout = _FakePopen._Stdout([])
             proc.poll.return_value = 0
             proc.returncode = 0
             proc.wait.return_value = 0
@@ -2148,7 +2174,9 @@ class TestRuntimeInstallConstraints:
 
         with patch.object(pi.subprocess, 'Popen', side_effect=fake_popen), \
              patch.object(pi, 'get_embed_python', return_value='python.exe'), \
-             patch.object(pi, 'get_user_site_packages', return_value=str(tmp_path)):
+             patch.object(pi, 'get_user_site_packages',
+                          return_value=scratch_home_and_site), \
+             patch.object(pi, 'ensure_user_site_on_path'):
             pi._run_pip(['list'])
 
         assert '--constraint' not in captured.get('cmd', [])

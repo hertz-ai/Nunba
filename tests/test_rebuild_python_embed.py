@@ -113,11 +113,22 @@ class TestRunFunction:
 
     @patch('scripts.rebuild_python_embed.subprocess.run')
     def test_run_handles_nonzero_exit(self, mock_subprocess, capsys):
+        """A checking call (check=False) gets the failed result back."""
         mock_subprocess.return_value = MagicMock(returncode=1, stderr="some error")
-        result = run(["bad_command"])
+        result = run(["bad_command"], check=False)
         assert result.returncode == 1
         captured = capsys.readouterr()
         assert "FAILED" in captured.out
+
+    @patch('scripts.rebuild_python_embed.subprocess.run')
+    def test_a_failed_step_stops_the_rebuild(self, mock_subprocess, capsys):
+        """By default a failed step raises, so main() stops rather than
+        build a half-installed python-embed (run's docstring)."""
+        mock_subprocess.return_value = MagicMock(returncode=1, stderr="some error")
+        with pytest.raises(subprocess.CalledProcessError) as raised:
+            run(["bad_command"])
+        assert raised.value.returncode == 1
+        assert "FAILED" in capsys.readouterr().out
 
     @patch('scripts.rebuild_python_embed.subprocess.run')
     def test_run_prints_command(self, mock_subprocess, capsys):

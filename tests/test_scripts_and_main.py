@@ -159,29 +159,45 @@ class TestDepsGenerateRequirements:
         finally:
             os.unlink(tmp_path)
 
-    def test_generate_requirements_contains_platform_comment(self):
+    def test_generate_requirements_marks_each_platform_dep(self):
+        """Every platform's deps are written, each under its PEP 508 marker,
+        so one requirements.txt installs right on every OS.  df854e597 put
+        the markers in place of the old '# Platform: <name>' block, which
+        listed only the asked platform's deps; this test used to look for
+        that comment."""
         with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
             tmp_path = f.name
         try:
-            from scripts.deps import generate_requirements
+            from scripts.deps import PLATFORM_DEPS, _format_dep, generate_requirements
             generate_requirements(tmp_path, platform="win32")
             with open(tmp_path) as f:
-                content = f.read()
-            assert "Platform: win32" in content
+                lines = f.read().splitlines()
+            for plat, deps in PLATFORM_DEPS.items():
+                for name, ver in deps.items():
+                    line = f'{_format_dep(name, ver)}; sys_platform == "{plat}"'
+                    assert line in lines, (plat, name)
         finally:
             os.unlink(tmp_path)
 
-    def test_generate_requirements_no_platform_deps_for_unknown(self):
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
-            tmp_path = f.name
+    def test_generate_requirements_same_file_for_every_platform(self):
+        """The platform asked for no longer changes the file: the markers
+        choose at install time, so an unknown platform gets win32's file.
+        This test used to assert an unknown platform's file had no
+        '# Platform:' comment, which df854e597 made true of every file."""
+        paths = []
         try:
             from scripts.deps import generate_requirements
-            generate_requirements(tmp_path, platform="freebsd")
-            with open(tmp_path) as f:
-                content = f.read()
-            assert "Platform:" not in content
+            contents = []
+            for plat in ("win32", "freebsd"):
+                with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
+                    paths.append(f.name)
+                generate_requirements(paths[-1], platform=plat)
+                with open(paths[-1]) as f:
+                    contents.append(f.read())
+            assert contents[0] == contents[1]
         finally:
-            os.unlink(tmp_path)
+            for path in paths:
+                os.unlink(path)
 
 
 class TestDepsConstants:
@@ -252,11 +268,17 @@ class TestBuildRunCommand:
 
     @patch('scripts.build.subprocess.run')
     def test_run_command_string_uses_shell(self, mock_run):
+        """A string command runs through the shell.  run_command also
+        forwards timeout (5dec11da) and env (0201b8ed); this test used to
+        pin the whole call, so those two keywords turned it red."""
         from scripts.build import run_command
         mock_run.return_value = MagicMock(returncode=0)
         result = run_command('echo hello', check=False)
         assert result is True
-        mock_run.assert_called_once_with('echo hello', shell=True, check=False)
+        mock_run.assert_called_once()
+        args, kwargs = mock_run.call_args
+        assert args == ('echo hello',)
+        assert kwargs['shell'] is True
 
     @patch('scripts.build.subprocess.run')
     def test_run_command_failure_returns_false(self, mock_run):

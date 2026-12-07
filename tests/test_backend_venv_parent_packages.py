@@ -60,6 +60,20 @@ def fake_venv_module(monkeypatch):
     return calls
 
 
+@pytest.fixture
+def app_roots(tmp_path, monkeypatch):
+    """Where this process's app packages come from, as in a source checkout.
+
+    CI installs HARTOS into site-packages, and parent_package_roots rightly
+    names no such folder (a venv pointed there would see every bundled
+    package), so there the .pth was never written and both tests below
+    failed (CI run 47710153497).  The roots are named here; what the tests
+    check is that ensure_venv writes them."""
+    roots = [str(tmp_path / "app")]
+    monkeypatch.setattr(venv_paths, "parent_package_roots", lambda: roots)
+    return roots
+
+
 def _pth(backend):
     return Path(venv_paths.venv_site_packages(backend)) / venv_paths.PARENT_PACKAGES_PTH
 
@@ -68,20 +82,20 @@ def _lines(backend):
     return _pth(backend).read_text(encoding=venv_paths._pth_encoding()).splitlines()
 
 
-def test_a_new_venv_gets_the_parent_packages_pth(venv_root, fake_venv_module):
+def test_a_new_venv_gets_the_parent_packages_pth(venv_root, fake_venv_module, app_roots):
     pyexe = backend_venv.ensure_venv(BACKEND)
     assert pyexe.is_file()
     assert len(fake_venv_module) == 1
-    assert _lines(BACKEND) == venv_paths.parent_package_roots()
+    assert _lines(BACKEND) == app_roots
 
 
 def test_a_venv_from_before_the_fix_is_repaired_on_the_next_ensure(
-        venv_root, fake_venv_module):
+        venv_root, fake_venv_module, app_roots):
     pyexe = backend_venv.ensure_venv(BACKEND)
     _pth(BACKEND).unlink()                       # python.exe present, no .pth
     assert backend_venv.ensure_venv(BACKEND) == pyexe
     assert len(fake_venv_module) == 1, "the short-circuit path must not re-create"
-    assert _lines(BACKEND) == venv_paths.parent_package_roots()
+    assert _lines(BACKEND) == app_roots
 
 
 def test_a_hartos_tree_without_the_writer_never_breaks_ensure_venv(

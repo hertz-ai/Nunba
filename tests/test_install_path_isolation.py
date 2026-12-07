@@ -176,18 +176,57 @@ class InstallPathIsolationStaticTests(unittest.TestCase):
         top has no effect on the CURRENT interpreter (site.py already
         ran), but it guarantees every subprocess spawned from ANY
         point in app.py inherits the scrub — including any that might
-        be spawned before ``_isolate_frozen_imports()`` fires."""
-        src = APP_PY.read_text(encoding="utf-8")
-        # The setting must appear before the first `def ` in the file
-        first_def = src.find("\ndef ")
-        self.assertGreater(first_def, 0, "app.py must define functions")
-        prologue = src[:first_def]
-        self.assertIn(
-            'PYTHONNOUSERSITE',
-            prologue,
-            "app.py module-top prologue (before first def) must set "
-            "PYTHONNOUSERSITE so every subprocess inherits it, even "
-            "if spawned before _isolate_frozen_imports() fires"
+        be spawned before ``_isolate_frozen_imports()`` fires.
+
+        "Top" is what app.py runs before its first import of a module
+        outside the standard library.  This used to be the text before
+        the first ``def``; 780b4fb5 put the early crash logger, a
+        ``def``, above the setting on purpose."""
+        import ast
+
+        tree = ast.parse(APP_PY.read_text(encoding="utf-8"))
+
+        def _runs_on_import(node):
+            # Function and class bodies run later, not when app.py loads.
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                      ast.ClassDef, ast.Lambda)):
+                    continue
+                yield child
+                yield from _runs_on_import(child)
+
+        def _outside_stdlib(node):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module or ""]
+            else:
+                return False
+            return any(name.split(".")[0] not in sys.stdlib_module_names
+                       for name in names)
+
+        def _sets_nousersite(node):
+            # os.environ.setdefault('PYTHONNOUSERSITE', ...) or
+            # os.environ['PYTHONNOUSERSITE'] = ...
+            if (isinstance(node, ast.Call) and node.args
+                    and getattr(node.func, "attr", "") == "setdefault"):
+                key = node.args[0]
+            elif (isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Subscript)):
+                key = node.targets[0].slice
+            else:
+                return False
+            return isinstance(key, ast.Constant) and key.value == "PYTHONNOUSERSITE"
+
+        nodes = list(_runs_on_import(tree))
+        first_import = min(n.lineno for n in nodes if _outside_stdlib(n))
+        set_at = [n.lineno for n in nodes if _sets_nousersite(n)]
+        self.assertTrue(
+            set_at and min(set_at) < first_import,
+            "app.py must set PYTHONNOUSERSITE before its first import from "
+            f"outside the standard library (line {first_import}) so every "
+            "subprocess inherits it, even if spawned before "
+            "_isolate_frozen_imports() fires"
         )
 
 
