@@ -48,8 +48,8 @@ class _Preset:
     """The live preset: Qwen3.5-4B-UD-Q4_K_XL, 2.8 GB of weights.
 
     ``runtime_family`` is load-bearing, not decoration.  ``_derive_ctx_size``
-    gates the whole VRAM branch on ``_uses_qwen35_runtime(preset)``, which is
-    ``getattr(preset, 'runtime_family', None) == QWEN35_RUNTIME_FAMILY``.
+    gates the whole VRAM branch on ``_runtime_family(preset)``, which is the
+    preset's declared ``runtime_family`` when llama_config configures it.
     Without it this preset took the ``else`` branch and returned
     ``config['context_size']`` (8192) no matter what the GPU reported, so all
     three tests below have been FAILING since they were written — the guard

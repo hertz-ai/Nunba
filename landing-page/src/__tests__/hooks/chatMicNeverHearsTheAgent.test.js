@@ -33,7 +33,7 @@ const fs = require('fs');
 const path = require('path');
 
 const {
-  openSttLink, sttConfigMessage, micTurnText, MIC_STOPPED_CUE, agentVoiceTailMs, hearsAgentVoice,
+  openSttLink, sttConfigMessage, micOf, micTurnText, MIC_STOPPED_CUE, agentVoiceTailMs, hearsAgentVoice,
 } = require('../../hooks/useSpeechRecognition');
 
 const PAGE = path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
@@ -103,7 +103,7 @@ function fakeAudio({rate = 16000, outputLatency, baseLatency, inputLatency} = {}
 }
 
 const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
-  'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
+  'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage', 'micOf',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
 
@@ -126,6 +126,7 @@ async function chatPage(graph, voice = voiceState()) {
     handleSendRef: {current: () => {}},
     openSttLink,
     sttConfigMessage,
+    micOf,
     recognitionRef: {current: null},
     setIsRecording: () => {},
     micBusyRef: {current: true},
