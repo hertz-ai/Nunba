@@ -81,6 +81,11 @@ BACKEND_NONE = "none"
 # previously-demoted engine gives it a fresh chance).
 _TTS_STATE_SCHEMA = 1
 _DEMOTION_TTL_SECONDS = 7 * 86400
+# A voice's first check (TTSEngine._queue_first_check) waits for HARTOS's
+# canonical background-work gate and for no line being spoken
+# (_quiet_for_a_voice_check), looking every _FIRST_CHECK_POLL_S: a check for
+# later lines is never a live need, so it never runs beside a reply.
+_FIRST_CHECK_POLL_S = 1.0
 # The same file keeps the languages lines were last spoken in
 # ('spoken_languages', newest last), so the boot warm-up (main.py
 # _warmup_tts) starts those voices before anyone speaks.  This many are
@@ -851,6 +856,22 @@ def _runs_on_cpu(backend: str) -> bool:
     return spec.device in (TTSDevice.GPU_PREFERRED, TTSDevice.CPU_ONLY)
 
 
+def _gpu_voice_on_cpu_torch(backend: str) -> bool:
+    """``backend`` (a Nunba backend name) is a GPU voice whose own venv holds
+    the CPU torch build, so it runs on the CPU whatever room the GPU has:
+    backend_venv.gpu_engine_on_cpu_torch, the one predicate for that state,
+    asked by the voice's registry engine id.  A voice with no venv of its own,
+    or anything that cannot be read, answers False."""
+    try:
+        if not _is_venv_backend(backend):
+            return False
+        from tts.backend_venv import gpu_engine_on_cpu_torch
+        from tts.package_installer import registry_engine_id
+        return gpu_engine_on_cpu_torch(registry_engine_id(backend))
+    except Exception:
+        return False
+
+
 def _registry_key_to_catalog_id(registry_key: str) -> str:
     """Convert 'f5_tts' → 'f5-tts' (HARTOS ModelCatalog uses hyphens)."""
     return registry_key.replace('_', '-')
@@ -1093,7 +1114,10 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     if free_gb is None or free_gb <= 0:
         return prefs  # no GPU signal — preserve full ladder
 
-    cache_key = (_vram_cache_bucket(free_gb), tuple(prefs))
+    # GPU voices whose venv holds the CPU torch build (_gpu_voice_on_cpu_torch):
+    # in the key, so a swap to the GPU build reorders on the next read.
+    on_cpu_torch = frozenset(be for be in prefs if _gpu_voice_on_cpu_torch(be))
+    cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
     if cached is not None:
         _remember_vram_skips(prefs, cached, free_gb)
@@ -1122,7 +1146,14 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # free, Piper with 0.3 GB) and Tamil, which Piper cannot speak, still
     # reaches mms_tts.  Review of f885318e: keeping them in place made
     # English pick melotts on the CPU over kokoro on the GPU.
+    # A GPU voice whose venv holds the CPU torch build runs on the CPU whatever
+    # the room, so it does not fit as it is either (owner 2026-12-06: kokoro on
+    # CPU torch spoke English at 9.9 s a line while Piper's first sentence
+    # takes 0.59 s; "realtime ... take more priority than ladder won engine
+    # working via CPU").
     def _fits_as_is(be: str) -> bool:
+        if be in on_cpu_torch:
+            return False
         return not _runs_on_cpu(be) or _backend_fits_without_cpu(be)
 
     def _backend_fits_without_cpu(be: str) -> bool:
@@ -1735,6 +1766,8 @@ class TTSEngine:
         instance._install_threads = {}
         instance._spoken_languages = []
         instance._voice_record = {}
+        instance._first_checked = set()
+        instance._first_check_running = False
         # What setup measured of each voice's lines (record_speech_cost).
         instance._speech_cost = {}
         instance._stamped_this_run = set()
@@ -1798,6 +1831,10 @@ class TTSEngine:
         # earns one fresh chance across restarts too.
         self._lifted_on: dict[str, str] = {}
         self._recheck_running = False
+        # Voices given their first check this run, and whether a check job is
+        # waiting or running (_queue_first_check).
+        self._first_checked: set[str] = set()
+        self._first_check_running = False
         try:
             with TTSEngine._state_lock:
                 self._load_persisted_demotions()
@@ -2780,20 +2817,23 @@ class TTSEngine:
             f"boots don't re-burn latency on the same engine."
         )
 
-    def _record_backend_success(self, backend: str) -> None:
+    def _record_backend_success(self, backend: str, language: str | None = None) -> None:
         """Clear the per-backend failure counter on a successful synth,
-        and count the line in the voice's record (_has_good_record).
+        and count the line in the voice's record (_has_good_record), with the
+        language it was spoken in (_spoke_here_in: a record vouches for the
+        languages the voice spoke here, #148).
 
         This runs on every spoken line, so the counts live in memory.  They
         reach tts_state.json on the voice's first line in each run (which
-        also stamps ``last_ok_at``) and otherwise only inside writes that
-        happen anyway: a demotion, a spoken-language change.  Lines spoken
-        after a run's last write are not on file if the app stops; the
-        record on file is a floor.
+        also stamps ``last_ok_at``), on its first line in a language new to
+        it, and otherwise only inside writes that happen anyway: a demotion,
+        a spoken-language change.  Lines spoken after a run's last write are
+        not on file if the app stops; the record on file is a floor.
         """
         if not backend:
             return
         _VRAM_SKIPS.pop(backend, None)
+        self._report_worked_again(backend, language)
         with self._state_lock:
             if self._consecutive_failures.get(backend):
                 self._consecutive_failures[backend] = 0
@@ -2801,7 +2841,10 @@ class TTSEngine:
                 return
             record = self._voice_record.setdefault(backend, {})
             record['successes'] = record.get('successes', 0) + 1
-            if backend in self._stamped_this_run:
+            new_language = bool(language) and language not in record.get('languages', ())
+            if new_language:
+                record['languages'] = list(record.get('languages', ())) + [language]
+            if backend in self._stamped_this_run and not new_language:
                 return
             self._stamped_this_run.add(backend)
             import time as _time
@@ -2810,6 +2853,25 @@ class TTSEngine:
                 self._save_persisted_demotions()
             except Exception as _pe:
                 logger.debug(f"TTS voice record persist skipped: {_pe}")
+
+    def _report_worked_again(self, backend: str, language: str | None) -> None:
+        """A spoken line tells core.error_advice.report_recovery that its
+        voice works in its language, so the self-heal goals that voice's
+        failures filed there close themselves (owner 2026-12-06 on duplicate
+        heal goals: "Who will archive in our user's systems? find a solution
+        which works at scale").  Piper too: it keeps no record, but its goals
+        are its own.  report_recovery throttles per voice and language and
+        sweeps on its own thread, so a line never waits on the database;
+        never raises."""
+        if backend == BACKEND_NONE:
+            return
+        try:
+            from core.error_advice import report_recovery
+            report_recovery('tts.', backend=backend, language=language,
+                            background=True)
+        except Exception as err:
+            logger.warning("TTS: %s spoke, but its self-heal goals could not "
+                           "be told (%s: %s)", backend, type(err).__name__, err)
 
     def _record_never_came_up(self, backend: str,
                               language: str | None = None) -> None:
@@ -2963,6 +3025,147 @@ class TTSEngine:
         _threading.Thread(target=_check_each, daemon=True,
                           name='tts-repaired-voice-recheck').start()
 
+    def _queue_first_check(self, prefs, picked, language, is_verified) -> None:
+        """Give the voices above the one pass 1 picked a first check, when it is quiet.
+
+        Kokoro, set up 10-03, never spoke a line (owner 2026-12-05, #148): pass 1
+        keeps a voice only when a check passed this run or it has spoken this
+        language here (_spoke_here_in), Piper needs neither, and after a restart
+        nothing checks an installed voice, so every English line went to Piper (73 of
+        73 picks, 12-01..12-05).  When pass 1 settles on ``picked``, the voices above
+        it that are not set aside (demoted, check known to fail, failed this run) and
+        that nothing has vouched for in ``language`` are handed to one background
+        job.  Top down, each at a quiet moment of its own (_quiet_for_a_voice_check),
+        each voice that fits as things stand gets one quiet check (_check_and_heal: no
+        broadcast, no sound), until one passes: a GPU voice only when VRAMManager says
+        it fits now, so no model is swapped out or stepped down for it.  ``picked``
+        speaks until a voice passes; a pass makes the next line choose again, and its
+        spoken lines build the record that keeps it chosen after a restart.  A failure
+        is kept as any check's is, and the next voice down gets its turn.  At most one
+        check per voice per run, one job at a time, and only from the engine that
+        speaks (never the orchestrator's throwaway engine).
+        Agreed with the TTS lane (hevolve-66e6, 12-05); review rv_148 rounds 2-3.
+        """
+        if self is not _engine or picked not in prefs:
+            return
+        upper = prefs[:prefs.index(picked)]
+        with self._state_lock:
+            if self._first_check_running:
+                return
+            candidates = [b for b in upper
+                          if self._still_wants_a_first_check(b, language, is_verified)]
+            if not candidates:
+                return
+            self._first_check_running = True
+
+        import threading as _threading
+        _threading.Thread(target=self._first_check_when_quiet,
+                          args=(candidates, picked, language, is_verified), daemon=True,
+                          name='tts-first-voice-check').start()
+
+    def _still_wants_a_first_check(self, backend, language, is_verified) -> bool:
+        """Nothing has answered for ``backend`` in ``language`` yet: not checked by
+        this job, not failed this run, not demoted, no check known to fail, no check
+        passed (``is_verified``) and no record of lines in it.  Asked when the job is
+        queued and again just before each check, which can be hours later, after a
+        load, an install or a heal has answered (review rv_148 R3-2).
+
+        Never Piper: pass 1 takes it with no check wherever it has the language's voice
+        and never where it lacks one (_piper_has_voice), so a check cannot change its
+        place.  12-06 13:12 one ran Piper in Tamil, which it has no voice for, and filed
+        a crash report and a heal-Piper goal."""
+        if backend == BACKEND_PIPER:
+            return False
+        with TTSEngine._auto_install_lock:
+            failed = backend in TTSEngine._auto_install_failed
+        with self._state_lock:
+            return (backend not in self._first_checked and not failed
+                    and not self._is_demoted(backend)
+                    and not _handshake_known_failed(backend)
+                    and not is_verified(backend)
+                    and not self._spoke_here_in(backend, language))
+
+    def _quiet_for_a_voice_check(self) -> bool:
+        """No line is being spoken now, and HARTOS's single canonical gate for
+        background work does not ask it to yield (dispatch.should_yield_to_user: a
+        turn in flight, a person at the desk, a chat in the last 10 minutes or a
+        CREATE running, model or CPU pressure), the gate every background daemon
+        reads; none of its own (owner 12-05: "no parallel paths"; review
+        rv_149_148_parallel F1).  Fails CLOSED when the gate cannot be read."""
+        if self._synth_lock.locked():
+            return False
+        try:
+            from integrations.agent_engine.dispatch import should_yield_to_user
+            return not should_yield_to_user()
+        except Exception:
+            return False
+
+    def _first_check_when_quiet(self, candidates, picked, language, is_verified) -> None:
+        """_queue_first_check's job: top down, each at a quiet moment, check the next voice
+        that still wants it and fits now, until one passes."""
+        import time as _time
+        try:
+            remaining = list(candidates)
+            while remaining:
+                while not self._quiet_for_a_voice_check():
+                    _time.sleep(_FIRST_CHECK_POLL_S)
+                backend = remaining.pop(0)
+                if not self._still_wants_a_first_check(backend, language, is_verified):
+                    continue
+                if not self._fits_now(backend) or not self._can_run_backend(backend):
+                    continue
+                with TTSEngine._auto_install_lock:
+                    if backend in TTSEngine._auto_install_pending:
+                        continue
+                    TTSEngine._auto_install_pending.add(backend)
+                try:
+                    if not self._quiet_for_a_voice_check():
+                        remaining.insert(0, backend)  # a turn began: wait for quiet again
+                        continue
+                    with self._state_lock:
+                        self._first_checked.add(backend)
+                    logger.info(f"TTS: first check of {backend} on this machine "
+                                f"('{picked}' has been speaking '{language}')")
+                    verdict = self._check_and_heal(backend)
+                    logger.info(f"TTS: first check of {backend}: "
+                                f"{'passed' if verdict.ok else 'failed'}")
+                    if verdict.ok:
+                        # The next line chooses its voice again (the failure path's seam).
+                        self._initialized = False
+                        return
+                    # A voice that fails is not the end: the next one below it gets its
+                    # check at the next quiet moment (review rv_148 R2-2).
+                finally:
+                    with TTSEngine._auto_install_lock:
+                        TTSEngine._auto_install_pending.discard(backend)
+        except Exception as e:
+            logger.warning(f"TTS: first voice check stopped: {e}")
+        finally:
+            with self._state_lock:
+                self._first_check_running = False
+
+    def _fits_now(self, backend) -> bool:
+        """A voice's GPU memory is free as things stand (VRAMManager.can_fit), so
+        loading it unloads nothing; a voice with no GPU need always fits.  Asked
+        before _can_run_backend, whose VRAM step asks for a swap when it does not."""
+        tool_name = self._get_vram_tool_name(backend)
+        if not tool_name:
+            return True
+        try:
+            from integrations.service_tools.vram_manager import vram_manager
+            return bool(vram_manager.can_fit(tool_name))
+        except Exception:
+            return False
+
+    def _spoke_here_in(self, backend: str, language) -> bool:
+        """A good record (_has_good_record) that includes lines in ``language``:
+        a voice's record from Tamil lines says nothing about its English (review
+        rv_148 C1: mms_tts's 501 Tamil lines)."""
+        if not self._has_good_record(backend):
+            return False
+        with self._state_lock:
+            return language in ((self._voice_record.get(backend) or {}).get('languages') or ())
+
     def _has_good_record(self, backend: str) -> bool:
         """True when ``backend`` has spoken more lines on this machine than
         it has failed.  The one rule _record_backend_failure asks for "it
@@ -3024,10 +3227,14 @@ class TTSEngine:
         record = data.get('voice_record')
         if isinstance(record, dict):
             self._voice_record = {
-                backend: {k: v for k, v in rec.items()
-                          if k in ('last_ok_at', 'successes', 'failures')
-                          and isinstance(v, (int, float))
-                          and not isinstance(v, bool)}
+                backend: {**{k: v for k, v in rec.items()
+                             if k in ('last_ok_at', 'successes', 'failures')
+                             and isinstance(v, (int, float))
+                             and not isinstance(v, bool)},
+                          # The languages it spoke here (_spoke_here_in, #148).
+                          **({'languages': [x for x in rec['languages']
+                                            if isinstance(x, str)]}
+                             if isinstance(rec.get('languages'), list) else {})}
                 for backend, rec in record.items()
                 if isinstance(backend, str) and isinstance(rec, dict)
                 and backend not in (BACKEND_PIPER, BACKEND_NONE)
@@ -3489,7 +3696,10 @@ class TTSEngine:
 
         #219 verified-only gate: two-pass selection.  Pass 1 keeps a
         backend ONLY if tts_handshake.is_verified_backend reports a
-        confirmed-passing handshake.  Pass 2 (fallback) drops the
+        confirmed-passing handshake this run, or its voice record shows it
+        has spoken this language here more often than it failed
+        (_spoke_here_in, #148); the voices above its pick get a quiet first
+        check (_queue_first_check).  Pass 2 (fallback) drops the
         verified requirement so an un-probed ladder still returns
         something runnable.  Both passes skip backends that are
         is_known_failed — a confirmed-failing handshake means the
@@ -3554,7 +3764,10 @@ class TTSEngine:
                 # blanket "Piper is always eligible" exemption.
                 if not _piper_has_voice(language):
                     continue
-            elif not _hs_is_verified(backend):
+            elif not (_hs_is_verified(backend) or self._spoke_here_in(backend, language)):
+                # Verified: a check passed this run (the handshake cache lives in
+                # memory), or it has spoken this language here more often than it
+                # failed (tts_state.json's voice record, kept across restarts).
                 continue
             if self._can_run_backend(backend):
                 logger.info(
@@ -3562,6 +3775,10 @@ class TTSEngine:
                     f"'{language}' (verified, quality-ordered)"
                     f"{self._say_passed_over(language, ladder, backend)}",
                 )
+                try:
+                    self._queue_first_check(prefs, backend, language, _hs_is_verified)
+                except Exception as _fc:
+                    logger.debug(f"TTS first voice check not queued: {_fc}")
                 return backend
 
         # PASS 2 — relax the verified gate so an un-probed install
@@ -4581,7 +4798,11 @@ class TTSEngine:
         if self._active_backend in (getattr(self._line, 'failed', None) or {}):
             return self._synthesize_with_fallback(
                 text, output_path, voice, language, **kwargs)
-        inst = self._backends.get(self._active_backend)
+        # The voice this line is spoken by, named when its instance is taken: a
+        # check switching the active voice meanwhile must not be credited with
+        # this line (review rv_148 R2-3).
+        speaking = self._active_backend
+        inst = self._backends.get(speaking)
         if not inst:
             # The selected engine never came up: it counts as a failure of
             # that engine, and the line goes to the ladder, which speaks it
@@ -4731,7 +4952,7 @@ class TTSEngine:
                     # Real audio produced — clear the failure counter
                     # so a one-off transient error doesn't accumulate
                     # into a session-permanent demotion.
-                    self._record_backend_success(self._active_backend)
+                    self._record_backend_success(speaking, language)
                 if result:
                     return result
             except Exception as e:
@@ -4744,8 +4965,13 @@ class TTSEngine:
                 # and go straight to Piper for THIS request only — the GPU
                 # engine stays the active backend and retries next call.
                 is_transient = bool(getattr(e, 'transient', False))
+                # Every line below names ``speaking``, the voice this line
+                # ran on: self._active_backend can be another voice by now (a
+                # line in another language switched it while this start ran;
+                # live 12-05 21:22 IST kokoro's failure was filed, counted and
+                # unloaded as piper's, and its self-heal goal repaired piper).
                 logger.error(
-                    f"Synthesis failed ({self._active_backend}): {e} "
+                    f"Synthesis failed ({speaking}): {e} "
                     f"[transient={is_transient}]"
                 )
                 # Surface the FULL traceback to the per-backend sidecar
@@ -4757,7 +4983,7 @@ class TTSEngine:
                 # failed" line above survives — useless for triage.
                 try:
                     from tts.verified_synth import _surface_backend_exception
-                    _surface_backend_exception(self._active_backend, e)
+                    _surface_backend_exception(speaking, e, language=language)
                 except Exception:
                     pass
                 # Non-transient = the engine is broken in a way that
@@ -4774,7 +5000,7 @@ class TTSEngine:
                 # ``_STRUCTURAL_FAILURE_SIGNATURES``.
                 if not is_transient:
                     self._record_backend_failure(
-                        self._active_backend, e, language=language,
+                        speaking, e, language=language,
                         elapsed_s=_time.monotonic() - started)
 
                 if is_transient:
@@ -4788,7 +5014,7 @@ class TTSEngine:
                 # Non-transient failure: unload the failed GPU backend —
                 # its CUDA state may be corrupted. Leaving it loaded
                 # risks segfaults on subsequent CUDA calls.
-                failed_backend = self._active_backend
+                failed_backend = speaking
                 failed_inst = self._backends.pop(failed_backend, None)
                 if failed_inst and hasattr(failed_inst, 'unload_model'):
                     try:
@@ -4813,8 +5039,8 @@ class TTSEngine:
             if getattr(self._line, 'measure', False):
                 return None
             self._record_backend_failure(
-                self._active_backend,
-                RuntimeError(f"{self._active_backend}: synthesize returned no audio"),
+                speaking,
+                RuntimeError(f"{speaking}: synthesize returned no audio"),
                 language=language, elapsed_s=_time.monotonic() - started)
             return self._synthesize_with_fallback(
                 text, output_path, voice, language, **kwargs)
@@ -4873,7 +5099,7 @@ class TTSEngine:
                                     f"{self._say_passed_over(language)}")
                         # Permanent switch — engine crashed, don't retry
                         self._active_backend = candidate
-                    self._record_backend_success(candidate)
+                    self._record_backend_success(candidate, language)
                     return result
             except Exception as fallback_err:
                 logger.debug(f"Fallback {candidate} also failed: {fallback_err}")
@@ -4884,7 +5110,7 @@ class TTSEngine:
                 # `transient=True` shouldn't count against the budget.
                 try:
                     from tts.verified_synth import _surface_backend_exception
-                    _surface_backend_exception(candidate, fallback_err)
+                    _surface_backend_exception(candidate, fallback_err, language=language)
                 except Exception:
                     pass
                 # Pass the exception for structural classification —
