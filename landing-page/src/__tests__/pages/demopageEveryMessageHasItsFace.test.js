@@ -17,6 +17,12 @@
  * and the real turn record.  Faked: the live stream (utils/liveAvatar) and the
  * audio element.
  */
+const player = require('../../services/ttsClipPlayer');
+const {rememberOwnTurn} = require('../../utils/chatRetry');
+const {replyFace, addSentence, replySeconds, sentencesFrom,
+  faceShown, faceHidden, faceFaded} = require('../../utils/liveAvatar');
+const guards = require('../../utils/ttsGuards');
+
 const fs = require('fs');
 const path = require('path');
 
@@ -34,12 +40,6 @@ const FACE_AND_REPLY = cut('  const startFace = useCallback((data, stream) => {'
   '  }, [playPushedTts, startFace]);');
 const ATTACH = cut('  useEffect(() => {\n    const live = liveAvatarRef.current;',
   '  }, [liveFaceUrl]);');
-
-const player = require('../../services/ttsClipPlayer');
-const guards = require('../../utils/ttsGuards');
-const {replyFace, addSentence, replySeconds, sentencesFrom,
-  faceShown, faceHidden, faceFaded} = require('../../utils/liveAvatar');
-const {rememberOwnTurn} = require('../../utils/chatRetry');
 
 const TURN = 'desk-face-turn';
 

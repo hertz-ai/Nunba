@@ -4,10 +4,11 @@
  * in a unit test, so each piece is cut out of Demopage.js and run as written, the way the other
  * Demopage tests do: the video error handler, the agent switch, and the opening-mode effect.
  */
+import {openingMode} from '../../utils/agentMediaMode';
+import {afterVideoError, idleLinkOf} from '../../utils/idleFace';
+
 import fs from 'fs';
 import path from 'path';
-import {afterVideoError, idleLinkOf} from '../../utils/idleFace';
-import {openingMode} from '../../utils/agentMediaMode';
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 

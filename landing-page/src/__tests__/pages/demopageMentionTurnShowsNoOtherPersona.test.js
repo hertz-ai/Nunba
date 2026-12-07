@@ -16,18 +16,18 @@
  * @mention turn to the other agent.  What is checked is the header the real
  * AgentPersonaLabel draws from the page's messages.
  */
-import React from 'react';
-import {render} from '@testing-library/react';
-
 import AgentPersonaLabel from '../../components/chat/AgentPersonaLabel';
+
+import {render} from '@testing-library/react';
+import React from 'react';
+
+const {repeatsShownMessage} = require('../../constants/chatBubble');
+const chatRetry = require('../../utils/chatRetry');
+const {rememberServerPromptId} = require('../../utils/promptId');
+const {holdsAgentChat, settleLlmSetupCards} = require('../../utils/serverChatHistory');
 
 const fs = require('fs');
 const path = require('path');
-
-const {rememberServerPromptId} = require('../../utils/promptId');
-const chatRetry = require('../../utils/chatRetry');
-const {holdsAgentChat, settleLlmSetupCards} = require('../../utils/serverChatHistory');
-const {repeatsShownMessage} = require('../../constants/chatBubble');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
