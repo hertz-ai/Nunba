@@ -198,10 +198,12 @@ def detect_gpu() -> dict:
     result = {"available": False, "type": "none", "name": None, "vram_gb": 0}
 
     try:
-        from llama_installer import LlamaInstaller
+        from llama.llama_installer import LlamaInstaller
         backend = LlamaInstaller.detect_backend()
-    except Exception as e:
-        logger.debug(f"GPU backend detection failed: {e}")
+    except Exception:
+        # detect_backend catches its own probe failures, so reaching here is
+        # unexpected: a DEBUG line here hid a wrong import path for months.
+        logger.warning("GPU backend detection failed", exc_info=True)
         backend = "none"
 
     if backend == "metal":
@@ -368,7 +370,7 @@ class AIInstaller:
         present, else by CPU capability — and NEVER returns nothing: the
         smallest preset (0.8B, "runs on anything") is the floor.
         """
-        from llama_installer import MODEL_PRESETS  # local import (same as install_all)
+        from llama.llama_installer import MODEL_PRESETS  # local import (same as install_all)
         try:
             import psutil
             ram_gb = psutil.virtual_memory().total / (1024 ** 3)
@@ -443,8 +445,8 @@ class AIInstaller:
             Tuple of (success, message)
         """
         try:
-            from llama_config import initialize_llama_on_first_run
-            from llama_installer import MODEL_PRESETS, LlamaInstaller
+            from llama.llama_config import initialize_llama_on_first_run
+            from llama.llama_installer import MODEL_PRESETS, LlamaInstaller
 
             self._report_progress("Checking llama.cpp installation...", 5)
 
@@ -512,7 +514,7 @@ class AIInstaller:
                 # mobilevlm / clip via lightweight_backend; draft-first chat
                 # just uses the main 4B standalone.
                 try:
-                    from llama_installer import MODEL_PRESETS as _MP
+                    from llama.llama_installer import MODEL_PRESETS as _MP
                     _p08 = next((p for p in _MP if "0.8B" in p.display_name), None)
                     # Skip if the 0.8B IS the main model just downloaded above.
                     if _p08 and _p08.display_name != default_model.display_name:
@@ -700,7 +702,7 @@ class AIInstaller:
         if not skip_llama and not force_reinstall and not skip_endpoint_scan:
             self._report_progress("Scanning for existing AI endpoints...", 5)
             try:
-                from llama_config import LlamaConfig, scan_existing_llm_endpoints, scan_openai_compatible_ports
+                from llama.llama_config import LlamaConfig, scan_existing_llm_endpoints, scan_openai_compatible_ports
 
                 existing = scan_existing_llm_endpoints()
                 if not existing:
@@ -723,9 +725,10 @@ class AIInstaller:
 
                     skip_llama = True  # Skip llama installation
                     self._report_progress(f"Will use {existing['name']} for AI chat", 45)
-            except Exception as e:
-                logger.debug(f"Endpoint scan failed: {e}")
-                # Continue with normal installation
+            except Exception:
+                # Both scans return None when nothing answers, so this is
+                # unexpected; continue with the normal installation.
+                logger.warning("Endpoint scan failed", exc_info=True)
 
         # Install llama.cpp (if no existing endpoint found)
         if not skip_llama:
@@ -789,7 +792,7 @@ class AIInstaller:
 
         # Check llama.cpp
         try:
-            from llama_installer import LlamaInstaller
+            from llama.llama_installer import LlamaInstaller
             installer = LlamaInstaller(str(self.llama_dir), str(self.models_dir))
             server = installer.find_llama_server()
             if server:

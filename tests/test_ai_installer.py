@@ -27,7 +27,12 @@ if PROJECT_ROOT not in sys.path:
 
 class TestGPUDetection:
     """detect_gpu() determines which models the user can run. Wrong detection =
-    either OOM crash (model too big) or unnecessarily slow (CPU when GPU available)."""
+    either OOM crash (model too big) or unnecessarily slow (CPU when GPU available).
+
+    The backend comes from llama.llama_installer.LlamaInstaller.detect_backend,
+    which decides Mac or not from platform.system() (IS_MACOS is not read), so
+    these tests set the OS through platform.system.
+    """
 
     def test_returns_dict_with_required_keys(self):
         from desktop.ai_installer import detect_gpu
@@ -40,7 +45,7 @@ class TestGPUDetection:
         """CPU-only machines: type='none', available=False."""
         from desktop.ai_installer import detect_gpu
         with patch('subprocess.run', side_effect=FileNotFoundError):
-            with patch('desktop.ai_installer.IS_MACOS', False):
+            with patch('platform.system', return_value='Linux'):
                 result = detect_gpu()
         assert result['available'] is False
         assert result['type'] == 'none'
@@ -51,7 +56,7 @@ class TestGPUDetection:
         mock_proc = MagicMock()
         mock_proc.returncode = 0
         mock_proc.stdout = "NVIDIA GeForce RTX 3070, 8192 MiB"
-        with patch('desktop.ai_installer.IS_MACOS', False), \
+        with patch('platform.system', return_value='Linux'), \
              patch('subprocess.run', return_value=mock_proc):
             result = detect_gpu()
         assert result['available'] is True
@@ -65,7 +70,7 @@ class TestGPUDetection:
         mock_proc = MagicMock()
         mock_proc.returncode = 0
         mock_proc.stdout = "NVIDIA A100, 80 GiB"
-        with patch('desktop.ai_installer.IS_MACOS', False), \
+        with patch('platform.system', return_value='Linux'), \
              patch('subprocess.run', return_value=mock_proc):
             result = detect_gpu()
         assert result['vram_gb'] == pytest.approx(80.0, abs=0.5)
@@ -75,7 +80,7 @@ class TestGPUDetection:
         import subprocess
 
         from desktop.ai_installer import detect_gpu
-        with patch('desktop.ai_installer.IS_MACOS', False), \
+        with patch('platform.system', return_value='Linux'), \
              patch('subprocess.run', side_effect=subprocess.TimeoutExpired('nvidia-smi', 5)):
             result = detect_gpu()
         assert result['available'] is False
@@ -83,7 +88,7 @@ class TestGPUDetection:
     def test_macos_arm64_is_metal(self):
         """Apple Silicon always has Metal — no need to probe."""
         from desktop.ai_installer import detect_gpu
-        with patch('desktop.ai_installer.IS_MACOS', True), \
+        with patch('platform.system', return_value='Darwin'), \
              patch('platform.machine', return_value='arm64'):
             result = detect_gpu()
         assert result['available'] is True
