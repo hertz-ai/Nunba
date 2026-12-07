@@ -16,6 +16,7 @@ from flask import Flask
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
     from core import platform_paths
+
     from models import orchestrator
     from routes import chatbot_routes as cr
     from routes import upload_routes as uploads
@@ -36,6 +37,7 @@ def chat(tmp_path, monkeypatch):
     # file unless a test says.  core.ai_sensing is the REAL gate (review rv_page): with no answer on
     # file it reads allowed, which is exactly the case that must not wait.
     import contextlib
+
     from core import ai_sensing
     from integrations.social import consent_service, models
     # The real gate with this process's state as at a fresh start (another test may have cut a sense).

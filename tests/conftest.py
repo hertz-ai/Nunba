@@ -88,6 +88,27 @@ def _no_real_voice_venvs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_first_voice_check(monkeypatch):
+    """A test's engine never starts the background first check of a voice.
+
+    When the ladder picks a voice, the voices above it that nothing vouched for
+    get one quiet check (TTSEngine._queue_first_check, #148).  A test that
+    builds the real engine (tests/e2e/test_no_audio_heard_repro.py) would
+    otherwise leave a job that, once quiet, probes a real voice venv and
+    starts a real worker after the test's patches are gone (review rv_148 M3).
+    tests/test_a_voice_above_piper_gets_its_first_check.py gives the real one
+    back to its own engine.
+    """
+    try:
+        import tts.tts_engine as _te
+        monkeypatch.setattr(_te.TTSEngine, '_queue_first_check',
+                            lambda self, *a, **k: None)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_background_cut(monkeypatch):
     """An avatar a test uploads is never handed to the real background model.
 

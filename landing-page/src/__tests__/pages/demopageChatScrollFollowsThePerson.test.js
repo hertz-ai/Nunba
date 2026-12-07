@@ -249,83 +249,45 @@ describe('the chat follows only a new row or a grown last row (#82/#111)', () =>
   });
 });
 
-// Review of the first fix: two writers grow the end of the chat through
-// fields that are not text, so they ask for the follow themselves, the way
-// handleChatAsk does for an open ask.
-describe('writers whose growth is not text ask for the follow (#82/#111)', () => {
-  // eslint-disable-next-line no-new-func
-  const statusWriter = new Function('setMessages', 'messagesRef', 'setShouldScroll',
-    `${cut(SRC, '  const updateMessageStatus = (messageId, updates) => {', '  const awaitPushedReply = ')}
-    return updateMessageStatus;`);
-  function statusPage(rows) {
-    const messagesRef = {current: rows};
-    const setShouldScroll = jest.fn();
-    const setMessages = jest.fn((update) => { messagesRef.current = update(messagesRef.current); });
-    return {update: statusWriter(setMessages, messagesRef, setShouldScroll), setShouldScroll, messagesRef};
-  }
+// Review rv_demo3 of 322ed6fc: the two writers (updateMessageStatus, the
+// inline card handler) no longer decide the follow themselves; their two facts
+// live in chatEnd: a failed/retrying line under the last row counts one, and an
+// open card counts one (a put-off card reopened in place grows the end).
+describe('chatEnd counts the end the person sees without text (#82/#111, rv_demo3)', () => {
   const own = {type: 'user', content: 'hi', messageId: 'm1', status: 'sending'};
+  const reply = {type: 'assistant', content: 'hello'};
+  const card = (extra) => ({type: 'agent_ui', component: {msg_id: 'c1'}, ...extra});
+  const grew = (before, now) => helpers.followsNewMessages({
+    lastType: now[now.length - 1].type, shouldScroll: false, wasAtEnd: true,
+    endBefore: helpers.chatEnd(before), endNow: helpers.chatEnd(now)});
 
-  test("a failed or retrying line under the person's own last message asks for the follow, once as it appears", () => {
-    const page = statusPage([{type: 'assistant', content: 'hello'}, own]);
-    page.update('m1', {status: 'retrying', error: 'Retrying in 3s'});
-    expect(page.setShouldScroll).toHaveBeenCalledWith(true);
-    page.setShouldScroll.mockClear();
-    page.update('m1', {status: 'retrying', error: 'Retrying in 2s'});
-    page.update('m1', {status: 'sent', error: null});
-    expect(page.setShouldScroll).not.toHaveBeenCalled();
-    page.update('m1', {status: 'failed', error: 'Not sent'});
-    expect(page.setShouldScroll).toHaveBeenCalledWith(true);
-    expect(page.messagesRef.current[1]).toMatchObject({status: 'failed', error: 'Not sent'});
+  test("a failed or retrying line under the person's own last message follows, once as it appears", () => {
+    const failed = {...own, status: 'failed', error: 'Not sent'};
+    const retrying = {...own, status: 'retrying', error: 'Retrying in 3s'};
+    expect(grew([reply, own], [reply, retrying])).toBe(true);
+    // the countdown ticks and the switch between retrying and failed leave the end as it was
+    expect(grew([reply, retrying], [reply, {...retrying, error: 'Retrying in 2s'}])).toBe(false);
+    expect(grew([reply, retrying], [reply, failed])).toBe(false);
+    // and a scrolled-up reader is still followed for their own message only (the row rule)
+    expect(helpers.followsNewMessages({lastType: 'user', shouldScroll: false, wasAtEnd: false,
+      endBefore: helpers.chatEnd([reply, own]), endNow: helpers.chatEnd([reply, failed])})).toBe(true);
   });
 
   test('a status on an earlier message does not move the chat', () => {
-    const page = statusPage([own, {type: 'assistant', content: 'hello'}]);
-    page.update('m1', {status: 'failed', error: 'Not sent'});
-    expect(page.setShouldScroll).not.toHaveBeenCalled();
-    expect(page.messagesRef.current[0]).toMatchObject({status: 'failed'});
+    expect(grew([own, reply], [{...own, status: 'failed'}, reply])).toBe(false);
   });
 
-  // A put-off card reopened in place asks for the follow only as the last row
-  // and only while the reader is at the end: HARTOS sends a waiting ask again
-  // on every look, and a reader who scrolled up is never pulled down.
-  const cardPage = (rows, atEnd) => {
-    const handler = cut(SRC, 'onInlineChatCard={(card) => {', '\n        }}').replace('onInlineChatCard={', '');
-    const setMessages = jest.fn();
-    const setShouldScroll = jest.fn();
-    const chatMessagesAfterCard = jest.fn((prev) => prev);
-    // eslint-disable-next-line no-new-func
-    const onInlineChatCard = new Function('setMessages', 'setShouldScroll', 'chatMessagesAfterCard',
-      'messagesRef', 'chatAtEndRef', `return ${handler}\n};`)(
-      setMessages, setShouldScroll, chatMessagesAfterCard, {current: rows}, {current: atEnd});
-    return {onInlineChatCard, setMessages, setShouldScroll};
-  };
-  const cardRow = (id, extra) => ({type: 'agent_ui', component: {msg_id: id}, ...extra});
-  const camera = {msg_id: 'c1', type: 'consent.request', title: 'Camera'};
-
-  test('a put-off card reopened in place as the last row, reader at the end, asks for the follow', () => {
-    const page = cardPage([own, cardRow('c1', {cardState: 'put_off'})], true);
-    page.onInlineChatCard(camera);
-    expect(page.setMessages).toHaveBeenCalledTimes(1);
-    expect(page.setShouldScroll).toHaveBeenCalledWith(true);
+  test('a put-off card reopened in place as the last row follows a reader at the end', () => {
+    expect(grew([own, card({cardState: 'put_off'})], [own, card()])).toBe(true);
   });
 
-  test('the same card sent again while the reader has scrolled up does not move the chat', () => {
-    const page = cardPage([own, cardRow('c1', {cardState: 'put_off'})], false);
-    page.onInlineChatCard(camera);
-    expect(page.setMessages).toHaveBeenCalledTimes(1);
-    expect(page.setShouldScroll).not.toHaveBeenCalled();
+  test('the same card reopened while the reader has scrolled up does not move the chat', () => {
+    expect(helpers.followsNewMessages({lastType: 'agent_ui', shouldScroll: false, wasAtEnd: false,
+      endBefore: helpers.chatEnd([own, card({cardState: 'put_off'})]),
+      endNow: helpers.chatEnd([own, card()])})).toBe(false);
   });
 
-  test('a card still open, sent again on the next look, does not ask for a scroll', () => {
-    const page = cardPage([own, cardRow('c1')], true);
-    page.onInlineChatCard(camera);
-    expect(page.setShouldScroll).not.toHaveBeenCalled();
-  });
-
-  test('a new card adds a row and leaves the follow to the row rule', () => {
-    const page = cardPage([own], true);
-    page.onInlineChatCard(camera);
-    expect(page.setMessages).toHaveBeenCalledTimes(1);
-    expect(page.setShouldScroll).not.toHaveBeenCalled();
+  test('a card still open, sent again on the next look, leaves the end as it was', () => {
+    expect(grew([own, card()], [own, card()])).toBe(false);
   });
 });
