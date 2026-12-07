@@ -2257,8 +2257,13 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
     // own cards (App.js: AgentContactRequest with its Accept and Deny, and
     // AgentMessageToast).  They name an agent, so they travel here too, and
     // this overlay has no card for them: the default branch drew a second
-    // one under the type's name with the payload as raw JSON.
-    if (type === 'agent_contact_request' || type === 'agent_message') return;
+    // one under the type's name with the payload as raw JSON.  An installed
+    // app's desktop icon (HARTOS app_installer, for the desktop shell's
+    // hartPinIcon) and a composed home (liquid_ui_service.compose_home, for
+    // HartHome) are for other surfaces: nothing on this page draws them, and
+    // the default branch drew them as raw JSON too.
+    if (type === 'agent_contact_request' || type === 'agent_message' ||
+        type === 'app_installed' || type === 'home_compose') return;
 
     // Navigate type: orchestrate page navigation, don't render overlay
     if (type === 'navigate' && navigate && payload.target) {
