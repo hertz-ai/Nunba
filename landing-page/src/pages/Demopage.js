@@ -820,7 +820,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const forcedModeRef = useRef(false);
   // Set while the mode changes to an agent's default, so it is not saved as the person's mode.
   const agentDefaultModeRef = useRef(false);
-  const setIsTextMode = (val) => setMediaMode(val ? 'text' : 'video');
+  // The narrow window's Display Mode menu (AgentSidebar: Text / Media Mode) changes the mode as the
+  // mode menu does (changeMediaMode, declared below; called only after render): setting the mode
+  // alone left Media Mode on the voice orb, the open agent's idle face never put back, while its
+  // replies still showed the talking face (owner 8 Dec 2026, build #36).
+  const setIsTextMode = (val, opts) => changeMediaMode(val ? 'text' : 'video', opts);
   const [isTrialExpired, setIsTrialExpired] = useState(false);
   const [currentInteractionType, setCurrentInteractionType] = useState('text');
   const [credits, setCredits] = useState(0);
@@ -1923,7 +1927,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
     if (params.isTextMode) {
       forcedModeRef.current = true; // a text-mode link is not overridden by the agent's default
-      setIsTextMode(true);
+      setIsTextMode(true, {remember: false}); // the link's mode, not the person's choice for an agent
       logger.log('[Text Mode]: Text mode enabled from URL');
     }
     if (paramsFound) {
