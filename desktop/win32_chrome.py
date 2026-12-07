@@ -163,14 +163,16 @@ class TRACKMOUSEEVENT(ctypes.Structure):
                 ('dwHoverTime', wintypes.DWORD)]
 
 
-WNDPROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t,
-    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-
 # ── ctypes bindings (Windows only) ────────────────────────────────────
 
 if sys.platform == 'win32':
+    # Inside the block: ctypes has no WINFUNCTYPE on Linux or macOS, and this
+    # module must still import there -- platform_utils takes the SWP_*
+    # constants from it on every OS.  Only _make_wndproc uses it (Windows).
+    WNDPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t,
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
     # A WinDLL instance of our own, NOT ctypes.windll.user32: ctypes caches one
     # function object per loader, so argtypes set on the shared instance apply
     # to every caller in the process.  pywebview's WinForms move() passes None

@@ -393,5 +393,28 @@ class GeometryIsObservable(unittest.TestCase):
         self.assertNotIn(THE_ONE_HELPER, watchdog)
 
 
+def test_win32_chrome_imports_where_ctypes_has_no_winfunctype(monkeypatch):
+    """The tests above load desktop.win32_chrome on every CI leg, and its
+    docstring says the module is a no-op outside Windows.  Linux and macOS
+    ctypes have no WINFUNCTYPE, so a module-level WNDPROC made the import
+    itself raise there: CI run 47710153497 failed 22 tests on ubuntu and
+    macOS this way (this file, test_companion_takes_keys,
+    test_restart_minimize).  The module is loaded from its own file under a
+    private name, so the copy the rest of the process imported is untouched.
+    """
+    import importlib.util
+
+    monkeypatch.delattr(ctypes, "WINFUNCTYPE", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    path = REPO_ROOT / "desktop" / "win32_chrome.py"
+    spec = importlib.util.spec_from_file_location("_win32_chrome_off_windows", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # What platform_utils imports from it off Windows, and the Windows-only
+    # flag the module sets for itself there.
+    assert isinstance(module.SWP_NOZORDER, int)
+    assert module._HAS_GETDPIFORWINDOW is False
+
+
 if __name__ == "__main__":
     unittest.main()
