@@ -59,6 +59,40 @@ def _private_tts_state_file(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# A chat turn one test ran is never another test's turn.
+# ---------------------------------------------------------------------------
+
+def _forget_the_turns():
+    """Empty /chat's record of running and answered turns, if the chat
+    routes are loaded (a test that never loaded them has none to empty)."""
+    cr = sys.modules.get('routes.chatbot_routes')
+    if cr is None:
+        return
+    with cr._RUNNING_TURNS_LOCK:
+        cr._RUNNING_TURNS.clear()
+        cr._FINISHED_TURNS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_turn_kept_from_another_test():
+    """Each test's chat turns start with nothing kept from the test before.
+
+    _chat_turn keeps every answered turn's reply by (user_id, request_id)
+    for the page's give-up window (_PAGE_GIVE_UP_S, 180 s) and answers a
+    later arrival of that id with it, running nothing (a45e5451).  Tests
+    that send the same user and id, as a module constant, then got the
+    first test's reply: on main e4a40d8a 63 of
+    test_reel_attachments_passthrough, 15 of
+    test_a_video_turn_shows_the_face_without_the_camera and 1 of
+    test_the_chat_reply_names_its_persona failed because HARTOS was never
+    reached.  tests/test_no_turn_is_kept_between_tests.py pins it.
+    """
+    _forget_the_turns()
+    yield
+    _forget_the_turns()
+
+
+# ---------------------------------------------------------------------------
 # The owner's real Hugging Face cache is never a test's to read or clean.
 # ---------------------------------------------------------------------------
 
