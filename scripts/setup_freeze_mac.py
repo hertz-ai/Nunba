@@ -1071,8 +1071,10 @@ if "build" in sys.argv or "bdist_mac" in sys.argv or "bdist_dmg" in sys.argv:
                 # breaker.  This fires AFTER --validate completes its import
                 # checks (the validate.log already has [OK] lines) when
                 # langchain triggers a lazy transformers attribute lookup.
-                # The recursion is harmless at runtime because app.py
-                # pre-resolves GPT2TokenizerFast before langchain loads.
+                # The recursion is harmless at runtime because HARTOS's load
+                # hook (core._transformers_lazy_guard, armed when app.py
+                # imports core) binds GPT2TokenizerFast before langchain
+                # looks it up.
                 _is_transformers_loop = _ret.returncode == 98
                 if _log_says_good or _is_transformers_loop:
                     _reason = "0 failures in validate.log" if _log_says_good else \

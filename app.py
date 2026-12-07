@@ -1827,25 +1827,15 @@ if getattr(sys, 'frozen', False):
     except Exception:
         pass
 
-    # ── Pre-resolve transformers.GPT2TokenizerFast (cx_Freeze macOS hang fix) ──
-    # transformers 5.x replaces sys.modules['transformers'] with a _LazyModule
-    # whose __getattr__ has a recursion bug when used from inside cx_Freeze on
-    # macOS: langchain_core.language_models.base does `from transformers import
-    # GPT2TokenizerFast`, the lazy lookup falls into convert_slow_tokenizer
-    # repeatedly (60M+ iterations observed) and the process hangs.
-    # Windows/Linux frozen builds don't exhibit this — scope to macOS only.
-    if sys.platform == 'darwin':
-        try:
-            import transformers as _tf_pre  # triggers LazyModule install
-            from transformers.models.gpt2.tokenization_gpt2_fast import (
-                GPT2TokenizerFast as _GPT2TF_pre,
-            )
-            try:
-                object.__setattr__(_tf_pre, 'GPT2TokenizerFast', _GPT2TF_pre)
-            except Exception:
-                _tf_pre.GPT2TokenizerFast = _GPT2TF_pre
-        except Exception:
-            pass
+    # ── transformers.GPT2TokenizerFast (cx_Freeze macOS hang fix) ──
+    # transformers 5.x's _LazyModule.__getattr__ can recurse when
+    # langchain_core does `from transformers import GPT2TokenizerFast` inside
+    # a frozen macOS build (60M+ iterations observed; the process hangs).
+    # The fix is to bind that name before anyone asks for it, and HARTOS owns
+    # it: importing core (done above, for get_log_dir) arms a hook on
+    # sys.meta_path that binds it the moment transformers loads
+    # (core._transformers_lazy_guard).  No copy here: this used to be one,
+    # and the copies drifted (this one had no transformers-5 branch).
 
 # ── Deferred frozen fixes — run AFTER splash is shown ──
 def _run_frozen_import_fixes():
