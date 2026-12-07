@@ -127,6 +127,9 @@ def machine(monkeypatch):
         return SimpleNamespace(ok=True, n_bytes=48000, err='', elapsed_s=1.0)
 
     handshake.run_handshake = run_handshake
+    # The post-install check calls retry (tts_engine, db9569fb): the real
+    # one drops the saved verdict and ends in run_handshake.
+    handshake.retry = run_handshake
     verified = types.ModuleType('tts.verified_synth')
     verified.Result = lambda **kw: SimpleNamespace(**kw)
     monkeypatch.setitem(sys.modules, 'tts.tts_handshake', handshake)
