@@ -1401,21 +1401,15 @@ def _run_pip(args: list[str], progress_cb: Callable | None = None,
                 os.path.expanduser('~'), 'Documents', 'Nunba', 'logs',
             )
             os.makedirs(_log_dir, exist_ok=True)
-            # File name keys on the FIRST positional pip arg after
-            # the install/uninstall verb that isn't a flag — usually
-            # the package name.  Falls back to 'pip' if we can't tell.
-            _arg_name = 'pip'
-            for _a in args:
-                if not _a.startswith('-') and _a not in (
-                    'install', 'uninstall', '--target', '--index-url',
-                    '--no-build-isolation', '--progress-bar', 'off',
-                    '-U', '--upgrade', '--no-deps', user_sp,
-                ):
-                    # Strip version specifier so the file name stays
-                    # filesystem-safe (no '<', '>', '=' on Windows).
-                    _arg_name = re.split(r'[<>=!~]', _a, maxsplit=1)[0]
-                    _arg_name = _arg_name.replace('/', '_').replace('\\', '_')
-                    break
+            # File name keys on the first package the install asked for,
+            # read by _requested_names: it skips every option's value
+            # (--constraint, --target, ...) and paths, and its name has no
+            # version range, so the file name is filesystem-safe.  Taking
+            # the first plain argument named the log after the
+            # --constraint file, which on Windows made 'pip_C:...' an
+            # alternate data stream on a 0-byte 'pip_C' file (#354).
+            # Falls back to 'pip' if nothing was asked for by name.
+            _arg_name = next(iter(_requested_names(args)), 'pip')
             _pip_log = os.path.join(
                 _log_dir, f'pip_{_arg_name}.log',
             )

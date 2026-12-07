@@ -530,6 +530,30 @@ class TestRunPip:
         self._run_with(_FakePopen(['ok'], returncode=0), progress_cb=cb)
         cb.assert_called()
 
+    def test_the_pip_log_is_named_after_the_package_asked_for(self):
+        """Every install carries --constraint <user site>/hart-runtime-
+        constraints.txt ahead of what was asked, and the log took the
+        first plain argument as its name: that path.  On Windows
+        'pip_C:_Users_..._constraints.txt.log' is an alternate data stream
+        on a 0-byte 'pip_C' file, so the log could not be opened from the
+        folder and every install added one more hidden stream (hartos-91,
+        measured 12-07: about 90 under ~/Documents/Nunba/logs/pip_C)."""
+        import contextlib
+        cfile = os.path.join(self.user_sp, 'hart-runtime-constraints.txt')
+        with contextlib.ExitStack() as stack:
+            for p in self._common_patches(
+                    popen_return=_FakePopen(['installed ok'], returncode=0)):
+                stack.enter_context(p)
+            stack.enter_context(patch.object(
+                pi, '_write_hart_constraints', return_value=cfile))
+            pi._run_pip(['install', 'pkg>=1.0'])
+        logs = os.path.join(os.path.expanduser('~'), 'Documents', 'Nunba',
+                            'logs')
+        assert sorted(n for n in os.listdir(logs)
+                      if n.startswith('pip_')) == ['pip_pkg.log']
+        with open(os.path.join(logs, 'pip_pkg.log'), encoding='utf-8') as f:
+            assert 'installed ok' in f.read()
+
 
 # ========================== install_gpu_torch =============================
 # Renamed from install_cuda_torch when ROCm + Metal variants landed —
