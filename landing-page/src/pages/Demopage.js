@@ -74,7 +74,7 @@ import {getStableDeviceIdOnce} from '../utils/deviceId';
 import {useTTS} from '../hooks/useTTS';
 // ── Camera frames, streamed while the owner's camera consent is on file ──
 import {setCameraConsent, useConsentedCameraStream} from '../hooks/useCameraConsent';
-import {sttConfigMessage, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
+import {sttConfigMessage, micOf, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
   playTtsClip, queueForTurn, faceCameFor, faceStarted, faceEnded,
@@ -172,7 +172,13 @@ export function chatEnd(messages) {
   const last = rows[rows.length - 1];
   const text = (row) => (row && typeof row.content === 'string' ? row.content.length : 0);
   const steps = last && Array.isArray(last.thinkingSteps) ? last.thinkingSteps : [];
-  return {rows: rows.length, size: text(last) + steps.reduce((n, step) => n + 1 + text(step), 0)};
+  // Drawn without text, so each counts one: a "failed, Retry" / "retrying, Cancel" line under the
+  // last row, and a card that is open (a put-off card reopened in place grows the end).  The
+  // retry countdown and a card sent again unchanged leave the end as it was (review rv_demo3).
+  const line = last && (last.status === 'failed' || last.status === 'retrying') ? 1 : 0;
+  const openCard = last && last.type === 'agent_ui' && !last.cardState ? 1 : 0;
+  return {rows: rows.length,
+    size: text(last) + steps.reduce((n, step) => n + 1 + text(step), 0) + line + openCard};
 }
 
 // Samples per captured mic frame (the Whisper tier's ScriptProcessor).  The
@@ -4060,8 +4066,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           // hart_language "so Whisper doesn't auto-detect"; on an 'en' box
           // that decoded every other language as English.)  The mic stays
           // open, so the server ends each utterance at a pause (it has no
-          // release to wait for).
-          config: sttConfigMessage(undefined, { continuous: true }),
+          // release to wait for).  It also says which mic it opened (#336).
+          config: sttConfigMessage(undefined, { continuous: true, mic: micOf(stream) }),
           onMessage,
           // A socket that comes back: the words a dropped socket stranded are
           // sent 1 s after it, as after an empty final (the server never ends
@@ -4742,15 +4748,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   // ── Retry: message status updater ──
   const updateMessageStatus = (messageId, updates) => {
-    // A "failed, Retry" or "retrying, Cancel" line appearing under the
-    // person's own last message is not text chatEnd counts, so it asks for
-    // the follow like their send, once as it appears (#82/#111 review).
-    const rows = messagesRef.current;
-    const last = rows[rows.length - 1];
-    if (last && last.messageId === messageId && last.status !== updates.status
-        && (updates.status === 'failed' || updates.status === 'retrying')) {
-      setShouldScroll(true);
-    }
     setMessages(prev => prev.map(msg =>
       msg.messageId === messageId ? { ...msg, ...updates } : msg
     ));
@@ -6887,18 +6884,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         askIdsToCheck={askIdsToCheck}
         onInlineChatCard={(card) => {
           // One row per card (by msg_id): sent again, it reopens its row.
-          // A put-off card reopened in place as the last row is not text
-          // chatEnd counts, so it asks for the follow, only while the reader
-          // is at the end: HARTOS sends a waiting ask again on every look and
-          // a reader who scrolled up is never pulled down (owner 11-29;
-          // #82/#111 review).  A new card adds a row and follows as any row.
-          const rows = messagesRef.current || [];
-          const last = rows[rows.length - 1];
-          const reopensLast = Boolean(card && card.msg_id && last
-            && last.type === 'agent_ui' && last.component
-            && last.component.msg_id === card.msg_id && last.cardState);
+          // Whether the chat follows is chatEnd's (an open card counts).
           setMessages((prev) => chatMessagesAfterCard(prev, card));
-          if (reopensLast && chatAtEndRef.current) setShouldScroll(true);
         }}
       />
     </>
