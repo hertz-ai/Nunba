@@ -2690,6 +2690,11 @@ if getattr(args, 'validate', False):
             ('recipe_sync_route', callable,
              'bundled HARTOS has no recipe_sync_route: every turn for a '
              'central agent with no recipe here would fail'),
+            # GET /agents/sync, the page's agent list, imports it the same
+            # way (#346).
+            ('one_card_per_agent', callable,
+             'bundled HARTOS has no one_card_per_agent: every GET '
+             '/agents/sync, the page\'s agent list, would fail'),
         ],
         # The pull _pull_central_agent_here runs before a central agent's
         # turn, imported the same way.
