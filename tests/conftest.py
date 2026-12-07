@@ -59,6 +59,43 @@ def _private_tts_state_file(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# No test reads or writes the desktop vault of the home it runs in.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _private_desktop_vault(tmp_path, monkeypatch):
+    """Point the desktop vault's files (desktop/ai_key_vault.py: ai_keys.enc
+    and vault.salt under ~/.nunba, fixed when the module is imported) at this
+    test's tmp dir, and start the test with no vault object.
+
+    A test that stores a key through a real route (the Providers page POST,
+    journey J260) or saves a vault it built with patched paths
+    (test_desktop_module TestAIKeyVault._make_vault puts the paths back
+    before the vault saves) wrote the vault of whatever home the run had: on
+    the owner's own home that replaces the owner's keys.  The folder is made
+    only when a vault is.  HARTOS's vault, which holds in memory what the
+    desktop vault hands over, is a fresh one per test as well, so a key one
+    test typed (J260's dummy) is not another test's provider key.
+    tests/test_tests_never_touch_the_real_vault.py pins it.
+    """
+    try:
+        import desktop.ai_key_vault as vault
+    except ImportError:
+        return      # no vault module: no test can reach a vault either
+    folder = tmp_path / 'desktop_vault'
+    monkeypatch.setattr(vault, '_NUNBA_DIR', folder)
+    monkeypatch.setattr(vault, '_VAULT_PATH', folder / 'ai_keys.enc')
+    monkeypatch.setattr(vault, '_SALT_PATH', folder / 'vault.salt')
+    monkeypatch.setattr(vault.AIKeyVault, '_instance', None)
+    try:
+        import hartos.ai_key_vault as hartos_vault
+    except ImportError:
+        return
+    monkeypatch.setattr(hartos_vault.AIKeyVault, '_instance', None)
+    monkeypatch.setattr(hartos_vault, '_instance', None)
+
+
+# ---------------------------------------------------------------------------
 # The owner's real Hugging Face cache is never a test's to read or clean.
 # ---------------------------------------------------------------------------
 

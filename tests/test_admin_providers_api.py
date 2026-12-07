@@ -285,17 +285,10 @@ class TestAdminProvidersGet:
 
 
 class TestAdminProvidersApiKey:
-    def test_set_api_key_success(self, app_client, fake_registry_module):
-        reg = MagicMock()
-        reg.set_api_key.return_value = True
-        fake_registry_module.get_registry.return_value = reg
-        resp = app_client.post(
-            '/api/admin/providers/openai/api-key',
-            json={'api_key': 'sk-test'},
-        )
-        assert resp.status_code == 200
-        assert resp.get_json()['success'] is True
-        reg.set_api_key.assert_called_once_with('openai', 'sk-test')
+    # What a set or removed key does (kept by the desktop vault, held by
+    # HARTOS, there after a restart, gone at once after DELETE) is pinned
+    # through the real registry and both vaults in
+    # tests/test_a_providers_page_key_is_kept.py.
 
     def test_set_api_key_missing_body_400(self, app_client, fake_registry_module):
         fake_registry_module.get_registry.return_value = MagicMock()
@@ -308,24 +301,13 @@ class TestAdminProvidersApiKey:
 
     def test_set_api_key_unknown_provider_404(self, app_client, fake_registry_module):
         reg = MagicMock()
-        reg.set_api_key.return_value = False
+        reg.get.return_value = None
         fake_registry_module.get_registry.return_value = reg
         resp = app_client.post(
             '/api/admin/providers/unknown/api-key',
             json={'api_key': 'sk-test'},
         )
         assert resp.status_code == 404
-
-    def test_remove_api_key(self, app_client, fake_registry_module, monkeypatch):
-        reg = MagicMock()
-        p = _FakeProvider(id='openai', env_key='OPENAI_API_KEY', api_key_set=True)
-        reg.get.return_value = p
-        fake_registry_module.get_registry.return_value = reg
-        monkeypatch.setenv('OPENAI_API_KEY', 'sk-existing')
-        resp = app_client.delete('/api/admin/providers/openai/api-key')
-        assert resp.status_code == 200
-        assert 'OPENAI_API_KEY' not in os.environ
-        reg.save.assert_called_once()
 
     def test_remove_api_key_unknown_provider_404(self, app_client, fake_registry_module):
         reg = MagicMock()

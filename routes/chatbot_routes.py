@@ -4712,24 +4712,6 @@ def llm_config_test():
 # Vault API — generic secret storage (tool keys, channel secrets)
 # Extends AIKeyVault that already handles provider configs via /api/llm/config
 # ---------------------------------------------------------------------------
-def _is_owner_credential(key_name):
-    """True when key_name is a credential the owner of this computer entered
-    for an agent: HARTOS AIKeyVault.owner_credential_names, the one list of
-    them (a granted 'credential' consent row, scope 'secret:NAME', or a value
-    stored through the vault this process).  The consent card stores a
-    re-entered value here before it grants again, so the earlier grant is
-    what names it.  A first entry is not on the list yet; export_to_env
-    handles it (the environment for a name the process reads, else HARTOS's
-    vault).  A lookup that fails names nothing."""
-    try:
-        from hartos.ai_key_vault import get_ai_key_vault
-        return key_name in get_ai_key_vault().owner_credential_names()
-    except Exception:
-        logger.warning('vault store: could not read the owner credential names; '
-                       '%s is not put into the environment', key_name, exc_info=True)
-        return False
-
-
 def _is_node_secret(key_name):
     """True for the node's own secrets (HARTOS is_node_secret:
     SOCIAL_SECRET_KEY, SOCIAL_DB_KEY, DATABASE_URL, REDIS_URL).  Only the
@@ -4743,12 +4725,96 @@ def _is_node_secret(key_name):
     return bool(is_node_secret(key_name))
 
 
+def store_tool_key(key_name, value):
+    """Keep a tool key typed on this computer: the desktop vault, then
+    export_to_env, then HARTOS is told the name.  The one writer for the
+    consent card (POST /api/vault/store) and the Providers page (POST
+    /api/admin/providers/<id>/api-key).  Returns (body, status) for the
+    route to answer with."""
+    from desktop.ai_key_vault import AIKeyVault, reads_from_env
+
+    # A key is text.  Anything else saved in the vault made the next start's
+    # export_to_env raise, and app.py swallows that, so no tool key after it
+    # was exported again (rv_stepA finding 1).
+    if not isinstance(value, str) or not value:
+        return {'success': False, 'error': f'{key_name} must be text'}, 400
+
+    if _is_node_secret(key_name):
+        return {'success': False, 'error': (
+            f"{key_name} is this computer's own setting and can't be "
+            f"entered here.")}, 400
+
+    vault = AIKeyVault.get_instance()
+    _prev = vault.get_tool_key(key_name)
+    vault.set_tool_key(key_name, value)
+    # The owner just typed this value, so it replaces what the process
+    # holds (export_to_env only setdefault()s, which kept a value a site had
+    # rejected, or a key retyped on the Providers page, in use until the
+    # next restart).  Only for a name the process reads from its
+    # environment (reads_from_env: never PATH or NUNBA_CI, review of
+    # 670aed3f), and only while the process value is unset or still the one
+    # this vault put there, the rule remove_tool_key uses: a value the
+    # process was launched with, or that something else set, stays.
+    if reads_from_env(key_name) and os.environ.get(key_name) in (None, _prev):
+        os.environ[key_name] = value
+
+    # A name the process reads from its environment goes there (only if
+    # unset); any other value is held by HARTOS's vault, a re-entered one
+    # replacing what it held, and reaches a tool through its alias.
+    unheld = vault.export_to_env() or set()
+    if key_name in unheld:
+        # Saved in this computer's vault, but the installed HART OS cannot
+        # hold it for agents (older than hold_credential).  Said to the
+        # owner on the card (success false, 200 so the card reads the
+        # error), never papered over with the environment.
+        return {
+            'success': False, 'key_name': key_name, 'stored': True,
+            'error': ("Saved on this computer, but agents cannot use it yet: "
+                      "this HART OS version cannot hold it for them. Update "
+                      "HART OS and enter it again."),
+        }, 200
+
+    # A key typed on this computer is kept by the desktop vault and never
+    # passes through HARTOS's store_credential, so HARTOS is told here, by
+    # name: whatever was set aside for want of this key (a voice whose repo
+    # refused or lacked it) is put back.  An older HART OS has nobody to
+    # tell.
+    try:
+        from hartos.ai_key_vault import announce_credential_stored
+    except ImportError:
+        pass
+    else:
+        announce_credential_stored(key_name)
+
+    return {'success': True, 'key_name': key_name, 'stored': True}, 200
+
+
+def remove_tool_key(key_name):
+    """store_tool_key's pair (the Providers page's DELETE): the desktop
+    vault forgets the key, the environment loses it only while it still
+    holds the value this vault put there, and HARTOS drops its held copy
+    (release_credential, which tells on_credential_removed listeners), so
+    nothing reads the key any more, with no restart."""
+    from desktop.ai_key_vault import AIKeyVault
+
+    vault = AIKeyVault.get_instance()
+    stored = vault.get_tool_key(key_name)
+    vault.delete_tool_key(key_name)
+    if stored and os.environ.get(key_name) == stored:
+        os.environ.pop(key_name, None)
+    try:
+        from hartos.ai_key_vault import get_ai_key_vault
+    except ImportError:
+        return
+    get_ai_key_vault().release_credential(key_name)
+
+
 def vault_store():
     """POST /api/vault/store — Store a secret in the vault.
     Body: { key_type: 'tool_key'|'channel_secret', key_name: str, value: str, channel_type?: str }
     """
     try:
-        from desktop.ai_key_vault import AIKeyVault, reads_from_env
+        from desktop.ai_key_vault import AIKeyVault
         data = request.get_json() or {}
         key_type = data.get('key_type', 'tool_key')
         key_name = data.get('key_name', '')
@@ -4758,60 +4824,15 @@ def vault_store():
         if not key_name or not value:
             return jsonify({'success': False, 'error': 'key_name and value are required'}), 400
 
-        if key_type != 'channel_secret' and _is_node_secret(key_name):
-            return jsonify({'success': False, 'error': (
-                f"{key_name} is this computer's own setting and can't be "
-                f"entered here.")}), 400
-
-        vault = AIKeyVault.get_instance()
-
-        if key_type == 'channel_secret':
-            if not channel_type:
-                return jsonify({'success': False, 'error': 'channel_type required for channel secrets'}), 400
-            vault.set_channel_secret(channel_type, key_name, value)
-        else:
-            _prev = vault.get_tool_key(key_name)
-            vault.set_tool_key(key_name, value)
-            # The owner just typed this value, so it replaces what the
-            # process holds (export_to_env only setdefault()s, which kept a
-            # value a site had rejected in use until the next restart).  Only
-            # for a credential the owner entered for an agent, and only while
-            # the process value is unset or still the one this vault stored:
-            # being an owner credential is not enough, since a card for PATH
-            # would make PATH one (review of 670aed3f).
-            if (reads_from_env(key_name) and _is_owner_credential(key_name)
-                    and os.environ.get(key_name) in (None, _prev)):
-                os.environ[key_name] = value
-
-        # A name the process reads from its environment goes there (only if
-        # unset); any other value is held by HARTOS's vault, a re-entered one
-        # replacing what it held, and reaches a tool through its alias.
-        unheld = vault.export_to_env() or set()
-        if key_type != 'channel_secret' and key_name in unheld:
-            # Saved in this computer's vault, but the installed HART OS cannot
-            # hold it for agents (older than hold_credential).  Said to the
-            # owner on the card (success false, 200 so the card reads the
-            # error), never papered over with the environment.
-            return jsonify({
-                'success': False, 'key_name': key_name, 'stored': True,
-                'error': ("Saved on this computer, but agents cannot use it yet: "
-                          "this HART OS version cannot hold it for them. Update "
-                          "HART OS and enter it again."),
-            })
-
         if key_type != 'channel_secret':
-            # A key typed on this computer's card is kept by the desktop
-            # vault and never passes through HARTOS's store_credential, so
-            # HARTOS is told here, by name: whatever was set aside for want
-            # of this key (a voice whose repo refused or lacked it) is put
-            # back.  An older HART OS has nobody to tell.
-            try:
-                from hartos.ai_key_vault import announce_credential_stored
-            except ImportError:
-                pass
-            else:
-                announce_credential_stored(key_name)
+            body, status = store_tool_key(key_name, value)
+            return jsonify(body), status
 
+        if not channel_type:
+            return jsonify({'success': False, 'error': 'channel_type required for channel secrets'}), 400
+        vault = AIKeyVault.get_instance()
+        vault.set_channel_secret(channel_type, key_name, value)
+        vault.export_to_env()
         return jsonify({'success': True, 'key_name': key_name, 'stored': True})
     except Exception as e:
         logger.error(f'Vault store error: {e}')

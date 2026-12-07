@@ -144,12 +144,29 @@ def test_a_value_changed_by_someone_else_is_not_replaced(vault_route, monkeypatc
     assert os.environ['NEWS_API_KEY'] == 'set-by-something-else'
 
 
-def test_a_name_that_is_not_an_owner_credential_is_not_replaced_even_if_ours(vault_route):
-    """Both conditions hold: the vault's own earlier value is not enough
-    when the name is not one the owner entered for an agent."""
+def test_a_re_entered_key_replaces_what_this_vault_put_there_granted_or_not(vault_route):
+    """Review of hf_any_model_1208 step A: a key the owner types again (on
+    the card or the Providers page) replaces the value this vault put in the
+    environment, as the page always did.  The owner-credential condition
+    (670aed3f) kept a card for PATH or NUNBA_CI from becoming configuration;
+    reads_from_env (86c65e76) now keeps every such name out of the
+    environment, and a value something else set is still left alone
+    (test_a_value_changed_by_someone_else_is_not_replaced)."""
     vault_route('first', key_name='NEWS_API_KEY')     # export_to_env: unset -> 'first'
     vault_route('second', key_name='NEWS_API_KEY')    # never granted on a card
-    assert os.environ['NEWS_API_KEY'] == 'first'
+    assert os.environ['NEWS_API_KEY'] == 'second'
+
+
+@pytest.mark.parametrize('value', [12345, ['a-list']])
+def test_a_value_that_is_not_text_is_refused_and_nothing_is_stored(vault_route, value):
+    """The one writer (store_tool_key) refuses it for both its doors, this
+    route and the Providers page: an int or a list saved in the vault made
+    the next start's export_to_env raise (rv_stepA finding 1)."""
+    from desktop.ai_key_vault import AIKeyVault
+    resp = vault_route(value, key_name='NEWS_API_KEY')
+    resp, status = (resp if isinstance(resp, tuple) else (resp, 200))
+    assert status == 400
+    assert AIKeyVault.get_instance().get_tool_key('NEWS_API_KEY') is None
 
 
 def test_when_hartos_cannot_be_read_nothing_reaches_the_environment(vault_route, monkeypatch):

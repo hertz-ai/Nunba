@@ -838,10 +838,11 @@ class TestAIKeyVault:
         return akv
 
     @pytest.fixture(autouse=True)
-    def reset_singleton(self):
+    def reset_singleton(self, monkeypatch):
         """Reset AIKeyVault singleton between tests."""
         akv = self._import_module()
         akv.AIKeyVault._instance = None
+        self._monkeypatch = monkeypatch
         yield
         akv.AIKeyVault._instance = None
 
@@ -879,8 +880,11 @@ class TestAIKeyVault:
     # -- AIKeyVault with mocked crypto --
 
     def _make_vault(self, akv, tmp_path):
-        """Create a vault backed by tmp_path, with mocked Fernet."""
-        # Patch paths
+        """Create a vault backed by tmp_path, with mocked Fernet.
+
+        The paths stay patched for the whole test: patched only while the
+        vault was built, its saves went to ~/.nunba/ai_keys.enc of the home
+        the run used."""
         vault_path = tmp_path / "ai_keys.enc"
         salt_path = tmp_path / "vault.salt"
         nunba_dir = tmp_path
@@ -890,11 +894,12 @@ class TestAIKeyVault:
         mock_fernet.encrypt.side_effect = lambda data: b"ENC:" + data
         mock_fernet.decrypt.side_effect = lambda data: data[4:]  # strip "ENC:"
 
-        with patch.object(akv, "_NUNBA_DIR", nunba_dir), \
-             patch.object(akv, "_VAULT_PATH", vault_path), \
-             patch.object(akv, "_SALT_PATH", salt_path), \
-             patch.object(akv, "_derive_fernet_key", return_value=mock_fernet):
-            vault = akv.AIKeyVault()
+        self._monkeypatch.setattr(akv, "_NUNBA_DIR", nunba_dir)
+        self._monkeypatch.setattr(akv, "_VAULT_PATH", vault_path)
+        self._monkeypatch.setattr(akv, "_SALT_PATH", salt_path)
+        self._monkeypatch.setattr(akv, "_derive_fernet_key",
+                                  lambda salt: mock_fernet)
+        vault = akv.AIKeyVault()
         return vault, vault_path, mock_fernet
 
     def test_vault_creation(self, tmp_path):

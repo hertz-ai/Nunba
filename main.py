@@ -922,6 +922,7 @@ except Exception:
 from routes.auth import (  # noqa: E402
     _is_local_request,
     require_local_or_token,
+    require_local_or_token_csrf_safe,
     require_local_token_or_device,
 )
 
@@ -4192,29 +4193,39 @@ def admin_providers_get(provider_id):
 
 
 @app.route('/api/admin/providers/<provider_id>/api-key', methods=['POST'])
+@require_local_or_token_csrf_safe
 def admin_providers_set_key(provider_id):
-    """Set or update API key for a provider."""
+    """Set or update API key for a provider.  Kept by the desktop vault
+    through the consent card's writer (chatbot_routes.store_tool_key), so it
+    survives a restart; HARTOS reads it through its vault
+    (Provider.get_api_key).  Only this machine or the local API token, and
+    no browser request from another origin: the app's CORS lets a page on
+    an origin like http://localhost.evil.example through the preflight
+    (task #272), and a page in the owner's browser posts from 127.0.0.1.
+    The body must be JSON (text/plain needs no preflight at all)."""
     mod, err = _providers_registry()
     if err:
         return err
     try:
-        data = request.get_json(force=True)
-        api_key = data.get('api_key', '')
-        if not api_key:
+        data = request.get_json(silent=True)
+        api_key = data.get('api_key', '') if isinstance(data, dict) else ''
+        if api_key in (None, ''):
             return jsonify({'error': 'api_key required'}), 400
-        reg = mod.get_registry()
-        success = reg.set_api_key(provider_id, api_key)
-        if not success:
+        p = mod.get_registry().get(provider_id)
+        if not p or not p.env_key:
             return jsonify({'error': 'Provider not found or no env_key configured'}), 404
-        return jsonify({'success': True})
+        from routes.chatbot_routes import store_tool_key
+        body, status = store_tool_key(p.env_key, api_key)
+        return jsonify(body), status
     except Exception as e:
         logging.warning(f"admin_providers_set_key runtime error: {e}")
         return jsonify({'error': str(e)}), 500
 
 
 @app.route('/api/admin/providers/<provider_id>/api-key', methods=['DELETE'])
+@require_local_or_token_csrf_safe
 def admin_providers_remove_key(provider_id):
-    """Remove API key for a provider."""
+    """Remove API key for a provider, behind the same guard as setting it."""
     mod, err = _providers_registry()
     if err:
         return err
@@ -4223,9 +4234,8 @@ def admin_providers_remove_key(provider_id):
         p = reg.get(provider_id)
         if not p or not p.env_key:
             return jsonify({'error': 'Provider not found'}), 404
-        os.environ.pop(p.env_key, None)
-        p.api_key_set = False
-        reg.save()
+        from routes.chatbot_routes import remove_tool_key
+        remove_tool_key(p.env_key)
         return jsonify({'success': True})
     except Exception as e:
         logging.warning(f"admin_providers_remove_key runtime error: {e}")

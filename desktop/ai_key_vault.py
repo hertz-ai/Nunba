@@ -296,6 +296,12 @@ class AIKeyVault:
     def get_tool_key(self, key_name: str) -> str | None:
         return self._cache.get('_tool_keys', {}).get(key_name)
 
+    def delete_tool_key(self, key_name: str):
+        """Remove a tool key from the vault."""
+        tool_keys = self._cache.get('_tool_keys', {})
+        tool_keys.pop(key_name, None)
+        self._save()
+
     # ------------------------------------------------------------------
     # Channel secrets (Discord tokens, Slack webhooks, etc.)
     # ------------------------------------------------------------------
