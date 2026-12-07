@@ -2,6 +2,7 @@
 import AgentPoster from '../../assets/images/AgentPoster.png';
 import HARTSpeechPlayer from '../../components/HART/HARTSpeechPlayer';
 import SIDEBAR_LINKS from '../sidebarLinks';
+import CurrentAgentBadge from './CurrentAgentBadge';
 
 import {ChevronRight, Menu, Star, Plus, X} from 'lucide-react';
 import React from 'react';
@@ -91,6 +92,11 @@ const AgentSidebar = ({
   setShowAgentsOverlay,
   LogOutUser,
   toggleDropdown,
+  // The agent in front, the persona its replies name, and how to open its
+  // page: the badge under the Nunba title (CurrentAgentBadge).
+  currentAgent = null,
+  currentPersona = '',
+  onOpenAgent,
 }) => {
   if (screenWidth > 768) {
     /* ───────── Desktop sticky sidebar ───────── */
@@ -102,8 +108,9 @@ const AgentSidebar = ({
           showContent ? 'bg-gray-900' : ''
         }`}
       >
-        <div className="flex justify-between items-center mb-4">
+        <div className="flex flex-col items-start mb-4">
           <h1 className="text-2xl font-semibold text-white">Nunba</h1>
+          <CurrentAgentBadge agent={currentAgent} persona={currentPersona} onOpen={onOpenAgent} />
         </div>
 
         <div
@@ -111,10 +118,11 @@ const AgentSidebar = ({
             showContent ? 'opacity-100 top-4' : 'opacity-0 top-0'
           }`}
         >
-          <div className="flex justify-between items-center mb-2">
-            <h1 className="text-2xl font-semibold text-white ml-4">
+          <div className="flex flex-col items-start mb-2 ml-4">
+            <h1 className="text-2xl font-semibold text-white">
               Nunba
             </h1>
+            <CurrentAgentBadge agent={currentAgent} persona={currentPersona} onOpen={onOpenAgent} />
           </div>
 
           <button
