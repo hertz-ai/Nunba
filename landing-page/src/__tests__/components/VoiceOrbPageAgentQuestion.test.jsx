@@ -195,6 +195,70 @@ test('the same question sent again shows once', () => {
   expect(screen.getAllByTestId('companion-question')).toHaveLength(1);
 });
 
+// Owner, 2026-12-01: "a later in floating window is not immediatly dismissing
+// despite there is no active voice or thinking text if the card is the last
+// question for the user".  A real press is mousedown, mouseup, click, and the
+// pointer is still on the window after it: the press on Later was counted as
+// the owner reaching for the window (IDLE_MS), and each move over it renewed
+// that, so the window stayed up with nothing left to show.  Putting the last
+// question away by hand is the owner letting the window go.
+describe('the last question put away by hand lets the window go at once', () => {
+  let presence;
+  beforeEach(() => {
+    jest.useFakeTimers('modern');
+    presence = jest.fn();
+    window.pywebview.api.on_companion_presence = presence;
+  });
+  afterEach(() => { jest.useRealTimers(); });
+
+  function press(el) {
+    fireEvent.mouseDown(el);
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  }
+  function presenceNow() {
+    return screen.getByTestId('voice-orb').getAttribute('data-presence');
+  }
+
+  test.each([['Later'], ['Open in chat']])('%s on the last question', (button) => {
+    render(<VoiceOrbPage />);
+    act(() => { jest.advanceTimersByTime(1500); });
+    act(() => uiHandler(QUESTION));
+    act(() => { jest.advanceTimersByTime(50); });
+    expect(presenceNow()).toBe('shown');
+
+    press(screen.getByRole('button', {name: button}));
+    fireEvent.mouseMove(window);
+    act(() => { jest.advanceTimersByTime(50); });
+    expect(screen.queryByTestId('companion-question')).toBeNull();
+    expect(presenceNow()).toBe('hidden');
+    expect(presence).toHaveBeenLastCalledWith('hidden', null);
+  });
+
+  test('Later on one of two questions keeps the window for the next', () => {
+    render(<VoiceOrbPage />);
+    act(() => uiHandler(QUESTION));
+    act(() => uiHandler({...QUESTION, ask_id: 'd'.repeat(32), msg_id: 'd'.repeat(32)}));
+    act(() => { jest.advanceTimersByTime(50); });
+    press(screen.getByRole('button', {name: 'Later'}));
+    act(() => { jest.advanceTimersByTime(50); });
+    expect(screen.getByTestId('companion-question')).toBeInTheDocument();
+    expect(presenceNow()).toBe('shown');
+  });
+
+  test('a fresh press after the window let go is reaching for it again', () => {
+    render(<VoiceOrbPage />);
+    act(() => uiHandler(QUESTION));
+    act(() => { jest.advanceTimersByTime(50); });
+    press(screen.getByRole('button', {name: 'Later'}));
+    act(() => { jest.advanceTimersByTime(50); });
+    expect(presenceNow()).toBe('hidden');
+    fireEvent.mouseDown(window);
+    act(() => { jest.advanceTimersByTime(50); });
+    expect(presenceNow()).toBe('shown');
+  });
+});
+
 test('a card that is not a question (or asks for a secret) is not asked here', () => {
   render(<VoiceOrbPage />);
   act(() => uiHandler({type: 'toast', msg_id: 't-1', message: 'Saved'}));

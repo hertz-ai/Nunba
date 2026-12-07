@@ -16,6 +16,7 @@ import json
 import logging
 import ntpath
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -27,7 +28,9 @@ from pathlib import Path
 import requests
 
 from llama.llama_installer import (
+    BYTES_PER_GIB,
     MODEL_PRESETS,
+    QWEN4_RUNTIME_FAMILY,
     QWEN35_RUNTIME_FAMILY,
     LlamaInstaller,
     ModelPreset,
@@ -52,14 +55,34 @@ except ImportError:
     publish_geometry = None
 
 
-def _uses_qwen35_runtime(model_preset) -> bool:
-    """Whether a preset needs the Qwen3.5-MoE runtime settings.
+#: The sampler flags each declared runtime family runs with, from its model
+#: card.  A preset declaring one of these families also gets the VRAM-aware
+#: context sizing (_derive_ctx_size); one declaring none is a generic llama.cpp
+#: model and gets neither.
+RUNTIME_FAMILY_SAMPLING = {
+    QWEN35_RUNTIME_FAMILY: ["--temp", "0.7", "--top-k", "20", "--top-p", "0.95",
+                            "--no-context-shift"],
+    # The Qwen4 card's NON-thinking sampling: every Nunba server runs with
+    # thinking off (enable_thinking false, --reasoning-budget 0), so the
+    # thinking-mode set would sample the wrong template.  The card asks no
+    # --no-context-shift.
+    QWEN4_RUNTIME_FAMILY: ["--temp", "0.7", "--top-p", "0.8", "--top-k", "20",
+                           "--min-p", "0.0", "--presence-penalty", "1.5"],
+}
+
+
+def _runtime_family(model_preset):
+    """The runtime family a preset declares, when it is one this file
+    configures (RUNTIME_FAMILY_SAMPLING), else None: the one family predicate
+    for the context sizing and the sampler flags.
 
     Qwen3.6 and Tiel-Coder use the same llama.cpp architecture family as the
-    shipped Qwen3.5 presets, so keeping this as a family predicate prevents new
-    catalog rows from silently losing their context and sampler configuration.
+    shipped Qwen3.5 presets, and Qwen4 has its own, so keeping this as a
+    declared-family predicate prevents new catalog rows from silently losing
+    their context and sampler configuration.
     """
-    return getattr(model_preset, 'runtime_family', None) == QWEN35_RUNTIME_FAMILY
+    family = getattr(model_preset, 'runtime_family', None)
+    return family if family in RUNTIME_FAMILY_SAMPLING else None
 
 
 def fresh_free_vram_gb(vm) -> float:
@@ -74,6 +97,31 @@ def fresh_free_vram_gb(vm) -> float:
     """
     vm.refresh_gpu_info(force=True)
     return float(vm.get_free_vram())
+
+
+def main_llm_room_gb(vm, serving: bool) -> float:
+    """The VRAM the main LLM can count on, in GB: what is free plus, while
+    the main LLM is ``serving``, what it already holds (the ledger's 'llm'
+    row).
+
+    Only while it serves: the row is dropped only by stop_server, so a
+    server that crashed, or one another process started and this one never
+    stops, leaves it behind.  nvidia-smi already counts that freed memory as
+    free, and crediting the row again counts it twice (review of 5fb12e87,
+    F1: 0.6 free + 2.7 freed + 2.7 stale = 6.0 GB "room" on an 8 GB card
+    with the face and speech up, and a 5.5 GB model would be started into
+    an out-of-memory).
+
+    get_free_vram() counts the serving main LLM's memory as used, so a model
+    that is already loaded never fits "free" alone.  Owner 2026-12-01: "4b is
+    too big for available compute despite the fact model is already loaded":
+    the 4B served while the face, speech and caption models left ~0.6 GB
+    free, and the setup card said it would pick a smaller model.  The one
+    reader for every fit of the main LLM (diagnose's budget and its
+    occupied-GPU test, auto-setup's coexistence check); no other model's row
+    is added back."""
+    held = ((vm.get_allocations() or {}).get('llm') or 0.0) if serving else 0.0
+    return float(vm.get_free_vram()) + float(held)
 
 
 def spawn_vram_delta_gb(before, after):
@@ -119,6 +167,56 @@ def llm_vram_measured_for(vm, file_name) -> bool:
     file, or a row another writer changed since all read False."""
     return (_llm_measured['file'] == ntpath.basename(str(file_name))
             and _llm_measured['gb'] == vm._allocations.get('llm'))
+
+
+# ── The chat model's run modes (HARTOS vram_manager.MODE_LADDER['llm_main']) ──
+# 'gpu' (everything on the GPU), 'cpu_projector' (weights and KV cache on the GPU, the vision
+# projector in RAM) and 'cpu_only'.  A mover says the mode (LlamaConfig.set_run_mode: HARTOS
+# model_lifecycle._restart_llm, models/orchestrator.LlamaLoader.load); the spawn reads it only
+# through _chat_run_mode and _mode_flags.  projector_offload.md D1-D3.
+CHAT_RUN_MODES = ('gpu', 'cpu_projector', 'cpu_only')
+#: The run modes that keep the weights on the GPU.
+CHAT_MODES_ON_GPU = ('gpu', 'cpu_projector')
+#: Owner 12-01: "1024px in CPU".  The largest image side the projector encodes while it runs in
+#: RAM ('cpu_projector'); its token cap is this at the projector's own patch size
+#: (projector_image_tokens).
+CPU_PROJECTOR_IMAGE_PX = 1024
+
+# "alloc_compute_meta:      CUDA0 compute buffer size =   223.30 MiB": the projector's compute
+# buffer on one backend, as llama-server logs it when it warms the projector up.
+_PROJECTOR_BUFFER_LINE = re.compile(
+    r'alloc_compute_meta:\s+(\S+)\s+compute buffer size\s*=\s*([0-9.]+)\s*MiB')
+
+
+def projector_image_tokens(mmproj_path):
+    """The image-token cap for a projector on the CPU: CPU_PROJECTOR_IMAGE_PX at the projector's
+    own image grid (its GGUF header's patch size times its spatial merge, read by HARTOS
+    model_catalog.read_gguf_facts): 1024 px at 16 x 2 is 32 x 32 = 1024 tokens.  None when the
+    header does not say, and then no cap is passed (the model's own default stands)."""
+    try:
+        from integrations.service_tools.model_catalog import read_gguf_facts
+        px = read_gguf_facts(str(mmproj_path)).get('image_token_px')
+    except Exception:
+        logger.debug("projector image grid not read", exc_info=True)
+        return None
+    if not px:
+        return None
+    return max(1, CPU_PROJECTOR_IMAGE_PX // int(px)) ** 2
+
+
+def projector_share_gb(mmproj_path, log_text):
+    """The projector's share of the chat model's GPU need, from this machine's own numbers
+    (projector_offload.md D1, never a constant 864 MiB): the projector file's size on disk plus
+    the last GPU compute buffer its server logged in ``log_text`` (one start's section of the
+    server log).  A start that logged no buffer (build 12858 does not log it at its default
+    verbosity) gives the file alone.  None when the file cannot be read."""
+    try:
+        size = os.path.getsize(str(mmproj_path))
+    except OSError:
+        return None
+    gpu_mib = [float(m.group(2)) for m in _PROJECTOR_BUFFER_LINE.finditer(log_text or '')
+               if not m.group(1).upper().startswith('CPU')]
+    return size / 1024 ** 3 + (gpu_mib[-1] / 1024 if gpu_mib else 0.0)
 
 
 def embeddings_args(spec_args) -> list:
@@ -270,6 +368,70 @@ def publish_setup_progress(event: dict) -> None:
         publish_event('setup_progress', {'type': 'setup_progress', **event})
     except Exception as e:
         logger.debug(f"setup card for {event.get('job_type')} not shown: {e}")
+
+
+def model_files_room(installer, preset):
+    """The room check before a model's files are downloaded into the
+    installer's folder: the one rule for the caption model's download, the
+    chosen chat model's, Auto Setup's and the model page's (#323 C; F1 of
+    hartos-84's review of HARTOS ec0f27a7e).
+
+    Returns (missing, need, verdict, why):
+      ``missing``  the preset's files that are not on disk: its weights, its
+                   projector, or both;
+      ``need``     their sizes summed from HARTOS's one table
+                   (model_catalog.model_weight_bytes), 0 when one has none;
+      ``verdict``  'fits', 'no_room' (the free disk where the installer
+                   downloads to, core.platform_paths.free_bytes, is less than
+                   the need), or 'unknown' (a size or the free disk could not
+                   be read);
+      ``why``      for 'no_room' and 'unknown', the words after "<what> was
+                   not downloaded: ".
+    Nothing missing: ([], 0, 'fits', '').  A download nobody clicked for
+    (required setup, done without asking: the caption model's and the chosen
+    chat model's missing files) goes on only on 'fits'; a person's own click
+    stops only on 'no_room'."""
+    wants_mmproj = bool(preset.has_vision and preset.mmproj_file)
+    missing = []
+    if not installer.get_model_path(preset):
+        missing.append(preset.file_name)
+    if wants_mmproj and not installer.get_mmproj_path(preset):
+        missing.append(preset.mmproj_file)
+    if getattr(preset, 'engram_file', None) and not installer.get_engram_path(preset):
+        missing.append(preset.engram_file)
+    if not missing:
+        return missing, 0, 'fits', ''
+    try:
+        from integrations.service_tools.model_catalog import model_weight_bytes
+        sizes = [model_weight_bytes(name) for name in missing]
+    except Exception as e:
+        logger.warning(f"the catalog sizes of {missing} could not be read: {e}")
+        sizes = [None]
+    need = sum(sizes) if all(sizes) else 0
+    where = installer.models_dir
+    try:
+        from core.platform_paths import free_bytes
+        free = free_bytes(where)
+    except Exception as e:
+        return missing, need, 'unknown', (f"the free disk in {where} could not be "
+                                          f"read ({e}).")
+    if not need:
+        return missing, need, 'unknown', ("its size is not in the model catalog, so "
+                                          "whether it fits cannot be told.")
+    if free < need:
+        both = ' (the model and its image projector)' if len(missing) > 1 else ''
+        return missing, need, 'no_room', (
+            f"it needs about {need / 1e9:.1f} GB free in {where}{both} and there is "
+            f"{free / 1e9:.1f} GB. Free some space there; it is tried again the next "
+            f"time it is needed.")
+    return missing, need, 'fits', ''
+
+
+#: The chosen main models whose download runs now in this process
+#: (LlamaConfig._fetch_chosen_model): one at a time per weight file, so two
+#: starts never fetch one file into the same place at once.
+_CHOSEN_FETCHES = set()
+_CHOSEN_FETCHES_LOCK = threading.Lock()
 
 
 class ServerType:
@@ -551,13 +713,18 @@ class LlamaConfig:
         concurrent request path. Write a sibling temp file and ``os.replace``,
         which is atomic on Windows and POSIX, so a reader sees either the old
         file or the new one and never a truncated one.
+
+        'run_mode' is never written (set_run_mode): it says how one start runs,
+        so a later launch starts as the machine allows, never in a mode chosen
+        under another session's pressure.
         """
         tmp = None
         try:
             fd, tmp = tempfile.mkstemp(dir=str(self.config_dir),
                                        prefix='.llama_config.', suffix='.tmp')
             with os.fdopen(fd, 'w') as f:
-                json.dump(self.config, f, indent=2)
+                json.dump({k: v for k, v in self.config.items() if k != 'run_mode'},
+                          f, indent=2)
             os.replace(tmp, self.config_file)
             tmp = None
             return True
@@ -605,14 +772,26 @@ class LlamaConfig:
         Called after start_server() detects or starts a server.
         Uses set_local_llm_url() from port_registry which validates
         the URL, sets HEVOLVE_LOCAL_LLM_URL, and clears the resolver cache.
+
+        The port registry's own 'llm' port follows it too (#323 A1).
+        get_port('llm') reads the variable port_registry.ENV_OVERRIDES names
+        for it, and its readers (probe_llm, the watchdog's adopt check, the
+        VLM backend's fallback) otherwise dial the default 8080, where
+        another program's llama-server may serve another model while ours
+        runs on a port of its own (live 12-02: a stray Qwen3-VL-2B there).
         """
         try:
-            from core.port_registry import set_local_llm_url
-            set_local_llm_url(url)
+            from core.port_registry import ENV_OVERRIDES, set_local_llm_url
         except ImportError:
             # Fallback if HARTOS not available (standalone Nunba dev)
             os.environ['HEVOLVE_LOCAL_LLM_URL'] = url
             logger.info(f"LLM URL set: {url}")
+            return
+        set_local_llm_url(url)
+        from urllib.parse import urlsplit
+        port = urlsplit(url).port
+        if port:
+            os.environ[ENV_OVERRIDES['llm']] = str(port)
 
     @staticmethod
     def _caption_server_port() -> int:
@@ -777,18 +956,107 @@ class LlamaConfig:
             logger.debug("chat model placement not read", exc_info=True)
             return False
 
+    def set_run_mode(self, mode) -> None:
+        """Say the mode the next start runs the chat model in: config['run_mode']
+        (projector_offload.md D3), read at the spawn only through _chat_run_mode
+        and _mode_flags.  use_gpu stays a read of it: off only for 'cpu_only'.
+        The movers: HARTOS model_lifecycle._restart_llm and LlamaLoader.load.
+        Never saved (_save_config)."""
+        self.config['run_mode'] = mode
+        self.config['use_gpu'] = mode != 'cpu_only'
+
+    def _chat_run_mode(self, can_use_gpu: bool = True) -> str:
+        """The mode this start runs the chat model in: the CHAT_RUN_MODES mode
+        a mover said, where this machine can run the model on its GPU at all
+        (``can_use_gpu``); 'cpu_only' where it cannot.  Any other word (the
+        orchestrator's fit 'cpu' / 'cpu_offload', or none) runs as every start
+        ran before modes: on the GPU where it can, since the spawn turned
+        use_gpu back on for a GPU binary on a GPU machine."""
+        if not can_use_gpu:
+            return 'cpu_only'
+        mode = (getattr(self, 'config', None) or {}).get('run_mode')
+        return mode if mode in CHAT_RUN_MODES else 'gpu'
+
+    def _mode_flags(self, run_mode, mmproj_path, model_path=None) -> list:
+        """The llama-server flags a run mode stands for (projector_offload.md
+        D2): the ONE builder, read by the main spawn and the caption spawn.
+
+          * 'gpu': every layer on the GPU (-ngl 99, flash attention, a mixture
+            of experts' placement), the projector with them;
+          * 'cpu_projector': the same, with the projector in RAM
+            (--no-mmproj-offload) and its images capped at the owner's 1024 px
+            (--image-max-tokens, projector_image_tokens);
+          * 'cpu_only': no layer on the GPU (-ngl 0: the shipped binary's
+            default is 'auto', which offloads) and the projector in RAM.
+
+        -ngl and flash attention are written for CUDA only, as before: on Metal
+        the binary's own default places the layers."""
+        flags = []
+        if run_mode in CHAT_MODES_ON_GPU:
+            if self.installer.gpu_available == "cuda":
+                flags += ["-ngl", "99", "--flash-attn", "on"]
+                # A mixture of experts keeps attention on the GPU and its
+                # experts in system RAM, which is what lets an 8 GB card serve
+                # a 35B: measured, 2.87 GiB of VRAM for a 21.19 GiB model.
+                # Dense models get nothing back from here.
+                flags += self._moe_args(model_path)
+        else:
+            flags += ["-ngl", "0"]
+        if mmproj_path and run_mode != 'gpu':
+            flags.append("--no-mmproj-offload")
+            if run_mode == 'cpu_projector':
+                tokens = projector_image_tokens(mmproj_path)
+                if tokens:
+                    flags += ["--image-max-tokens", str(tokens)]
+        return flags
+
+    def _record_projector_share(self, mmproj_path, log_path, log_from: int = 0) -> None:
+        """Record the projector's share of the chat model with the VRAM manager,
+        read at a GPU start (projector_offload.md D1): the projector file plus
+        the GPU compute buffer this start logged (``log_path`` from offset
+        ``log_from``, where its section begins).  It is the 'cpu_projector'
+        need: the 'gpu' need less this.  Best-effort: nothing recorded leaves
+        the mode unmeasured, never guessed."""
+        vm = self._get_vram_manager()
+        if vm is None or not hasattr(vm, 'record_mode_measurement'):
+            return
+        text = ''
+        if log_path:
+            try:
+                with open(log_path, 'rb') as f:
+                    f.seek(int(log_from or 0))
+                    text = f.read().decode('utf-8', errors='replace')
+            except OSError:
+                logger.debug("projector buffer not read from the server log",
+                             exc_info=True)
+        share = projector_share_gb(mmproj_path, text)
+        if not share:
+            return
+        try:
+            from integrations.service_tools.vram_manager import LLM_BUDGET_KEY
+            vm.record_mode_measurement(LLM_BUDGET_KEY, 'cpu_projector', share_gb=share)
+            logger.info("Projector share recorded: %.3f GiB (file %s%s)", share,
+                        ntpath.basename(str(mmproj_path)),
+                        ' + logged GPU buffer' if _PROJECTOR_BUFFER_LINE.search(text)
+                        else ', no GPU buffer logged')
+        except Exception:
+            logger.debug("projector share not recorded", exc_info=True)
+
     def say_where_the_chat_model_goes(self) -> bool:
         """Tell the shared VRAM manager a start of the chat model is under
-        way and whether it lands on the GPU.  On the GPU, room is held for
-        it until the start ends, so a voice or a face that asks first does
-        not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a 3.8 GB voice
-        was placed on the GPU six seconds before the two llama-servers).
-        True when it was said: _chat_model_start_ended is then owed once."""
+        way, whether it lands on the GPU, and in which run mode
+        (_chat_run_mode): the room held is that mode's need.  On the GPU,
+        room is held for it until the start ends, so a voice or a face that
+        asks first does not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a
+        3.8 GB voice was placed on the GPU six seconds before the two
+        llama-servers).  True when it was said: _chat_model_start_ended is
+        then owed once."""
         vm = self._get_vram_manager()
         if vm is None or not hasattr(vm, 'llm_start_began'):
             return False
         try:
-            vm.llm_start_began(self._chat_model_goes_to_gpu())
+            mode = self._chat_run_mode(self._chat_model_goes_to_gpu())
+            vm.llm_start_began(mode in CHAT_MODES_ON_GPU, mode=mode)
             return True
         except Exception:
             logger.debug("chat model placement not said", exc_info=True)
@@ -807,7 +1075,8 @@ class LlamaConfig:
         # the whole session (review of 479c110b).
         on_gpu = False
         try:
-            on_gpu = bool(started) and self._chat_model_goes_to_gpu()
+            on_gpu = bool(started) and self._chat_run_mode(
+                self._chat_model_goes_to_gpu()) in CHAT_MODES_ON_GPU
         except Exception:
             # An ordinary failure to read the placement ends here, so the
             # manager is told once, below, and no caller's fallback tells it
@@ -834,11 +1103,16 @@ class LlamaConfig:
 
         Best-effort by design: a model that cannot be probed launches
         exactly as it does today, which is the pre-existing behaviour.
+
+        A fresh GPU sample (fresh_free_vram_gb): the main spawn places the
+        model before it sizes the context, since the context depends on where
+        the experts go, so this no longer reads the sample _derive_ctx_size
+        had just forced.
         """
         try:
             from integrations.service_tools.model_catalog import moe_offload_args
             vram = self._get_vram_manager()
-            free = float(vram.get_free_vram()) if vram else 0.0
+            free = fresh_free_vram_gb(vram) if vram else 0.0
             return moe_offload_args(str(model_path), free)
         except Exception as e:
             logger.info("MoE placement probe skipped (%s); launching with "
@@ -1149,6 +1423,11 @@ class LlamaConfig:
         }
 
         # ── GPU + compute budget via unified VRAMManager (shared with TTS, vision) ──
+        # Whether the main LLM serves now (its port answers, a 503 "loading"
+        # included: check_server_type): only then is its ledger row its room.
+        _main_port = self.config.get('server_port')
+        serving = bool(_main_port) and self.check_server_type(_main_port)[0] in (
+            ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
         vm = self._get_vram_manager()
         if vm:
             gpu_info = vm.detect_gpu()
@@ -1159,15 +1438,18 @@ class LlamaConfig:
             diag['gpu_total_gb'] = gpu_info.get('total_gb', 0.0)
             # Use get_free_vram() — accounts for TTS/vision/other allocations
             diag['gpu_free_gb'] = round(vm.get_free_vram(), 2)
+            diag['llm_room_gb'] = round(main_llm_room_gb(vm, serving), 2)
             diag['vram_allocations'] = vm.get_allocations()  # what other models hold
         else:
             if self.installer.gpu_available != 'none':
                 diag['gpu_detected'] = True
                 diag['gpu_type'] = self.installer.gpu_available
 
-        # GPU is "occupied" if <20% of total is free (TTS, vision, or external model)
+        # GPU is "occupied" if <20% of total is room for the main LLM (TTS,
+        # vision, or external model); the main LLM's own memory is its room
+        # (main_llm_room_gb), never "another model".
         if diag['gpu_detected'] and diag['gpu_total_gb'] > 0:
-            free_pct = diag['gpu_free_gb'] / diag['gpu_total_gb']
+            free_pct = diag.get('llm_room_gb', diag['gpu_free_gb']) / diag['gpu_total_gb']
             diag['gpu_occupied'] = free_pct < 0.20
 
         # ── RAM ────────────────────────────────────────────────────
@@ -1178,10 +1460,12 @@ class LlamaConfig:
             diag['ram_gb'] = 4.0
 
         # ── Compute budget via VRAMManager (public API) ────────
+        # The main LLM's room, not the free VRAM alone (main_llm_room_gb): a
+        # model that is serving is never "too big" for its own memory.
         try:
             from integrations.service_tools.vram_manager import vram_manager
             gpu = vram_manager.detect_gpu()
-            free_vram = vram_manager.get_free_vram()
+            free_vram = main_llm_room_gb(vram_manager, serving)
             gpu_available = gpu.get('cuda_available', False) or gpu.get('metal_available', False)
             if gpu_available and free_vram > 0.5:
                 budget_mb = int(free_vram * 1024)
@@ -1217,10 +1501,18 @@ class LlamaConfig:
                 diag['binary_mismatch'] = 'gpu_build_no_gpu'
 
         # ── Best model selection via orchestrator catalog ──────
-        best_idx = self.config.get('selected_model_index', 0)
+        # A saved choice is the model, and what this names: auto_setup starts
+        # it with its full share, never "a smaller model" (#323; rv_323n F4,
+        # the card said "Selecting a smaller model" while the 4B started).
+        # At first run, no choice yet, the orchestrator picks.
+        _choice = self._model_choice()
+        best_idx = (_choice if _choice is not None
+                    else self.config.get('selected_model_index', 0))
         try:
-            from models.orchestrator import get_orchestrator
-            entry = get_orchestrator().select_best('llm')
+            entry = None
+            if _choice is None:
+                from models.orchestrator import get_orchestrator
+                entry = get_orchestrator().select_best('llm')
             if entry:
                 # Match catalog entry back to MODEL_PRESETS index
                 for i, p in enumerate(MODEL_PRESETS):
@@ -1316,8 +1608,9 @@ class LlamaConfig:
 
         # If best model is downloaded, check if it actually fits
         if diag['best_model_downloaded']:
-            if not diag['best_model_fits_compute']:
+            if not diag['best_model_fits_compute'] and _choice is None:
                 # Model on disk but too big for current compute — find one that fits
+                # (first run only: a saved choice keeps its model, #323)
                 actions.append('downgrade_model')
             elif diag['mmproj_needed'] and not diag['mmproj_available']:
                 actions.append('download_mmproj')
@@ -1377,10 +1670,13 @@ class LlamaConfig:
           - CPU binary + GPU available → upgrade binary then start with GPU
           - GPU occupied by non-completion model → CPU mode
           - Model on disk but too big for available VRAM → select smaller model
+            (first run only: a saved choice keeps its model; its room is made,
+            else it runs lower on the run-mode ladder, #323)
           - Model available, no binary → install binary
           - Neither available → download both
           - mmproj missing → download just mmproj
           - GPU is small but big model on disk → download right-sized model
+            (first run only, as above)
 
         Args:
             progress_callback: Optional callable(stage: str, progress: float)
@@ -1394,6 +1690,20 @@ class LlamaConfig:
         if progress_callback:
             progress_callback('scanning', 0.02)
 
+        # The person's choice, when one is made: it is what starts, with its
+        # full share (step 1), and a server found running never replaces it
+        # (#323).  ``serve``: the model a start serves for it now (its own
+        # weights, else one on disk for this run only, ``stand_in``).  At
+        # first run there is no choice: a found server is judged against the
+        # configured model, and the diagnosis picks below.
+        choice_idx = self._model_choice(model_index)
+        choice = MODEL_PRESETS[choice_idx] if choice_idx is not None else None
+        if choice is not None:
+            serve, _serve_path, stand_in = self._model_to_serve(choice)
+        else:
+            serve, stand_in = self.get_selected_model_preset() or MODEL_PRESETS[0], False
+        _kept = {}      # port -> _keep_main_server's verdict: each server judged once
+
         # A server on the main LLM's own port that answers 503 "Loading model"
         # is the model this machine already runs, not "no LLM": wait for it
         # (the same ceiling every load wait uses) so the scan below finds it
@@ -1404,9 +1714,11 @@ class LlamaConfig:
         # while the 4B kept serving (D20).  Only the main port: the caption
         # server on its own port is never taken for the main LLM.
         _main_port = self.config.get('server_port')
+        _main_serving = False      # the main LLM serves: its ledger row is its room
         if _main_port:
             _main_type, _main_info = self.check_server_type(_main_port)
-            if (_main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
+            _main_serving = _main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
+            if (_main_serving
                     and (_main_info or {}).get('status') == 'loading'):
                 logger.info(f"Auto-setup: the LLM on :{_main_port} is still loading "
                             f"its model; waiting up to {MODEL_LOAD_WAIT_S}s before "
@@ -1414,26 +1726,46 @@ class LlamaConfig:
                 if not self._wait_until_serving(_main_port, timeout=MODEL_LOAD_WAIT_S):
                     logger.warning(f"Auto-setup: the LLM on :{_main_port} did not finish "
                                    f"loading in {MODEL_LOAD_WAIT_S}s; treating it as failed")
+                    # Failed means not serving: its ledger row is a dead
+                    # server's and no room (review of c1e181b5, F1).
+                    _main_serving = False
+            if _main_serving:
+                # Its row is its room only when it is ours and stays (#323):
+                # another program's memory is not ours to count, and our own
+                # start of another model is stopped here, before the room is
+                # measured.
+                _kept[int(_main_port)] = self._keep_main_server(int(_main_port), serve)
+                _main_serving = _kept[int(_main_port)] == 'ours'
 
         existing = scan_existing_llm_endpoints()
         if not existing:
             existing = scan_openai_compatible_ports()
+
+        # A server on a port the main model is looked for on is reused only
+        # when it is ours and serves the choice (_keep_main_server, #323).
+        # Anything else found there is not reused: the start below runs the
+        # choice.  Live 12-02: the scan found a stray Qwen3-VL-2B on :8080 (the
+        # resolver dials the registry's 8080).  Another program's LLM on a port
+        # of its own (Ollama, LM Studio) is reused as before, and records no
+        # choice.
+        from urllib.parse import urlsplit
+        if existing:
+            _ex_port = urlsplit(existing['base_url']).port
+            if _ex_port in self._main_port_candidates():
+                if _ex_port not in _kept:
+                    _kept[_ex_port] = self._keep_main_server(_ex_port, serve)
+                if _kept[_ex_port] != 'ours':
+                    logger.info(f"Auto-setup: {existing['name']} on :{_ex_port} is not "
+                                f"reused ({_kept[_ex_port]}); {serve.display_name} starts")
+                    existing = None
 
         if existing:
             logger.info(f"Found existing LLM: {existing['name']} at {existing['base_url']}")
             self.api_base = existing['base_url'] + '/v1'
             self.config['llm_mode'] = 'local'
             self.config['custom_api_base'] = existing['base_url']
-            # This machine's own LLM, found serving on its main port: the model it
-            # serves is the choice, so a wrong saved choice heals here instead of
-            # loading at the next cold start (review of 6d332d89, P2: the 2B stayed
-            # saved while the 4B served).  Another program's server is not ours to
-            # record, and a model not identified leaves the choice as it was.
-            from urllib.parse import urlsplit
-            if _main_port and urlsplit(existing['base_url']).port == int(_main_port):
-                _served_idx = self._served_preset_index(_main_port)
-                if _served_idx is not None:
-                    self.config['selected_model_index'] = _served_idx
+            # A server found running never writes the choice (#323): one of
+            # ours is reused only when it already serves it.
             self._save_config()
             if progress_callback:
                 progress_callback('ready', 1.0)
@@ -1454,37 +1786,53 @@ class LlamaConfig:
             progress_callback('diagnosing', 0.05)
 
         # ── 1. Resolve model selection ─────────────────────────────
-        # Dynamic VRAM-aware: reserve VRAM for other models (TTS, STT, VLM)
-        # that will coexist on the same GPU. Pick the largest LLM that fits.
-        if model_index is not None and 0 <= model_index < len(MODEL_PRESETS):
-            model_idx = model_index
-        elif 'downgrade_model' in diag['actions']:
-            model_idx = self._find_best_fitting_model(diag['compute_budget_mb'])
-            logger.info(f"Downgraded model selection: {MODEL_PRESETS[model_idx].display_name} "
-                        f"(fits {diag['compute_budget_mb']}MB budget)")
+        # A choice is what starts, with its full share (#323 B; owner 12-02:
+        # "we cannot compromise on main mod3l startup , so priority shd have
+        # given 4b it full share isnt"): its room is made, else it starts lower
+        # on the run-mode ladder (_make_room_for).  It is never switched for a
+        # smaller model, and nothing it did not choose is downloaded; its
+        # weights missing, a model on disk answers for this run only (``serve``,
+        # _model_to_serve).  ``chosen_mode``: the run mode its room gave.
+        chosen_mode = None
+        _evicted = []      # the rows evicted for it: told of, or given back, after the start
+        if choice is not None:
+            preset = serve
+            model_idx = next(i for i, p in enumerate(MODEL_PRESETS) if p is serve)
+            chosen_mode, _evicted = self._make_room_for(preset, _main_serving)
         else:
-            model_idx = diag['best_model_index']
+            # First run, no choice yet: the diagnosis picks.  Dynamic
+            # VRAM-aware: reserve VRAM for other models (TTS, STT, VLM) that
+            # will coexist on the same GPU. Pick the largest LLM that fits.
+            if model_index is not None and 0 <= model_index < len(MODEL_PRESETS):
+                model_idx = model_index
+            elif 'downgrade_model' in diag['actions']:
+                model_idx = self._find_best_fitting_model(diag['compute_budget_mb'])
+                logger.info(f"Downgraded model selection: {MODEL_PRESETS[model_idx].display_name} "
+                            f"(fits {diag['compute_budget_mb']}MB budget)")
+            else:
+                model_idx = diag['best_model_index']
 
-        # VRAM coexistence: VRAMManager.get_free_vram() is the real budget.
-        # It already accounts for everything currently loaded on the GPU.
-        preset = MODEL_PRESETS[model_idx]
-        try:
-            vram_mgr = self._get_vram_manager()
-            if vram_mgr:
-                free_gb = vram_mgr.get_free_vram()
-                if free_gb > 0:
-                    available_mb = int(free_gb * 1024)
-                    if preset.size_mb > available_mb:
-                        better_idx = self._find_best_fitting_model(available_mb)
-                        if better_idx != model_idx:
-                            logger.info(
-                                f"VRAM {free_gb:.1f}GB free: "
-                                f"{preset.display_name} ({preset.size_mb}MB) too large, "
-                                f"selecting {MODEL_PRESETS[better_idx].display_name}")
-                            model_idx = better_idx
-                            preset = MODEL_PRESETS[model_idx]
-        except Exception as _e:
-            logger.debug(f"VRAM coexistence check skipped: {_e}")
+            # VRAM coexistence: the main LLM's room (main_llm_room_gb) is the
+            # real budget: everything else loaded on the GPU counts as used, the
+            # main LLM's own memory does not.
+            preset = MODEL_PRESETS[model_idx]
+            try:
+                vram_mgr = self._get_vram_manager()
+                if vram_mgr:
+                    free_gb = main_llm_room_gb(vram_mgr, _main_serving)
+                    if free_gb > 0:
+                        available_mb = int(free_gb * 1024)
+                        if preset.size_mb > available_mb:
+                            better_idx = self._find_best_fitting_model(available_mb)
+                            if better_idx != model_idx:
+                                logger.info(
+                                    f"VRAM {free_gb:.1f}GB free: "
+                                    f"{preset.display_name} ({preset.size_mb}MB) too large, "
+                                    f"selecting {MODEL_PRESETS[better_idx].display_name}")
+                                model_idx = better_idx
+                                preset = MODEL_PRESETS[model_idx]
+            except Exception as _e:
+                logger.debug(f"VRAM coexistence check skipped: {_e}")
 
         # ── 2. Ensure model is on disk ─────────────────────────────
         if progress_callback:
@@ -1493,14 +1841,31 @@ class LlamaConfig:
         model_path = self.installer.get_model_path(preset)
         if not model_path:
             # Model not on disk — can we use an alternative that IS downloaded?
-            alt_idx = self._find_best_downloaded_model(diag['compute_budget_mb'])
+            # Not for a choice: a model on disk was already taken in step 1
+            # (_model_to_serve), so none is here, and the choice's own file is
+            # what is fetched (#323).
+            alt_idx = (None if choice is not None
+                       else self._find_best_downloaded_model(diag['compute_budget_mb']))
             if alt_idx is not None:
                 logger.info(f"Using already-downloaded model: {MODEL_PRESETS[alt_idx].display_name}")
                 model_idx = alt_idx
                 preset = MODEL_PRESETS[model_idx]
                 model_path = self.installer.get_model_path(preset)
             else:
-                # Must download
+                # Must download.  The person's own Auto Setup is the yes; the
+                # download is held to the room on disk first, the caption
+                # model's room check (model_files_room, #323 C / F1).
+                _m, _n, _verdict, _why = model_files_room(self.installer, preset)
+                if _verdict == 'no_room':
+                    message = f"{preset.display_name} was not downloaded: {_why}"
+                    logger.warning(message)
+                    return {
+                        'success': False,
+                        'model_name': preset.display_name,
+                        'gpu_mode': diag['run_mode'] == 'gpu',
+                        'message': message,
+                        'diagnosis': diag,
+                    }
                 if progress_callback:
                     progress_callback('downloading_model', 0.15)
                 logger.info(f"Auto-setup: downloading {preset.display_name}...")
@@ -1519,16 +1884,23 @@ class LlamaConfig:
         if preset.has_vision and preset.mmproj_file:
             mmproj_path = self.installer.get_mmproj_path(preset)
             if not mmproj_path:
-                if progress_callback:
-                    progress_callback('downloading_mmproj', 0.4)
-                logger.info(f"Auto-setup: downloading vision projector for {preset.display_name}...")
-                self._download_mmproj_only(preset)
+                # Held to the room on disk first, as the weights are (#323 C / F1).
+                _m, _n, _verdict, _why = model_files_room(self.installer, preset)
+                if _verdict == 'no_room':
+                    logger.warning(f"The image projector of {preset.display_name} was not "
+                                   f"downloaded: {_why}")
+                else:
+                    if progress_callback:
+                        progress_callback('downloading_mmproj', 0.4)
+                    logger.info(f"Auto-setup: downloading vision projector for {preset.display_name}...")
+                    self._download_mmproj_only(preset)
 
         # ── 4. Ensure llama.cpp binary ─────────────────────────────
         if progress_callback:
             progress_callback('checking_binary', 0.5)
 
         llama_server = self.installer.find_llama_server(check_system_first=True)
+        _binary_on_cpu = False      # the binary cannot run a model on the GPU here
 
         # Case: CPU binary but GPU available → try upgrade
         if llama_server and diag['binary_mismatch'] == 'need_gpu_build':
@@ -1561,6 +1933,7 @@ class LlamaConfig:
                     f"retry the upgrade on next launch."
                 )
                 diag['run_mode'] = 'cpu'
+                _binary_on_cpu = True
 
         # Case: no binary at all
         if not llama_server:
@@ -1582,16 +1955,26 @@ class LlamaConfig:
         # GPU binary + no GPU hardware → CPU mode
         if diag['binary_mismatch'] == 'gpu_build_no_gpu':
             diag['run_mode'] = 'cpu'
+            _binary_on_cpu = True
 
-        # GPU occupied → CPU mode
-        if diag['gpu_occupied']:
-            diag['run_mode'] = 'cpu'
-            logger.info(f"GPU occupied ({diag['gpu_free_gb']:.1f}/{diag['gpu_total_gb']:.1f}GB free) — CPU mode")
+        if chosen_mode is not None:
+            # The chosen model's mode is the answer its room gave in step 1,
+            # not the occupied and too-big switches below, which put the
+            # owner's 4B off its GPU share (#323 B).  A binary that cannot use
+            # the GPU still runs it on the CPU.
+            if _binary_on_cpu:
+                chosen_mode = 'cpu_only'
+            diag['run_mode'] = 'gpu' if chosen_mode in CHAT_MODES_ON_GPU else 'cpu'
+        else:
+            # GPU occupied → CPU mode
+            if diag['gpu_occupied']:
+                diag['run_mode'] = 'cpu'
+                logger.info(f"GPU occupied ({diag['gpu_free_gb']:.1f}/{diag['gpu_total_gb']:.1f}GB free) — CPU mode")
 
-        # Model too big for VRAM even though GPU available → CPU mode
-        if diag['run_mode'] == 'gpu' and preset.size_mb > diag['compute_budget_mb']:
-            diag['run_mode'] = 'cpu'
-            logger.info(f"Model {preset.size_mb}MB > budget {diag['compute_budget_mb']}MB — CPU mode")
+            # Model too big for VRAM even though GPU available → CPU mode
+            if diag['run_mode'] == 'gpu' and preset.size_mb > diag['compute_budget_mb']:
+                diag['run_mode'] = 'cpu'
+                logger.info(f"Model {preset.size_mb}MB > budget {diag['compute_budget_mb']}MB — CPU mode")
 
         # ── 6. Apply run_mode to config ────────────────────────────
         # The model CHOICE (selected_model_index) is not written here: it is
@@ -1608,11 +1991,14 @@ class LlamaConfig:
         # change, a fallback model, the GPU auto-enable).  Saved before the
         # start, a failed CPU-mode start left use_gpu=False for the next launch
         # although nothing ever served on the CPU (review of 6d332d89, P1).
-        _kept_keys = ('first_run', 'llm_mode', 'use_gpu', 'selected_model_index')
+        _kept_keys = ('first_run', 'llm_mode', 'use_gpu', 'selected_model_index', 'run_mode')
         _before_start = {k: self.config[k] for k in _kept_keys if k in self.config}
         self.config['first_run'] = False
         self.config['llm_mode'] = 'local'
-        self.config['use_gpu'] = (diag['run_mode'] == 'gpu')
+        if chosen_mode is not None:
+            self.set_run_mode(chosen_mode)      # use_gpu follows: off only for 'cpu_only'
+        else:
+            self.config['use_gpu'] = (diag['run_mode'] == 'gpu')
 
         # ── 7. Start server ────────────────────────────────────────
         if progress_callback:
@@ -1629,13 +2015,40 @@ class LlamaConfig:
                     self.config.pop(k, None)
             self._save_config()
 
-        # ── 7b. Keep as the choice what the server actually serves ──
-        # start_server is also True when it reused a server already on the
-        # port, or when another process's start finished first; neither need
-        # be serving this preset.  The server itself says what it serves, so
-        # that model (when it is a known preset) becomes the choice and is
-        # what step 8 books.  Not identified: the saved choice is left as it
-        # was, never set to a preset nothing was seen serving.
+        # The rows evicted to make its room (step 1; rv_323n F3, owner 11-29:
+        # tell the person compute is rerouted): told of once it holds the GPU,
+        # given back when it does not (a failed start, or one lower on the
+        # ladder), as ModelOrchestrator.load does with its own swaps
+        # (_tell_rerouted, the lifecycle's undo_swap).
+        if _evicted:
+            if started and diag['run_mode'] == 'gpu':
+                try:
+                    from integrations.service_tools.model_orchestrator import ModelOrchestrator
+                    one = len(_evicted) == 1
+                    ModelOrchestrator._tell_rerouted(None, [], message=(
+                        f"{', '.join(_evicted)} {'is' if one else 'are'} paused so "
+                        f"{preset.display_name} can use the GPU. {'It comes' if one else 'They come'} "
+                        f"back once that has been idle for a while."))
+                except Exception:
+                    logger.exception("the rerouting notice for the main model was not shown")
+            else:
+                try:
+                    from integrations.service_tools.model_lifecycle import get_model_lifecycle_manager
+                    back = get_model_lifecycle_manager().undo_swap('llm')
+                    logger.info(f"Room made for {preset.display_name} given back "
+                                f"(it does not hold the GPU); restarted: {back or 'none'}")
+                except Exception:
+                    logger.exception("the rows evicted for the main model were not given back")
+
+        # ── 7b. Record what the server actually serves ──────────────
+        # start_server is also True when another process's start finished
+        # first, which need not be serving this preset.  The server itself
+        # says what it serves, so that model (when it is a known preset) is
+        # what step 8 books.  It is saved as the choice only when it is the
+        # choice, or at first run the diagnosis's pick: a model answering for
+        # this run only, or one served in place of the choice, never becomes
+        # it (#323).  Not identified: the saved choice is left as it was,
+        # never set to a preset nothing was seen serving.
         if started:
             _serve_port = self.config.get('server_port')
             _served_idx = None
@@ -1646,16 +2059,30 @@ class LlamaConfig:
                 if _served_idx != model_idx:
                     logger.info(f"Auto-setup: :{_serve_port} serves "
                                 f"{MODEL_PRESETS[_served_idx].display_name}, not "
-                                f"{preset.display_name}; keeping the served model "
-                                f"as the choice")
+                                f"{preset.display_name}")
                 model_idx = _served_idx
                 preset = MODEL_PRESETS[model_idx]
-                self.config['selected_model_index'] = model_idx
-                self._save_config()
+                if stand_in or (choice_idx is not None and _served_idx != choice_idx):
+                    logger.info(f"Auto-setup: {preset.display_name} answers for now; the "
+                                f"choice stays {choice.display_name}")
+                else:
+                    self.config['selected_model_index'] = model_idx
+                    self._save_config()
             else:
                 logger.info(f"Auto-setup: the model served on :{_serve_port} was not "
                             f"identified as a known model; the saved model "
                             f"choice is left unchanged")
+            if stand_in:
+                publish_setup_progress({
+                    'job_type': 'chat_model',
+                    'model_name': preset.display_name,
+                    'status': 'done',
+                    'complete': True,
+                    'message': self._answering_for_now(choice, preset),
+                })
+                # The chosen model's missing files come back where they fit,
+                # without asking: required setup (#323 C; owner 12-03).
+                self._offer_the_chosen_model(choice, preset)
 
         # ── 8. Register VRAM allocation (so TTS/vision see the LLM's reservation) ──
         # Canonical key 'llm' — idempotent, same key used by ModelOrchestrator
@@ -1720,6 +2147,148 @@ class LlamaConfig:
                     best_idx = i
                     best_size = preset.size_mb
         return best_idx
+
+    # ── The chosen main model and its share (#323) ─────────────────────────
+
+    def _model_choice(self, model_index=None):
+        """The person's choice of main model (#323): ``model_index`` when one
+        was picked now, else the saved selected_model_index.  None at first
+        run: no choice is made yet, so the diagnosis picks and the first start
+        that serves records it (auto_setup step 7b)."""
+        if self.is_first_run():
+            return None
+        for idx in (model_index, self.config.get('selected_model_index')):
+            if isinstance(idx, int) and 0 <= idx < len(MODEL_PRESETS):
+                return idx
+        return None
+
+    def _model_to_serve(self, preset):
+        """(preset, model_path, stand_in) for a start of ``preset``: its own
+        weights when they are on disk; else the first downloaded preset, which
+        answers for this run only (stand_in True) and is never saved as the
+        choice (#323, the reviewer's recommendation on the open question: the
+        choice stays the person's).  Nothing on disk: (preset, None, False)."""
+        path = self._servable_path(preset)
+        if path:
+            return preset, path, False
+        logger.warning(f"Model not found: {preset.display_name} — scanning for alternatives")
+        for alt in MODEL_PRESETS:
+            alt_path = self._servable_path(alt)
+            if alt_path:
+                logger.info(f"Found downloaded model: {alt.display_name}; it answers for "
+                            f"this run only and the choice stays {preset.display_name}")
+                return alt, alt_path, True
+        return preset, None, False
+
+    def _servable_path(self, preset):
+        """The weights of ``preset`` when it can start from this disk: they
+        are complete, and so is its engram n-gram table when it ships one.
+        The engram is its second shard and the model does not load without
+        it, where a missing projector only leaves it without vision.  None
+        otherwise; the chosen model's missing file is then fetched by the
+        stand-in's path (#323 C), whose room check counts it."""
+        path = self.installer.get_model_path(preset)
+        if (path and getattr(preset, 'engram_file', None)
+                and not self.installer.get_engram_path(preset)):
+            logger.warning(f"{preset.display_name}: its weights are on disk but its "
+                           f"engram {preset.engram_file} is not; it cannot start without it")
+            return None
+        return path
+
+    @staticmethod
+    def _answering_for_now(chosen, answering) -> str:
+        """The setup card's line while ``answering`` stands in for ``chosen``
+        (#323)."""
+        return (f"{chosen.display_name}, the model you chose, is not on this computer, "
+                f"so {answering.display_name} is answering for now. Your choice stays "
+                f"{chosen.display_name}.")
+
+    @staticmethod
+    def _mark_main_model_loaded(display_name: str, on_gpu: bool) -> None:
+        """Tell the orchestrator the main model serves: notify_loaded marks
+        its catalog row loaded on the GPU or the CPU, books it and registers
+        it with the lifecycle.  Every start that ends with the model serving
+        says it: a server kept (the reuse branch) and a server spawned.  The
+        spawn did not, so after a cold boot no llm row was loaded and the
+        bootstrap's guard (language_bootstrap._serving_entry) never saw the
+        4B serving (#323, rv_7b8d F-B)."""
+        from models.orchestrator import get_orchestrator
+        device = 'gpu' if on_gpu else 'cpu'
+        get_orchestrator().notify_loaded('llm', display_name, device=device)
+        logger.info(f"Catalog synced: LLM '{display_name}' marked as loaded on {device}")
+
+    def _make_room_for(self, preset, serving: bool):
+        """The run mode the chosen main model starts in, once its room is made
+        (#323 B).  Owner 12-02: "we cannot compromise on main mod3l startup ,
+        so priority shd have given 4b it full share isnt".
+
+          1. Its room (main_llm_room_gb; ``serving``: the main model serves
+             now) covers the preset (preset.size_mb, the rule the coexistence
+             check used): 'gpu'.
+          2. Short: room is made through the lifecycle,
+             ModelLifecycleManager.request_swap('llm'), one eviction at a time
+             while the room is short, an eviction made room and a candidate is
+             left.  Its own order and rules: the most evictable first, idle
+             longest first, never pinned, never a language model (the 0.8B
+             stays), never a row in the middle of an inference.  The evicted
+             rows go on its swap queue for restoration.
+          3. Still short: the same model one step down the run-mode ladder
+             (vram_manager.suggest_offload_mode below 'gpu': the projector to
+             the CPU, else the CPU); the lifecycle's wake moves it back up
+             when room frees.
+
+        Never another model.  Returns (mode, evicted): ``mode`` None when there
+        is no VRAM manager, or its ladder cannot be asked (the run mode is then
+        decided as before); ``evicted``, the names of the rows evicted for it,
+        which auto_setup tells the person of, or gives back (rv_323n F3)."""
+        evicted = []
+        vm = self._get_vram_manager()
+        if vm is None:
+            return None, evicted
+
+        def room_mb():
+            return int(main_llm_room_gb(vm, serving) * 1024)
+
+        room = room_mb()
+        if preset.size_mb <= room:
+            return 'gpu', evicted
+        try:
+            from integrations.service_tools.model_lifecycle import get_model_lifecycle_manager
+            lifecycle = get_model_lifecycle_manager()
+        except Exception as e:
+            logger.info(f"No room made for {preset.display_name}: the model lifecycle "
+                        f"could not be reached ({e})")
+            lifecycle = None
+        while lifecycle is not None and preset.size_mb > room:
+            if not lifecycle.request_swap('llm', 'gpu'):
+                break
+            # request_swap queues the row it evicted, last, for its restoration.
+            evicted += [e.get('name') for e in list(getattr(lifecycle, '_swap_queue', ()))[-1:]
+                        if e.get('evicted_for') == 'llm']
+            try:
+                vm.refresh_gpu_info(force=True)
+            except Exception:
+                logger.debug("GPU reading not refreshed after an eviction", exc_info=True)
+            before, room = room, room_mb()
+            if room <= before:
+                logger.info(f"An eviction freed no room on the card for "
+                            f"{preset.display_name}; nothing more is evicted for it")
+                break
+        if preset.size_mb <= room:
+            logger.info(f"Room made for {preset.display_name}: {room} MiB for its "
+                        f"{preset.size_mb} MiB")
+            return 'gpu', evicted
+        try:
+            from integrations.service_tools.vram_manager import LLM_BUDGET_KEY
+            mode = vm.suggest_offload_mode(LLM_BUDGET_KEY, need='async', running=serving,
+                                           below='gpu')
+        except Exception as e:
+            logger.info(f"The run-mode ladder could not be asked for "
+                        f"{preset.display_name} ({e}); its mode is decided as before")
+            return None, evicted
+        logger.info(f"{preset.display_name} needs {preset.size_mb} MiB and has {room} MiB "
+                    f"on the card: it starts in run mode {mode!r}, never as another model")
+        return mode, evicted
 
     def _download_mmproj_only(self, preset: ModelPreset) -> bool:
         """Download just the vision projector (mmproj) for a model.
@@ -2111,7 +2680,7 @@ class LlamaConfig:
             except Exception:
                 pass
 
-    def _derive_ctx_size(self, model_preset, model_path=None):
+    def _derive_ctx_size(self, model_preset, model_path=None, experts_in_ram=False):
         """Context size for a llama-server spawn, derived from the box.
 
         ONE authority for every spawn site.  The caption/draft server used to
@@ -2136,10 +2705,16 @@ class LlamaConfig:
         own ladder.  HARTOS cannot import Nunba, so shared policy can only live
         downstream; the tier rule is model-agnostic arithmetic on two GiB
         readings, so nothing Nunba-specific went with it.
+
+        ``experts_in_ram``: this start puts a mixture of experts' experts in
+        system RAM (HARTOS model_catalog.experts_in_ram of its placement).  The
+        headroom is then measured against what the GPU holds -- the file's
+        non-expert bytes (model_catalog.non_expert_bytes) -- not the whole
+        file: a 19 GiB MoE on a card with 5 GiB free read as negative headroom
+        and got 4096, under the ~8K tool schema (owner's Qwen4 ask, 12-04).
         """
-        # Context size is VRAM-aware for the Qwen3.5-MoE model family.
-        is_qwen35 = _uses_qwen35_runtime(model_preset)
-        if is_qwen35:
+        # Context size is VRAM-aware for every declared runtime family.
+        if _runtime_family(model_preset):
             # The tier table itself (≥3 GiB remaining → 16384, ≥2 → 8192,
             # else 4096, capped) is core.llama_geometry.CTX_TIERS — see the
             # ownership note in this method's docstring.  What stays here is
@@ -2191,6 +2766,14 @@ class LlamaConfig:
                 model_gb = model_size_gib(
                     model_preset, model_path=model_path,
                     installer=getattr(self, 'installer', None))
+                held = None
+                if experts_in_ram and model_path:
+                    from integrations.service_tools.model_catalog import (
+                        non_expert_bytes,
+                    )
+                    held = non_expert_bytes(str(model_path))
+                    if held:
+                        model_gb = held / BYTES_PER_GIB
                 remaining = free_gb - model_gb  # VRAM after model loads
                 # Compared EXACTLY, no tolerance (owner 2026-09-22): the unit
                 # fix above is the whole fix, and a margin here would be a
@@ -2210,7 +2793,9 @@ class LlamaConfig:
                 # 8192`, so an unguarded stat here could discard a correctly
                 # computed 12288 if the file moved between the two calls.
                 try:
-                    _basis = (f"{os.path.getsize(str(model_path))}B measured"
+                    _basis = (f"{held}B of non-expert weights on the GPU, its "
+                              f"experts in RAM" if held
+                              else f"{os.path.getsize(str(model_path))}B measured"
                               if model_path and os.path.exists(str(model_path))
                               else f"size_mb="
                                    f"{getattr(model_preset, 'size_mb', 0)} estimate")
@@ -2293,28 +2878,56 @@ class LlamaConfig:
         # Get desired port
         desired_port = self.config.get("server_port", 8080)
 
-        # Check desired port AND common llama.cpp ports for existing servers.
-        # Avoids starting a second GPU server when trueflow/other already runs.
-        #
-        # Never the caption server's port, not even as the desired port: what
-        # listens there is Nunba's 0.8B caption model, not a main LLM.  Live
-        # 2026-09-13 the main server on :8080 crashed at 12:23; the watchdog's
-        # restart came through here, found the caption server on :8081, wrote
-        # server_port=8081 and returned True
+        # The model this start serves: the one asked for, else the choice
+        # (selected_model_index).  Its weights missing, a model on disk answers
+        # for this run only and the choice stays (_model_to_serve).  Read
+        # before the port scan, which keeps a server only when it serves this
+        # model (#323).  Model selection is the orchestrator's job
+        # (ModelCatalog.select_best + VRAMManager); this only resolves it.
+        if not model_preset:
+            idx = self.config.get('selected_model_index', 0)
+            if 0 <= idx < len(MODEL_PRESETS):
+                model_preset = MODEL_PRESETS[idx]
+            else:
+                model_preset = MODEL_PRESETS[0]
+        chosen_preset = model_preset
+        model_preset, model_path, stand_in = self._model_to_serve(model_preset)
+
+        # Check desired port AND common llama.cpp ports for existing servers
+        # (_main_port_candidates), so a second server is not started beside
+        # our own.  Never the caption server's port, not even as the desired
+        # port: what listens there is Nunba's 0.8B caption model, not a main
+        # LLM.  Live 2026-09-13 the main server on :8080 crashed at 12:23; the
+        # watchdog's restart came through here, found the caption server on
+        # :8081, wrote server_port=8081 and returned True
         # ("Nunba LLM restart SUCCEEDED on port 8081") with :8080 left empty.
-        _check_ports = [p for p in dict.fromkeys([desired_port, 8080, 8081])
-                        if p != _caption_port]
+        #
+        # A server found there is kept only by the one rule for it
+        # (_keep_main_server, #323): Nunba's own start serving this model.
+        # Our own start of another model is stopped first.  Another program's
+        # server is left running and its port is not taken (force_new_port);
+        # the person is told once ours serves.
+        _check_ports = self._main_port_candidates()
+        _foreign_ports = []
 
         for _port in _check_ports:
             server_type, server_info = self.check_server_type(_port)
 
             if server_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA):
-                label = "Nunba-managed" if server_type == ServerType.NUNBA_MANAGED else "External llama.cpp"
-                logger.info(f"{label} server already running on port {_port}")
+                _kept = self._keep_main_server(_port, model_preset)
+                if _kept == 'foreign':
+                    _foreign_ports.append(_port)
+                    force_new_port = force_new_port or _port == desired_port
+                    continue
+                if _kept == 'stopped':
+                    continue
+                logger.info(f"Nunba's own llama-server already serves "
+                            f"{model_preset.display_name} on port {_port}")
                 self.api_base = f"http://127.0.0.1:{_port}/v1"
-                self.config["server_port"] = _port
                 self._propagate_llm_url(self.api_base)
-                self._save_config()
+                if self.config.get("server_port") != _port:
+                    self.config["server_port"] = _port
+                    self._save_config()
 
                 # Sync orchestrator catalog with the ACTUAL running model.
                 # Query /v1/models to get the GGUF filename, then match against
@@ -2344,11 +2957,10 @@ class LlamaConfig:
                                 if p.file_name == served_file:
                                     display_name = p.display_name
                                     reused_preset = p
-                                    # Update config to reflect the actual running model
-                                    idx = MODEL_PRESETS.index(p)
-                                    if self.config.get('selected_model_index') != idx:
-                                        self.config['selected_model_index'] = idx
-                                        self._save_config()
+                                    # Never written as the choice: a server
+                                    # is kept only when it already serves
+                                    # the model this start serves
+                                    # (_keep_main_server, #323).
                                     break
                         except ImportError:
                             pass
@@ -2372,19 +2984,13 @@ class LlamaConfig:
                         # would mislabel GPU as CPU -- the inverse bug.
                         # Conditions mirror can_use_gpu at :2013.
                         try:
-                            from models.orchestrator import get_orchestrator
                             self.installer.is_installed()   # populates the flag
                             _on_gpu = (
                                 self.config.get("use_gpu", False) and
                                 self.installer.gpu_available != "none" and
                                 self.installer.binary_supports_gpu
                             )
-                            _device = 'gpu' if _on_gpu else 'cpu'
-                            get_orchestrator().notify_loaded(
-                                'llm', display_name, device=_device)
-                            logger.info(
-                                f"Catalog synced: LLM '{display_name}' marked "
-                                f"as loaded on {_device}")
+                            self._mark_main_model_loaded(display_name, _on_gpu)
                             # Count the reused model's video memory under the
                             # spawn path's key 'llm'.  notify_loaded's own
                             # allocate('llm') has no budget row, so with no
@@ -2473,11 +3079,15 @@ class LlamaConfig:
                 logger.warning(f"Port {desired_port} is the caption server's port — finding alternative")
             elif not port_free:
                 logger.warning(f"Port {desired_port} is bound by another socket — finding alternative")
+            elif desired_port in _foreign_ports:
+                logger.warning(f"Port {desired_port} serves another program's llama-server "
+                               f"— finding alternative")
 
-            # Find an available port (also uses bind test)
+            # Find an available port (also uses bind test), never the caption
+            # server's: it may not have started yet, and its port is its own.
             new_port = None
             for _try_port in range(desired_port + 1, desired_port + 20):
-                if _is_port_really_free(_try_port):
+                if _try_port != _caption_port and _is_port_really_free(_try_port):
                     st, _ = self.check_server_type(_try_port)
                     if st == ServerType.NOT_RUNNING:
                         new_port = _try_port
@@ -2557,36 +3167,12 @@ class LlamaConfig:
             else:
                 logger.info(f"Using Nunba-managed llama.cpp installation: {llama_server}")
 
-        # Get model from config (set by orchestrator via LlamaLoader or previous run).
-        # Model selection is the orchestrator's job (ModelCatalog.select_best + VRAMManager).
-        # start_server() only manages the llama-server process.
-        if not model_preset:
-            idx = self.config.get('selected_model_index', 0)
-            if 0 <= idx < len(MODEL_PRESETS):
-                model_preset = MODEL_PRESETS[idx]
-            else:
-                model_preset = MODEL_PRESETS[0]
-
-        if not model_preset:
-            logger.error("No model selected")
-            return False
-
-        model_path = self.installer.get_model_path(model_preset)
+        # The model and its weights were resolved before the port scan
+        # (_model_to_serve); a model on disk standing in for the chosen one is
+        # never saved as the choice (#323).
         if not model_path:
-            # Model not on disk — try any downloaded model from presets
-            logger.warning(f"Model not found: {model_preset.display_name} — scanning for alternatives")
-            for i, preset in enumerate(MODEL_PRESETS):
-                p = self.installer.get_model_path(preset)
-                if p:
-                    logger.info(f"Found downloaded model: {preset.display_name}")
-                    model_preset = preset
-                    model_path = p
-                    self.config['selected_model_index'] = i
-                    self._save_config()
-                    break
-            if not model_path:
-                logger.error("No downloaded models found. Please download a model first.")
-                return False
+            logger.error("No downloaded models found. Please download a model first.")
+            return False
 
         # Check version compatibility for the selected model.
         #
@@ -2641,11 +3227,60 @@ class LlamaConfig:
         # on a different copy.  Reporting only — never gates an upgrade.
         self.installer.note_serving_binary(llama_server)
 
+        # Where this start puts the model, decided BEFORE its context size and
+        # its MTP: both depend on whether a mixture of experts' experts go to
+        # system RAM (owner 12-04: MTP is off then, and the context is sized
+        # from what the GPU holds).  The flags are still written at the end of
+        # the command, where they always were.
+        if _use_zinc:
+            can_use_gpu = True  # zinc is GPU-only (Vulkan)
+            run_mode = 'gpu'
+            mmproj_path = engram_path = None
+            placement = []
+        else:
+            # Auto-enable use_gpu when binary and hardware both support it
+            if (self.installer.binary_supports_gpu and
+                    self.installer.gpu_available != "none" and
+                    not self.config.get("use_gpu", False)):
+                logger.info("Auto-enabling GPU: binary supports it and GPU is available")
+                self.config["use_gpu"] = True
+                self._save_config()
+
+            can_use_gpu = (
+                self.config.get("use_gpu", False) and
+                self.installer.gpu_available != "none" and
+                self.installer.binary_supports_gpu
+            )
+
+            # The chat model's run mode (projector_offload.md D3): the mode a
+            # mover said, where this machine can run it on the GPU.  From here
+            # can_use_gpu means "the weights are on the GPU in this start".
+            run_mode = self._chat_run_mode(can_use_gpu)
+            can_use_gpu = run_mode in CHAT_MODES_ON_GPU
+
+            mmproj_path = (self.installer.get_mmproj_path(model_preset)
+                           if model_preset.has_vision else None)
+            # The engram n-gram table, a companion file like the projector.
+            engram_path = (self.installer.get_engram_path(model_preset)
+                           if getattr(model_preset, 'engram_file', None) else None)
+
+            # -ngl and the projector's place, from the mode: the one builder
+            # both spawns call (D2).  Without --cpu-moe placement the catalog
+            # would admit a mixture of experts (it is sized for that) and the
+            # spawn would try to put every byte on the card.
+            placement = self._mode_flags(run_mode, mmproj_path, model_path=model_path)
+        try:
+            from integrations.service_tools.model_catalog import experts_in_ram
+            in_ram = experts_in_ram(placement)
+        except ImportError:
+            in_ram = False      # no HARTOS: _moe_args put no experts in RAM either
+
         # Build command — context size comes from the one derivation shared
         # with the caption/draft spawn (see _derive_ctx_size).  model_path is
         # already resolved above, so the weights are measured rather than
         # estimated from the preset literal.
-        ctx_size = self._derive_ctx_size(model_preset, model_path=model_path)
+        ctx_size = self._derive_ctx_size(model_preset, model_path=model_path,
+                                         experts_in_ram=in_ram)
 
         # Cap threads to 75% of cores — leave headroom for OS + TTS
         max_threads = max(1, int((os.cpu_count() or 4) * 0.75))
@@ -2685,7 +3320,6 @@ class LlamaConfig:
         # Build server command — zinc uses simpler CLI than llama.cpp
         if _use_zinc:
             cmd = [llama_server, '-m', model_path, '-p', str(desired_port)]
-            can_use_gpu = True  # zinc is GPU-only (Vulkan)
             logger.info(f"Zinc command: {' '.join(cmd)}")
         else:
             # Publish the ACTUAL serving geometry for the wire-trim budget.
@@ -2836,64 +3470,45 @@ class LlamaConfig:
             # flag (an unknown --spec-type makes llama-server exit at start;
             # builds 7909/8200 on this box lack it).  HEVOLVE_LLAMA_MTP_N is
             # still honoured as an override: 0 = off, N = draft depth.  The
-            # same call every spawn path makes.
+            # same call every spawn path makes.  Off while this start's
+            # placement puts the experts in system RAM (owner, 12-04).
             _mtp_args = []
             try:
                 from integrations.service_tools.model_catalog import mtp_spec_args
-                _mtp_args = mtp_spec_args(str(model_path), str(llama_server))
+                _mtp_args = mtp_spec_args(str(model_path), str(llama_server),
+                                          experts_in_ram=in_ram)
                 cmd.extend(_mtp_args)
             except Exception as e:
                 logger.info("MTP probe skipped (%s); launching without it", e)
             cmd.extend(embeddings_args(_mtp_args))
 
-            # Qwen3.5-MoE family models need additional flags.  Test the
-            # shared family predicate directly: the `is_qwen35` local moved
-            # into _derive_ctx_size (0f47a478), and reading it here raised
-            # NameError, which killed every spawn before launch.
-            if _uses_qwen35_runtime(model_preset):
-                cmd.extend([
-                    "--temp", "0.7",
-                    "--top-k", "20",
-                    "--top-p", "0.95",
-                    "--no-context-shift",
-                ])
-
-            # Auto-enable use_gpu when binary and hardware both support it
-            if (self.installer.binary_supports_gpu and
-                    self.installer.gpu_available != "none" and
-                    not self.config.get("use_gpu", False)):
-                logger.info("Auto-enabling GPU: binary supports it and GPU is available")
-                self.config["use_gpu"] = True
-                self._save_config()
-
-            can_use_gpu = (
-                self.config.get("use_gpu", False) and
-                self.installer.gpu_available != "none" and
-                self.installer.binary_supports_gpu
-            )
+            # A declared runtime family's sampler flags, from its model card:
+            # the one family predicate (_runtime_family) and its table.
+            _family = _runtime_family(model_preset)
+            if _family:
+                cmd.extend(RUNTIME_FAMILY_SAMPLING[_family])
 
             # Add vision model flags
             if model_preset.has_vision:
                 cmd.append("--kv-unified")
-                mmproj_path = self.installer.get_mmproj_path(model_preset)
                 if mmproj_path:
                     cmd.extend(["--mmproj", mmproj_path])
-                if not can_use_gpu:
-                    cmd.append("--no-mmproj-offload")
 
+            # The engram n-gram table, next to the projector:
+            # model_catalog.engram_args, the one answer every spawn asks.
+            try:
+                from integrations.service_tools.model_catalog import engram_args
+                cmd.extend(engram_args(engram_path, str(llama_server)))
+            except Exception as e:
+                logger.info("Engram probe skipped (%s); launching without it", e)
+
+            # -ngl and the projector's place, decided above (placement).
+            cmd.extend(placement)
             if can_use_gpu:
                 if self.installer.gpu_available == "cuda":
-                    cmd.extend(["-ngl", "99"])
-                    cmd.extend(["--flash-attn", "on"])
-                    # A mixture of experts keeps attention on the GPU and
-                    # its experts in system RAM, which is what lets an 8 GB
-                    # card serve a 35B: measured, 2.87 GiB of VRAM for a
-                    # 21.19 GiB model. Without this the catalog admits the
-                    # model (it is sized for that placement) and the spawn
-                    # then tries to put every byte on the card. Dense
-                    # models get nothing back from here.
-                    cmd.extend(self._moe_args(model_path))
-                    logger.info("GPU acceleration enabled (CUDA + flash-attn)")
+                    logger.info("GPU acceleration enabled (CUDA + flash-attn)"
+                                + ("; the projector runs on the CPU" if run_mode == 'cpu_projector'
+                                   else ""))
                 elif self.installer.gpu_available == "metal":
                     logger.info("GPU acceleration enabled (Metal)")
             else:
@@ -2944,8 +3559,11 @@ class LlamaConfig:
             )
             # Append-mode preserves history across restarts.  Write a
             # session-start banner so a tail can locate the current run.
+            _log_from = 0       # where this start's section of the log begins
             try:
                 _rotate_log_if_oversized(_llama_log_path)  # PERF-2: bound at spawn (across restarts)
+                if os.path.exists(_llama_log_path):
+                    _log_from = os.path.getsize(_llama_log_path)
                 _llama_log_fh = open(_llama_log_path, 'ab')
                 _banner = (
                     f"\n===== {time.strftime('%Y-%m-%dT%H:%M:%S')} "
@@ -3039,6 +3657,43 @@ class LlamaConfig:
                     # Propagate LLM URL to env so HARTOS resolves the correct endpoint
                     self.api_base = f'http://127.0.0.1:{desired_port}/v1'
                     self._propagate_llm_url(self.api_base)
+                    # The catalog learns what serves, as it does for a kept
+                    # server (rv_7b8d F-B), on the device this start put the
+                    # weights on.  Before the VRAM booking below, which then
+                    # writes what the spawn measured over notify_loaded's row.
+                    # The server serves either way: a sync that fails is said,
+                    # never a failed start.
+                    try:
+                        self._mark_main_model_loaded(model_preset.display_name, can_use_gpu)
+                    except Exception as _sync_err:
+                        logger.info(
+                            f"Server on :{desired_port}: catalog sync stopped "
+                            f"({_sync_err!r}); the next start that finds this "
+                            f"server tries again")
+                    # Detect, repair, tell (OW-1126-06; #323 A1): the person
+                    # hears why the model answers on a port of its own, and
+                    # which model answers while the chosen one is missing.
+                    # One line, so a second does not replace it on the card.
+                    _said = []
+                    if _foreign_ports:
+                        _said.append(
+                            f"Another program is using Nunba's model port "
+                            f"{', '.join(str(p) for p in _foreign_ports)}; Nunba "
+                            f"started its own model on port {desired_port}.")
+                    if stand_in:
+                        _said.append(self._answering_for_now(chosen_preset, model_preset))
+                    if _said:
+                        publish_setup_progress({
+                            'job_type': 'chat_model',
+                            'model_name': model_preset.display_name,
+                            'status': 'done',
+                            'complete': True,
+                            'message': ' '.join(_said),
+                        })
+                    if stand_in:
+                        # The chosen model's missing files come back where they
+                        # fit, without asking: required setup (#323 C; owner 12-03).
+                        self._offer_the_chosen_model(chosen_preset, model_preset)
                     # Register VRAM allocation — canonical key 'llm', idempotent
                     if can_use_gpu:
                         vm = self._get_vram_manager()
@@ -3090,6 +3745,12 @@ class LlamaConfig:
                                 "(%s; file is %.3fGiB)", _booked,
                                 'measured' if _measured_gb else 'from file',
                                 model_gb)
+
+                            # The projector's share, read at a start that put
+                            # it on the GPU: the 'cpu_projector' need (D1).
+                            if run_mode == 'gpu' and mmproj_path:
+                                self._record_projector_share(
+                                    mmproj_path, _llama_log_path, _log_from)
 
                             # Durable, per-MODEL record so a later swap can
                             # plan against what this model costs rather than
@@ -3169,12 +3830,11 @@ class LlamaConfig:
         Lazy-started by HARTOS VisionService on first camera/screen frame.
         Uses the same llama-server binary, model download, and mmproj
         handling as the main server — just a smaller model on a different port.
-        A missing model or projector is downloaded only where both fit and
-        with the owner's yes on the consent card (_fetch_missing_caption_files).
-        Without the weights this returns False and the caller's fallback
-        runs; without the projector it starts without vision, as before, and
-        the owner's later yes fetches it at once (on_caption_setup_granted),
-        for the server's next start.
+        A missing model or projector is downloaded where it fits, without
+        asking anyone: required setup (_fetch_missing_caption_files; owner
+        12-03).  Without the weights this returns False and the caller's
+        fallback runs; without the projector it starts without vision, as
+        before, and a later start that finds it missing fetches it again.
 
         Args:
             port: Caption server port (default 8081, via HEVOLVE_VLM_CAPTION_PORT)
@@ -3294,11 +3954,11 @@ class LlamaConfig:
             logger.error("No 0.8B model preset found")
             return False
 
-        # A missing model or projector is downloaded only where it fits and
-        # only with the owner's yes; what was not fetched is found missing
-        # below (no weights: no start; no projector: a start without vision,
-        # as when a projector download failed).  The download keeps the
-        # per-port start lock that start_caption_server holds fresh.
+        # A missing model or projector is downloaded where it fits, without
+        # asking (required setup, owner 12-03); what was not fetched is found
+        # missing below (no weights: no start; no projector: a start without
+        # vision, as when a projector download failed).  The download keeps
+        # the per-port start lock that start_caption_server holds fresh.
         from integrations.vision.lightweight_backend import Qwen08BBackend
         self._fetch_missing_caption_files(
             preset, lock_file=Path(Qwen08BBackend.start_lock_path(port, self.config_dir)))
@@ -3367,13 +4027,12 @@ class LlamaConfig:
             cmd.extend(["--mmproj", str(mmproj_path), "--kv-unified"])
         can_use_gpu = (self.config.get("use_gpu", True) and
                        self.installer.binary_supports_gpu)
-        if can_use_gpu:
-            if self.installer.gpu_available == "cuda":
-                cmd.extend(["-ngl", "99", "--flash-attn", "on"])
-                # Same placement question as the main spawn, same answer.
-                cmd.extend(self._moe_args(model_path))
-            if mmproj_path and not can_use_gpu:
-                cmd.append("--no-mmproj-offload")
+        # -ngl and the projector's place: the same builder as the main spawn
+        # (projector_offload.md D2).  The 0.8B has no ladder of its own: 'gpu'
+        # where it can, else 'cpu_only', whose --no-mmproj-offload sat in a
+        # branch inside `if can_use_gpu:` and so was never written.
+        cmd.extend(self._mode_flags('gpu' if can_use_gpu else 'cpu_only',
+                                    mmproj_path, model_path=model_path))
 
         # Start.
         # startupinfo ONLY — same reasoning as the main-server spawn above: the
@@ -3443,39 +4102,36 @@ class LlamaConfig:
 
     def _caption_files_present(self, preset) -> bool:
         """Both of the caption model's files are on disk (weights, and the
-        projector when the preset has one)."""
+        projector when the preset has one).  The same question for the chosen
+        chat model's download (_fetch_missing_files).  A model that ships an
+        engram n-gram table needs it too."""
         return bool(self.installer.get_model_path(preset)) and (
             not (preset.has_vision and preset.mmproj_file)
-            or bool(self.installer.get_mmproj_path(preset)))
+            or bool(self.installer.get_mmproj_path(preset))) and (
+            not getattr(preset, 'engram_file', None)
+            or bool(self.installer.get_engram_path(preset)))
 
-    def _fetch_missing_caption_files(self, preset, *, lock_file=None, serving=False) -> None:
-        """Download the caption model's missing weights or projector, only
-        where they fit and only with the owner's yes (owner ruling
-        2026-10-15).  Until then this start downloaded them silently, on
-        main.py's boot thread or its vlm_caption.requested subscriber (live
-        proof A13, finding D3).  It owns no mechanism; each step is one that
-        exists:
+    def _fetch_missing_caption_files(self, preset, *, lock_file=None) -> None:
+        """Download the caption model's missing weights or projector where
+        they fit, without asking anyone: it is required setup (owner 12-03,
+        verbatim: "but all required setup shd be done ssilently").  Before
+        2026-10-15 this start downloaded them with no room check, on main.py's
+        boot thread or its vlm_caption.requested subscriber (live proof A13,
+        finding D3).  It owns no mechanism; each step is one that exists:
 
         * Room, checked first: core.platform_paths.free_bytes (the one
           free-disk reading at a path) where the installer downloads to,
           against the catalog size of every file that is missing -- the
           weights, the projector, or both -- each from HARTOS's one table
           (model_catalog.model_weight_bytes).  A file with no registered
-          size, a disk that cannot be read, or too little room: the owner is
-          not asked (a yes could only end in a full disk; the order
-          integrations.trends.daily_job keeps) and the setup card ends as an
-          error saying how much is needed, where, and how much there is.
-          Held to the files' sizes as Nunba's other download into this
-          folder is, the hub install (main.py _gguf_install_files: the
-          weights plus the one projector, refused when free < need).
-        * The yes: HARTOS's one capability consent card,
-          capability_setup.ask_owner_for_setup, under the scope HARTOS names
-          for this model, Qwen08BBackend.SETUP_CAPABILITY; Reel Studio reads
-          the answer by the same name to say why its frames were not rated.
-          Only 'granted' downloads.  'asked', 'declined', 'unavailable' and
-          a consent that cannot be reached download nothing, so the
-          caller's fallback runs.  The owner's yes later starts the
-          download at once (on_caption_setup_granted).
+          size, a disk that cannot be read, or too little room: nothing is
+          downloaded (an unattended download could only end in a full disk;
+          the order integrations.trends.daily_job keeps), the caller's
+          fallback runs, and the setup card ends as an error saying how much
+          is needed, where, and how much there is.  Held to the files' sizes
+          as Nunba's other download into this folder is, the hub install
+          (main.py _gguf_install_files: the weights plus the one projector,
+          refused when free < need).
         * The download: the installer's download_model, which fetches
           whichever of the two files is missing (it skips one that is
           there) and reports both to its progress callback.
@@ -3489,93 +4145,54 @@ class LlamaConfig:
         touched on every progress step.  Its readers age it by its mtime
         (Qwen08BBackend.START_LOCK_STALE_S), so a download longer than that
         was taken for a dead start: a second start removed the lock and
-        fetched the same file again.  ``serving``: the server already runs
-        without the file (the owner's yes came after a start without the
-        projector); the done card says images are read from its next start,
-        since a running server shared with draft-first chat is not restarted.
+        fetched the same file again.
+
+        The flow is _fetch_missing_files, which the chosen chat model's
+        download shares (#323); this names the caption model's card and
+        words.
         """
-        wants_mmproj = bool(preset.has_vision and preset.mmproj_file)
-        missing = []
-        if not self.installer.get_model_path(preset):
-            missing.append(preset.file_name)
-        if wants_mmproj and not self.installer.get_mmproj_path(preset):
-            missing.append(preset.mmproj_file)
+        def words(missing):
+            what = (f"{preset.display_name} (the small vision model)"
+                    if preset.file_name in missing
+                    else f"the image projector of {preset.display_name}")
+            return what, f"{preset.display_name} is downloaded."
+
+        self._fetch_missing_files(preset, words, job_type='vlm_caption', lock_file=lock_file)
+
+    def _fetch_missing_files(self, preset, words, *, job_type, lock_file=None) -> bool:
+        """Download ``preset``'s missing weights or projector where they fit,
+        without asking anyone (required setup, owner 12-03): the caption
+        model's flow (_fetch_missing_caption_files, whose docstring tells each
+        step), with what differs passed in (#323 C).  The chosen chat model's
+        download (_fetch_chosen_model) is its second caller.
+
+          ``words(missing)`` -> (what, done): the files' name on the card and
+          the done line.
+          ``job_type``: the setup card it shows on.
+
+        Any verdict but 'fits' ('no_room', or 'unknown' when a size or the
+        free disk cannot be read) downloads nothing: nobody clicked for this
+        download, so it never runs on a guess.  True when the files are on
+        disk at the end."""
+        missing, _need, verdict, why = model_files_room(self.installer, preset)
         if not missing:
-            return
-        what = (f"{preset.display_name} (the small vision model)"
-                if preset.file_name in missing
-                else f"the image projector of {preset.display_name}")
+            return True
+        what, done_message = words(missing)
 
         def card(status, message, complete=False):
             publish_setup_progress({
-                'job_type': 'vlm_caption',
+                'job_type': job_type,
                 'model_name': preset.display_name,
                 'status': status,
                 'complete': complete,
                 'message': message,
             })
 
-        try:
-            from integrations.service_tools.model_catalog import model_weight_bytes
-            sizes = [model_weight_bytes(name) for name in missing]
-        except Exception as e:
-            logger.warning(f"the catalog sizes of {missing} could not be read: {e}")
-            sizes = [None]
-        need = sum(sizes) if all(sizes) else 0
-        where = self.installer.models_dir
-        why = ''
-        try:
-            from core.platform_paths import free_bytes
-            free = free_bytes(where)
-        except Exception as e:
-            why = (f"{what} was not downloaded: the free disk in {where} could not "
-                   f"be read ({e}).")
-        else:
-            if not need:
-                why = (f"{what} was not downloaded: its size is not in the model "
-                       f"catalog, so whether it fits cannot be told.")
-            elif free < need:
-                both = ' (the model and its image projector)' if len(missing) > 1 else ''
-                why = (f"{what} was not downloaded: it needs about {need / 1e9:.1f} GB "
-                       f"free in {where}{both} and there is {free / 1e9:.1f} GB. Free "
-                       f"some space there; it is tried again the next time it is needed.")
-        if why:
+        if verdict != 'fits':
+            why = f"{what} was not downloaded: {why}"
             logger.warning(why)
             card('error', why, complete=True)
-            return
-
-        if preset.file_name in missing:
-            reason = (f"{preset.display_name}, the small vision model, is not on this "
-                      f"computer yet. It reads photos and video frames here (for example "
-                      f"to choose the best moments of a reel) and can give quick first "
-                      f"replies in chat. Download it once into the models folder? It is "
-                      f"about {need / 1e9:.1f} GB with its image projector. Until then "
-                      f"those jobs run without it.")
-        else:
-            reason = (f"The image projector of {preset.display_name}, the small vision "
-                      f"model, is not on this computer yet, so the model reads no photos "
-                      f"or video frames here (for example to choose the best moments of "
-                      f"a reel). Download it once into the models folder? It is about "
-                      f"{need / 1e9:.1f} GB. Until then those jobs run without it.")
-        try:
-            from integrations.agent_engine.capability_setup import NO_OWNER_REMEDY, ask_owner_for_setup, setup_owner
-            from integrations.vision.lightweight_backend import Qwen08BBackend
-            answer = ask_owner_for_setup(Qwen08BBackend.SETUP_CAPABILITY, reason=reason)
-        except Exception as e:
-            logger.warning(f"{what} was not downloaded: the owner could not be "
-                           f"asked ({e})")
-            return
-        if answer != 'granted':
-            if answer == 'asked':
-                said = "the owner's answer on the consent card is awaited"
-            elif answer == 'declined':
-                said = 'the owner said no'
-            elif not setup_owner():
-                said = NO_OWNER_REMEDY
-            else:
-                said = 'the owner could not be asked (consent was not reachable)'
-            logger.info(f"{what} was not downloaded: {said}")
-            return
+            return False
 
         shown = [None]
         last = ['']
@@ -3601,58 +4218,61 @@ class LlamaConfig:
         except Exception as e:      # download_model catches its own; a bug is a failure too
             done, last[0] = False, f"Download failed: {e}"
         if done and self._caption_files_present(preset):
-            message = f"{preset.display_name} is downloaded."
-            if serving:
-                message += (" The small model already running here reads images from "
-                            "its next start.")
-            logger.info(message)
-            card('done', message, complete=True)
-        else:
-            failure = (last[0] if last[0].startswith('Download failed')
-                       else 'the files are not complete on disk')
-            message = (f"{what} did not finish downloading ({failure}). It is tried "
-                       f"again the next time it is needed.")
-            logger.warning(message)
-            card('error', message, complete=True)
-
-    @staticmethod
-    def caption_setup_granted(data) -> bool:
-        """True when ``data``, a consent.granted event (HARTOS
-        consent_service._announce_grant: user_id, consent_type, scope,
-        agent_id), is the owner's yes to setting the small vision model up:
-        the capability_setup consent under Qwen08BBackend.SETUP_CAPABILITY.
-        main.py's consent.granted subscriber asks this before it starts
-        anything; the download itself asks the owner's answer again."""
-        if not isinstance(data, dict):
-            return False
-        try:
-            from integrations.agent_engine.capability_setup import SETUP_CONSENT_TYPE
-            from integrations.vision.lightweight_backend import Qwen08BBackend
-        except Exception:
-            return False
-        return (data.get('consent_type') == SETUP_CONSENT_TYPE
-                and data.get('scope') == Qwen08BBackend.SETUP_CAPABILITY)
-
-    def on_caption_setup_granted(self) -> bool:
-        """The owner said yes to setting the small vision model up: act on it
-        now, not at the next boot or the next reel's start (review of
-        be748369: Allow on the card started nothing).
-
-        Server not running: start_caption_server, whose gate reads the yes,
-        downloads what is missing and launches it.  Server running (it was
-        started without its projector, before the yes): the missing file is
-        fetched now for its next start; the running server is shared with
-        draft-first chat and is not restarted.  No start lock is taken
-        there: a start runs only while the port is silent, so none can race
-        this fetch.  Returns start_caption_server's answer, or True when the
-        server already runs."""
-        port = self._caption_server_port()
-        if self.check_server_running(port):
-            preset = self._caption_preset()
-            if preset:
-                self._fetch_missing_caption_files(preset, serving=True)
+            logger.info(done_message)
+            card('done', done_message, complete=True)
             return True
-        return self.start_caption_server(port=port)
+        failure = (last[0] if last[0].startswith('Download failed')
+                   else 'the files are not complete on disk')
+        message = (f"{what} did not finish downloading ({failure}). It is tried "
+                   f"again the next time it is needed.")
+        logger.warning(message)
+        card('error', message, complete=True)
+        return False
+
+    # ── The chosen chat model's own files come back, without asking (#323 C) ──
+
+    def _offer_the_chosen_model(self, chosen, answering):
+        """Fetch ``chosen``'s missing files while ``answering`` stands in for
+        it (#323): required setup, done without asking (owner 12-03), held
+        to the room check (_fetch_chosen_model), on its own thread so a start
+        never waits on a download.  Returns the thread."""
+        thread = threading.Thread(target=self._fetch_chosen_model, args=(chosen, answering),
+                                  daemon=True, name='chosen-model-setup')
+        thread.start()
+        return thread
+
+    def _fetch_chosen_model(self, chosen, answering=None) -> bool:
+        """Download ``chosen``, the main model the person chose, whose files are
+        missing: the caption model's flow (_fetch_missing_files: the room
+        check, the installer's download, the setup card), under the
+        'chat_model' card, asking nobody.  ``answering``: the model on disk
+        standing in for it, named on the card.  One fetch per weight file at
+        a time in this process."""
+        with _CHOSEN_FETCHES_LOCK:
+            if chosen.file_name in _CHOSEN_FETCHES:
+                logger.info(f"{chosen.display_name}: its download is already under way")
+                return False
+            _CHOSEN_FETCHES.add(chosen.file_name)
+
+        def words(missing):
+            what = (f"{chosen.display_name} (the chat model you chose)"
+                    if chosen.file_name in missing
+                    else f"the image projector of {chosen.display_name}"
+                    if chosen.mmproj_file in missing
+                    else f"the engram n-gram table of {chosen.display_name}")
+            done = (f"{chosen.display_name} is downloaded. It answers from Nunba's next "
+                    f"start" + (f"; {answering.display_name} answers until then."
+                                if answering else "."))
+            return what, done
+
+        try:
+            return self._fetch_missing_files(chosen, words, job_type='chat_model')
+        except Exception:
+            logger.exception(f"{chosen.display_name} was not downloaded")
+            return False
+        finally:
+            with _CHOSEN_FETCHES_LOCK:
+                _CHOSEN_FETCHES.discard(chosen.file_name)
 
     def stop_caption_server(self, port: int | None = None):
         """Stop the caption server and free GPU memory.
@@ -3705,9 +4325,136 @@ class LlamaConfig:
             if freed:
                 logger.info(f"Released VRAM: vlm_caption = {freed:.1f}GB")
 
+    def _nunba_started_record(self, port: int):
+        """server_status.json when it records a server Nunba's own spawn
+        started on ``port`` and has not stopped (running, started_by 'Nunba',
+        that port), else None.  It names the PID and the model of that start
+        (_write_server_status)."""
+        path = (getattr(self, 'server_status_file', None)
+                or Path(self.config_dir) / "server_status.json")
+        try:
+            with open(path, encoding='utf-8') as f:
+                status = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if (isinstance(status, dict) and status.get('running')
+                and status.get('started_by') == 'Nunba'
+                and int(status.get('port') or 0) == int(port)):
+            return status
+        return None
+
+    def _pid_nunba_started(self, port: int):
+        """The PID of the server Nunba's own spawn started on ``port`` and
+        recorded as running (server_status.json: running, started_by 'Nunba',
+        that port), or None."""
+        record = self._nunba_started_record(port)
+        return (record.get('pid') or None) if record else None
+
+    def _main_port_candidates(self) -> list:
+        """The ports a main llama-server is looked for on: the configured main
+        port, then llama.cpp's usual 8080 and 8081, never the caption server's
+        port.  What listens there is Nunba's 0.8B caption model, not a main
+        model (live 2026-09-13: the watchdog's restart took the caption server
+        on :8081 for the main one).  The one list for _do_start_server's port
+        scan and auto_setup's reuse of a server it found."""
+        caption = self._caption_server_port()
+        desired = self.config.get('server_port', 8080)
+        return [p for p in dict.fromkeys([desired, 8080, 8081]) if p != caption]
+
     @staticmethod
-    def _stop_caption_listener(port: int) -> list:
+    def _port_listener_pids(port) -> list | None:
+        """The PIDs listening on ``port``, from the OS socket table (HARTOS
+        core.resource_governor._listen_rows, the one reader of it), or None
+        when the table cannot be read: "nobody listens" and "could not look"
+        are different answers."""
+        try:
+            from core.resource_governor import _listen_rows
+            return sorted({r.pid for r in _listen_rows((int(port),)) if r.pid})
+        except Exception as e:
+            logger.warning(f"Listeners on port {port} not read: the socket table "
+                           f"could not be read ({e})")
+            return None
+
+    def _keep_main_server(self, port: int, preset) -> str:
+        """Whether the llama-server answering on ``port`` is kept as the main
+        model: the one rule for every reader that finds a server on a main
+        port (#323).
+
+        Owner 12-02: "llama config shd have the model it last started"; "if
+        nunba bringsup 2b for some new vram reason then it is a regression for
+        main model".  Live 12-02 19:43 IST: a Qwen3-VL-2B that a test process
+        had started on :8080 was taken for the main model by its port alone,
+        and saved as the choice.
+
+          'ours'     kept: server_status.json records it as Nunba's own start
+                     (_nunba_started_record), the OS socket table shows that
+                     PID listening on the port (_port_listener_pids) or cannot
+                     be read, and it serves ``preset``'s file.  Both checks, because the
+                     record lives in the home folder and any LlamaConfig in
+                     any process writes it for its own start, a test's too:
+                     the PID says whose start it is, and the model keeps a
+                     wrong one out whoever started it.
+          'stopped'  Nunba's own start serving another model (a start from
+                     before the choice changed): stopped through stop_server,
+                     so the chosen model can start.
+          'foreign'  anything else, or a start of ours that would not stop:
+                     left running (another program's is not ours to stop)
+                     and its port is not taken.  One WARNING names its PID,
+                     port and model.
+
+        The served file is /v1/models' answer; for our own start still
+        loading (503) it is the model its record names.  Nothing here writes
+        the choice."""
+        listeners = self._port_listener_pids(port)
+        record = self._nunba_started_record(port)
+        own = record.get('pid') if record else None
+        served = self.serving_model_file(port)
+        # A socket table that cannot be read (macOS without root: psutil's
+        # net_connections needs it) says nothing about whose server it is, so
+        # the record and the served file decide: cannot tell is never "another
+        # program's" (rv_323n F1; HARTOS model_lifecycle._llm_port_released
+        # reads it the same way).
+        if own and (listeners is None or own in listeners):
+            if not served:
+                served = next((p.file_name for p in MODEL_PRESETS
+                               if p.display_name == record.get('model')), None)
+            if served == preset.file_name:
+                return 'ours'
+            logger.info(f"Nunba's own llama-server on port {port} (PID {own}) serves "
+                        f"{served or 'a model not identified'}, not "
+                        f"{preset.file_name}: stopping it to start {preset.display_name}")
+            self.stop_server(port=port)
+            after = self._port_listener_pids(port)
+            if after is not None and own not in after:
+                vm = self._get_vram_manager()
+                if vm is not None and hasattr(vm, 'refresh_gpu_info'):
+                    try:
+                        vm.refresh_gpu_info(force=True)     # its memory is free now
+                    except Exception:
+                        logger.debug("GPU reading not refreshed after the stop",
+                                     exc_info=True)
+                return 'stopped'
+            logger.warning(f"Nunba's own llama-server on port {port} (PID {own}) did "
+                           f"not stop: its port is not taken; {preset.display_name} "
+                           f"starts on a port of its own")
+            return 'foreign'
+        pid = listeners[0] if listeners else None
+        warned = getattr(self, '_foreign_main_servers', None)
+        if warned is None:
+            warned = self._foreign_main_servers = {}
+        if warned.get(port) != (pid, served):
+            warned[port] = (pid, served)
+            logger.warning(f"Port {port} serves a llama-server Nunba did not start "
+                           f"(PID {pid}, model {served or 'not identified'}): it is left "
+                           f"running and its port is not taken; Nunba's own model starts "
+                           f"on a port of its own")
+        return 'foreign'
+
+    @staticmethod
+    def _stop_caption_listener(port: int, pid: int | None = None) -> list:
         """Stop the llama-server(s) listening on ``port``; the PIDs stopped.
+        Used for the caption port and, by stop_server, for the main one;
+        ``pid``: stop only that listener (the one Nunba started).
 
         Read from the OS socket table through HARTOS
         core.resource_governor._listen_rows (the one reader of it, which
@@ -3720,11 +4467,12 @@ class LlamaConfig:
             from core.resource_governor import _listen_rows
             rows = _listen_rows((int(port),))
         except Exception as e:
-            logger.warning(f"Caption server on port {port} not stopped: "
+            logger.warning(f"llama-server on port {port} not stopped: "
                            f"the socket table could not be read ({e})")
             return []
         stopped = []
-        for pid in sorted({r.pid for r in rows if r.pid}):
+        only = pid
+        for pid in sorted({r.pid for r in rows if r.pid and (only is None or r.pid == only)}):
             try:
                 p = psutil.Process(pid)
                 name = (p.name() or '').lower()
@@ -3738,11 +4486,11 @@ class LlamaConfig:
                 except psutil.TimeoutExpired:
                     p.kill()
                 stopped.append(pid)
-                logger.info(f"Caption server stopped (PID={pid}, port {port})")
+                logger.info(f"llama-server stopped (PID={pid}, port {port})")
             except psutil.NoSuchProcess:
                 stopped.append(pid)
             except Exception as e:
-                logger.warning(f"Caption server PID={pid} on port {port} "
+                logger.warning(f"llama-server PID={pid} on port {port} "
                                f"could not be stopped: {e}")
         return stopped
 
@@ -3768,8 +4516,43 @@ class LlamaConfig:
             except Exception:
                 pass
 
-    def stop_server(self):
-        """Stop the llama.cpp server and release VRAM allocation."""
+    def stop_server(self, port: int | None = None):
+        """Stop the llama.cpp server and release VRAM allocation.
+
+        The server is the PORT's, not this instance's, as for the caption
+        server (stop_caption_server): every caller builds its own LlamaConfig()
+        (the boot thread started the 4B, HARTOS's _restart_llm builds a fresh
+        one to move it), so a stop that knew only self.server_process stopped
+        nothing, and the start that followed adopted the old server: a restart
+        into another mode changed nothing (projector_offload.md, found
+        2026-12-02).  With no process of its own it stops the server Nunba
+        started on the main port: the PID its spawn wrote to server_status.json
+        (_write_server_status, started_by 'Nunba'), through
+        _stop_caption_listener, never on the caption server's port.  Any other
+        server there is left alone: another product's llama-server is not
+        Nunba's to stop (rv_proj), whether a restart, a step down or an admin
+        unload asks; start_server leaves it running and starts Nunba's own on
+        a port of its own (_keep_main_server, #323), and HARTOS's _restart_llm
+        says the move was not made.  ``port``: stop the server Nunba started
+        on that port instead of the configured main port (the port scan's own
+        start of another model, _keep_main_server)."""
+        if not self.server_process or port is not None:
+            port = int(port or self.config.get('server_port') or 0)
+            if not port or port == self._caption_server_port():
+                return
+            pid = self._pid_nunba_started(port)
+            if not pid:
+                logger.info(f"Server on port {port} not stopped: Nunba's record names no "
+                            f"server it started there")
+                return
+            if self._stop_caption_listener(port, pid=pid):
+                self._write_server_status(False, port=port)
+                vm = self._get_vram_manager()
+                if vm:
+                    freed = vm._allocations.pop('llm', 0)
+                    if freed:
+                        logger.info(f"Released VRAM allocation: llm = {freed:.1f}GB")
+            return
         if self.server_process:
             try:
                 self.server_process.terminate()

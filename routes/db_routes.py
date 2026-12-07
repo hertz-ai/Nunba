@@ -167,6 +167,12 @@ def _init_db():
                 )""")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_avatar_upload "
                          "ON teacher_avatar(user_id, request_id)")
+            # teacher_avatar.gender (#128): the face's gender as the image model
+            # read it after the upload ('female' | 'male'), NULL when unknown.
+            # Added in place (the actions.source pattern above), so an older
+            # install's table gains it and its uploads keep recording.
+            if 'gender' not in {r[1] for r in conn.execute("PRAGMA table_info(teacher_avatar)")}:
+                conn.execute("ALTER TABLE teacher_avatar ADD COLUMN gender TEXT")
             conn.execute(
                 "INSERT INTO sqlite_sequence (name, seq) SELECT 'teacher_avatar', ? "
                 "WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'teacher_avatar')",
@@ -771,6 +777,29 @@ def record_teacher_avatar(image_name, image_url, user_id, request_id, name=''):
                 f'teacher_avatar id {avatar_id} is below LOCAL_AVATAR_ID_BASE')
         conn.commit()
         return avatar_id, voice_id
+    finally:
+        conn.close()
+
+
+def record_avatar_gender(avatar_id, gender):
+    """Store the gender the image model read from an avatar's face (#128).
+
+    Only HARTOS's AVATAR_GENDERS ('female', 'male': the values lookup_avatar
+    reads back) is ever stored; anything else (unsure, a word the model chose,
+    nothing) leaves the column NULL, which every reader takes as no preference.
+    Returns True when a row was updated.
+    """
+    from core.teacher_avatar import AVATAR_GENDERS
+    value = str(gender or '').strip().lower()
+    if value not in AVATAR_GENDERS:
+        return False
+    conn = _get_db()
+    try:
+        updated = conn.execute(
+            "UPDATE teacher_avatar SET gender = ? WHERE teacher_avatar_id = ?",
+            (value, int(avatar_id))).rowcount
+        conn.commit()
+        return bool(updated)
     finally:
         conn.close()
 

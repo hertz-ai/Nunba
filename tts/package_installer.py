@@ -15,6 +15,7 @@ sees real-time download status.
 """
 import importlib
 import importlib.util
+import io
 import logging
 import os
 import re
@@ -35,7 +36,6 @@ from tts._overlay_bundle import (
     _site_dists,
 )
 from tts._overlay_bundle import drain_report as _drain_sweep_report
-from tts._overlay_bundle import sweep as _overlay_sweep
 from tts._torch_probe import probe_err_path
 
 logger = logging.getLogger('NunbaTTSInstaller')
@@ -380,6 +380,7 @@ BACKEND_DISPLAY_NAMES = {
     # complete keyspace — add new engines here AND add a real
     # display string (no auto-generation) so progress callbacks
     # surface a sensible label.
+    'dvitts_nano':             'DviTTS-Nano (6 Indian languages, CPU)',
     'melotts':                 'MeloTTS (6 languages, neural)',
     'mms_tts':                 'MMS-TTS (50+ languages via VITS)',
     'neutts_air':              'NeuTTS Air (English, on-device voice clone)',
@@ -683,21 +684,40 @@ def is_cuda_ctranslate2() -> bool:
         return False
 
 
-def get_torch_variant() -> str:
-    """Return 'cpu', 'cu124', etc. — checks user site-packages first."""
-    user_torch = os.path.join(get_user_site_packages(), 'torch', 'version.py')
-    if os.path.isfile(user_torch):
-        try:
-            with open(user_torch) as f:
-                for line in f:
-                    if '__version__' in line and '+' in line:
-                        ver = line.split("'")[1] if "'" in line else line.split('"')[1]
-                        if '+cpu' in ver:
-                            return 'cpu'
-                        if '+cu' in ver:
-                            return ver.split('+')[1]
-        except Exception:
-            pass
+def _version_py(site_packages: str | None, package: str = 'torch') -> str | None:
+    """``__version__`` from ``<site_packages>/<package>/version.py``, read as
+    text with nothing imported ('2.6.0+cpu').  torch, torchaudio and
+    torchvision all write one.  None when the file or the line is not there."""
+    if not site_packages:
+        return None
+    path = os.path.join(site_packages, package, 'version.py')
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                if line.startswith('__version__'):
+                    return line.split('=', 1)[1].strip().strip('\'"') or None
+    except (OSError, IndexError):
+        pass
+    return None
+
+
+def get_torch_variant(site_packages: str | None = None) -> str:
+    """Return 'cpu', 'cu124', etc. from ``<site_packages>/torch/version.py``.
+
+    ``site_packages`` defaults to the user site, and only then does an absent
+    or unmarked file fall back to importing torch in this process.  Given
+    another folder (a voice venv's site-packages), nothing is imported:
+    'none' when it holds no torch, 'unknown' when its build is not marked.
+    """
+    ver = _version_py(site_packages or get_user_site_packages(), 'torch')
+    if ver and '+cpu' in ver:
+        return 'cpu'
+    if ver and '+cu' in ver:
+        return ver.split('+')[1]
+    if site_packages:
+        return 'none' if ver is None else 'unknown'
     try:
         import torch
         ver = torch.__version__
@@ -981,24 +1001,6 @@ def _drop_specs_the_bundle_contradicts(args: list) -> list:
                 pass
         kept.append(a)
     return kept
-
-
-def sweep_overlays_against_bundle() -> list:
-    """The sweep (tts._overlay_bundle.sweep) over this app's own overlays:
-    the home one and the private D: one."""
-    bundle_sp = _bundle_site()
-    if not bundle_sp:
-        return []
-    sites = []
-    try:
-        sites.append(get_user_site_packages())
-    except OSError:
-        pass
-    try:
-        sites.extend(_private_d_drive_sites())
-    except Exception:
-        pass
-    return _overlay_sweep(bundle_sp, sites)
 
 
 # The sweep app.py ran at start said its lines before logging was set up.
@@ -1506,13 +1508,253 @@ def _run_pip(args: list[str], progress_cb: Callable | None = None,
         return False, str(e)
 
 
+# ── Which torch build this machine's GPU runs ─────────────────────────────────
+#
+# One choice, asked by the main interpreter's CUDA install
+# (_install_gpu_torch_holding_lock) and by every voice venv's setup
+# (tts.backend_venv.install_into_venv).  Candidates come from PyTorch's own
+# index page for the package, never from a list of tags kept here: in Dec 2026
+# torch 2.6.0 was on cu118-cu126, 2.14.1 on cu126-cu132 and 2.15.0 only on
+# cu132/cu134, so any fixed list was already wrong for one voice.  The
+# driver's CUDA level comes from HARTOS vram_manager.driver_cuda_level(),
+# read only here, at install time; nvidia-smi is never run here for it.
+
+#: PyTorch's wheel index: one page per package lists every build of it.
+_PYTORCH_INDEX = 'https://download.pytorch.org/whl/'
+
+_WHEEL_LINK_RE = re.compile(r'<a\s[^>]*?href="([^"]+)"[^>]*>([^<]+\.whl)</a>')
+_CUDA_BUILD_RE = re.compile(r'cu(\d+)(\d)')
+_ROCM_BUILD_RE = re.compile(r'rocm(\d+(?:\.\d+)*)')
+
+#: The driver level taken when detect_gpu() reports a usable NVIDIA GPU but
+#: its level cannot be read: cuda_available means the driver runs CUDA 12
+#: (vram_manager's driver floor), so every 12.x build counts and no 13.x one.
+_CUDA12_ANY = (12, float('inf'))
+
+
+def _http(url: str, method: str = 'GET', byte_range: tuple | None = None,
+          timeout: float = 60) -> tuple[dict, bytes]:
+    """One HTTP request: (headers with lower-case names, body).  The one place
+    the torch-build choice reaches the network."""
+    import urllib.request
+    from urllib.parse import urldefrag
+    req = urllib.request.Request(urldefrag(url)[0], method=method)
+    if byte_range is not None:
+        req.add_header('Range', f'bytes={byte_range[0]}-{byte_range[1]}')
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if byte_range is not None and resp.status != 206:
+            # A server that ignores the range would send the whole wheel.
+            raise OSError(f"{url}: byte range not served (HTTP {resp.status})")
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        return headers, (b'' if method == 'HEAD' else resp.read())
+
+
+def _python_tag() -> str:
+    """This interpreter's wheel tag ('cp312').  A backend venv has the same:
+    core.venv_paths.venv_mismatch refuses one built by another major.minor."""
+    return f'cp{sys.version_info[0]}{sys.version_info[1]}'
+
+
+def _platform_tags() -> set:
+    """The wheel platform tags this machine installs ({'win_amd64'})."""
+    try:
+        from packaging.tags import platform_tags
+        return set(platform_tags())
+    except Exception:
+        import sysconfig
+        return {sysconfig.get_platform().replace('-', '_').replace('.', '_')}
+
+
+def _version_key(version: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else 0 for p in version.split('.'))
+
+
+def torch_index_builds(package: str, version: str | None = None,
+                       python_tag: str | None = None) -> dict:
+    """``{build: wheel URL}`` of ``package`` on PyTorch's index page for it,
+    for this Python tag and platform, e.g. {'cpu': ..., 'cu126': ...}.  With
+    a version, only that version's builds; without one, each build's newest
+    version.  The URL is the listed one, with the #sha256 pip checks."""
+    from html import unescape
+    from urllib.parse import urljoin
+    page_url = f'{_PYTORCH_INDEX}{package}/'
+    _headers, body = _http(page_url)
+    tag = python_tag or _python_tag()
+    platforms = _platform_tags()
+    found = {}
+    for href, name in _WHEEL_LINK_RE.findall(body.decode('utf-8', 'replace')):
+        parts = unescape(name).strip()[:-len('.whl')].split('-')
+        if len(parts) != 5:
+            continue
+        dist, ver, py, abi, plat = parts
+        base, _sep, build = ver.partition('+')
+        if dist != package or not build or (version and base != version):
+            continue
+        if py != tag or abi not in (tag, 'abi3', 'none'):
+            continue
+        if not set(plat.split('.')) & platforms:
+            continue
+        if build in found and _version_key(found[build][0]) >= _version_key(base):
+            continue
+        found[build] = (base, urljoin(page_url, unescape(href)))
+    return {build: url for build, (_base, url) in found.items()}
+
+
+def _cuda_level(text: str | None) -> tuple | None:
+    """(major, minor) of a CUDA build tag ('cu126' -> (12, 6)) or of a driver
+    level ('13.1' -> (13, 1)); None for anything else."""
+    if not text:
+        return None
+    m = _CUDA_BUILD_RE.fullmatch(str(text))
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    parts = str(text).split('.')
+    try:
+        return int(parts[0]), (int(parts[1]) if len(parts) > 1 else 0)
+    except ValueError:
+        return None
+
+
+def _gpu_kind() -> str | None:
+    """'nvidia', 'amd' or None, from HARTOS vram_manager.detect_gpu(), the
+    one GPU reading.  When HARTOS cannot be imported, the nvidia-smi name
+    probe says whether an NVIDIA GPU is there."""
+    try:
+        from integrations.service_tools.vram_manager import vram_manager
+        gpu = vram_manager.detect_gpu()
+    except Exception:
+        return 'nvidia' if has_nvidia_gpu() else None
+    if gpu.get('cuda_available'):
+        return 'nvidia'
+    name = (gpu.get('name') or '').upper()
+    if 'AMD' in name or 'RADEON' in name:
+        return 'amd'
+    return None
+
+
+def _driver_cuda() -> tuple:
+    """(major, minor) of the highest CUDA version the NVIDIA driver runs, from
+    HARTOS vram_manager.driver_cuda_level(); _CUDA12_ANY when it cannot be
+    read.  Asked only when a torch build is chosen, at install time: it costs
+    an nvidia-smi run the GPU reading does not make."""
+    try:
+        from integrations.service_tools.vram_manager import driver_cuda_level
+        return _cuda_level(driver_cuda_level()) or _CUDA12_ANY
+    except Exception:
+        return _CUDA12_ANY
+
+
+def gpu_torch_builds(package: str = 'torch', version: str | None = None,
+                     python_tag: str | None = None,
+                     listed: dict | None = None) -> list:
+    """The builds of ``package`` (==``version``; any version when None) that
+    this machine's GPU runs, best first, as [(build, wheel URL)].  [] when
+    there is no GPU or none is listed.
+
+    NVIDIA: the CUDA builds at or below the driver's CUDA level, newest
+    first; then the same major's newer minors, nearest first, as a last
+    resort (NVIDIA's minor-version compatibility; the venv's CUDA check
+    judges them).  A newer major is never offered.  AMD: the ROCm builds,
+    newest first.  ``listed`` is torch_index_builds' answer when the caller
+    already has it; otherwise the index is read here, and only when there is
+    a GPU.
+    """
+    kind = _gpu_kind()
+    if not kind:
+        return []
+    if listed is None:
+        listed = torch_index_builds(package, version, python_tag)
+    if kind == 'amd':
+        rocm = [(_version_key(m.group(1)), b, u) for b, u in listed.items()
+                if (m := _ROCM_BUILD_RE.fullmatch(b))]
+        return [(b, u) for _k, b, u in sorted(rocm, reverse=True)]
+    driver = _driver_cuda()
+    cuda = [(lv, b, u) for b, u in listed.items()
+            if b.startswith('cu') and (lv := _cuda_level(b))]
+    at_or_below = sorted((c for c in cuda if c[0] <= driver), reverse=True)
+    newer_minor = sorted(c for c in cuda if c[0] > driver and c[0][0] == driver[0])
+    return [(b, u) for _lv, b, u in at_or_below + newer_minor]
+
+
+class _RangedWheel(io.RawIOBase):
+    """A wheel on the server read as a seekable file through HTTP range
+    requests, so zipfile reads only its directory at the end."""
+
+    def __init__(self, url: str, size: int):
+        super().__init__()
+        self._url, self._size, self._pos = url, size, 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: self._size}[whence]
+        self._pos = max(0, base + offset)
+        return self._pos
+
+    def read(self, n=-1):
+        end = self._size if n is None or n < 0 else min(self._size, self._pos + n)
+        if end <= self._pos:
+            return b''
+        _headers, body = _http(self._url, byte_range=(self._pos, end - 1))
+        self._pos += len(body)
+        return body
+
+
+def wheel_sizes(url: str) -> tuple[int, int]:
+    """(download bytes, installed bytes) of a wheel, without downloading it:
+    Content-Length from one HEAD, and the sum of its files' sizes from the
+    zip directory at its end, read by range requests.  PyTorch's index pages
+    give no sizes."""
+    import zipfile
+    headers, _body = _http(url, method='HEAD')
+    size = int(headers['content-length'])
+    with zipfile.ZipFile(_RangedWheel(url, size)) as zf:
+        return size, sum(info.file_size for info in zf.infolist())
+
+
+def _bundled_torch_version() -> str | None:
+    """The version of the torch python-embed bundles, without its local tag
+    ('2.10.0'): from torch/version.py, else from the torch-<version>.dist-info
+    folder's name, else from that folder's METADATA 'Version:' line.  The
+    installed app keeps only the dist-info once a CUDA install removed
+    python-embed's torch/ folder.  None when none of these is there."""
+    import glob
+    sp = get_embed_site_packages()
+    if not sp:
+        return None
+    ver = _version_py(sp, 'torch')
+    if not ver:
+        for dist in sorted(glob.glob(os.path.join(sp, 'torch-*.dist-info'))):
+            ver = os.path.basename(dist)[len('torch-'):-len('.dist-info')]
+            if not ver[:1].isdigit():
+                ver = None
+                try:
+                    with open(os.path.join(dist, 'METADATA'), encoding='utf-8',
+                              errors='replace') as f:
+                        for line in f:
+                            if line.startswith('Version:'):
+                                ver = line.split(':', 1)[1].strip()
+                                break
+                except OSError:
+                    pass
+            if ver:
+                break
+    return ver.split('+')[0] if ver else None
+
+
 def install_gpu_torch(progress_cb: Callable | None = None) -> tuple[bool, str]:
     """Install GPU-accelerated PyTorch — detects GPU type centrally via vram_manager.
 
-    Selects the correct pip index:
-      NVIDIA → cu124 (CUDA 12.4)
-      AMD    → rocm6.2 (ROCm, Linux only)
-      None   → returns False
+    The build comes from gpu_torch_builds, the one choice the voice venvs
+    also ask: the CUDA (NVIDIA) or ROCm (AMD) build of the torch version
+    python-embed bundles that this GPU runs.  No GPU returns False.
 
     ~2.5GB download. Only runs if current torch is +cpu variant.
     Uses a file-based lock so multiple Nunba boots don't stack
@@ -1558,14 +1800,7 @@ def _install_gpu_torch_holding_lock(progress_cb: Callable | None) -> tuple[bool,
     """The install itself; install_gpu_torch holds the 'cuda_torch' lock
     around it and releases it on every exit."""
     # Central GPU detection — one source of truth
-    try:
-        from integrations.service_tools.vram_manager import vram_manager
-        gpu = vram_manager.detect_gpu()
-        gpu_type = 'nvidia' if gpu.get('cuda_available') else (
-            'amd' if gpu.get('name', '').upper().find('AMD') >= 0 or
-            gpu.get('name', '').upper().find('RADEON') >= 0 else None)
-    except Exception:
-        gpu_type = 'nvidia' if has_nvidia_gpu() else None
+    gpu_type = _gpu_kind()
 
     if not gpu_type:
         return False, "No GPU detected"
@@ -1582,16 +1817,32 @@ def _install_gpu_torch_holding_lock(progress_cb: Callable | None) -> tuple[bool,
     # Just install GPU torch to ~/.nunba/site-packages/ — it shadows the
     # CPU stub on sys.path (app.py inserts user site at index 0).
 
-    # Install GPU torch — index URL depends on GPU vendor
-    _torch_index = ('https://download.pytorch.org/whl/rocm6.2' if gpu_type == 'amd'
-                     else 'https://download.pytorch.org/whl/cu124')
+    # Install GPU torch: the build of the bundled torch version that this GPU
+    # runs, from the one shared choice (gpu_torch_builds).  When that version
+    # cannot be read, or none of its builds runs here, the newest build the
+    # driver runs, unpinned, as the fixed cu124 index used to give.
+    _version = _bundled_torch_version()
+    try:
+        _builds = gpu_torch_builds('torch', _version)
+        if not _builds and _version:
+            logger.info("CUDA torch: no %s build of torch %s for this GPU is "
+                        "listed; taking the newest build the driver runs",
+                        label, _version)
+            _version = None
+            _builds = gpu_torch_builds('torch')
+    except Exception as exc:
+        return False, f"PyTorch's wheel index could not be read: {exc}"
+    if not _builds:
+        return False, f"No {label} build of torch for this GPU is listed"
+    _torch_index = _PYTORCH_INDEX + _builds[0][0]
+    _torch_spec = f'torch=={_version}' if _version else 'torch'
     _target = get_user_site_packages()
     # timeout=3600 / stall_timeout=1800: pip emits ONE "Downloading..." line
     # then goes silent for the whole 2.5 GB transfer, so the default 120s stall
     # killer fires mid-download every time on a slow link. 1800s gives runway for
     # the full wheel; the 3600s hard timeout still kills a genuinely hung pip.
     ok, msg = _run_pip([
-        'install', 'torch', 'torchaudio',
+        'install', _torch_spec, 'torchaudio',
         '--index-url', _torch_index,
     ], progress_cb, timeout=3600, stall_timeout=1800)
 
@@ -1611,7 +1862,7 @@ def _install_gpu_torch_holding_lock(progress_cb: Callable | None) -> tuple[bool,
             progress_cb("C: drive full — installing CUDA torch to D: drive...")
         logger.info("CUDA torch: C: ENOSPC, retrying to D: drive")
         ok, msg = _run_pip([
-            'install', 'torch', 'torchaudio',
+            'install', _torch_spec, 'torchaudio',
             '--index-url', _torch_index,
             '--target', _d_target, '--no-deps',
         ], progress_cb, timeout=3600, stall_timeout=1800)
@@ -2489,6 +2740,19 @@ def _clear_half_built_venv(engine: str, created_here: bool = False) -> None:
                        "install: %s", engine, exc)
 
 
+def _venv_engine_worker(engine: str):
+    """The HARTOS ToolWorker that runs ``engine`` (its registry spec's
+    tool_module.tool_worker_attr), or None."""
+    try:
+        spec = _hartos_engine_registry().get(engine)
+        if spec and spec.tool_module and spec.tool_worker_attr:
+            return getattr(importlib.import_module(spec.tool_module),
+                           spec.tool_worker_attr, None)
+    except Exception as exc:
+        logger.debug("no worker found for %s: %s", engine, exc)
+    return None
+
+
 def install_backend_full(backend: str,
                           progress_cb: Callable | None = None) -> tuple[bool, str]:
     """Full install: pip packages + model weights for a backend.
@@ -2544,6 +2808,17 @@ def install_backend_full(backend: str,
             except Exception:
                 _venv_was_there = True
             venv_python = ensure_venv(engine)
+            # Stop the engine's worker before its venv changes: on Windows pip
+            # cannot move a folder whose DLLs a running worker holds (torch's,
+            # when the setup swaps in the GPU build).  It starts again on its
+            # next use.
+            _worker = _venv_engine_worker(engine)
+            if _worker is not None:
+                try:
+                    getattr(_worker, 'stop', lambda: None)()
+                except Exception as _e:
+                    logger.debug("worker stop before install skipped for %s: %s",
+                                 backend, _e)
             venv_ok, venv_msg = install_into_venv(engine, venv_pkgs)
             if not venv_ok:
                 _clear_half_built_venv(engine, created_here=not _venv_was_there)
@@ -2560,15 +2835,10 @@ def install_backend_full(backend: str,
             # conflicts.  Use the spec already in BACKEND_VENV_PACKAGES
             # path: HARTOS owns tool_module + tool_worker_attr.
             try:
-                spec = _hartos_engine_registry().get(engine)
-                if spec and spec.tool_module and spec.tool_worker_attr:
-                    import importlib
-                    worker = getattr(
-                        importlib.import_module(spec.tool_module),
-                        spec.tool_worker_attr, None)
-                    if worker is not None:
-                        worker.python_exe = str(venv_python)
-                        getattr(worker, 'stop', lambda: None)()
+                worker = _venv_engine_worker(engine)
+                if worker is not None:
+                    worker.python_exe = str(venv_python)
+                    getattr(worker, 'stop', lambda: None)()
             except Exception as _e:
                 logger.debug("python_exe wire skipped for %s: %s", backend, _e)
         else:
@@ -2768,7 +3038,9 @@ def _download_model_weights(backend: str,
 
     Checks ~/.cache/huggingface/hub/ AND ~/.nunba/ before downloading.
     Every download goes through _hub_snapshot_download (the stored token,
-    and a gated or missing repo answered instead of raised).
+    and a gated or missing repo answered instead of raised), except
+    DviTTS-Nano's, which HARTOS's model_storage fetches into its own model
+    folder at a pinned revision (dvitts_tool.ensure_weights).
     """
     try:
         import huggingface_hub  # noqa: F401  (is the hub installed at all)
@@ -2852,6 +3124,22 @@ def _download_model_weights(backend: str,
             raise   # answered by _answers_refused_downloads, key ask included
         except Exception as e:
             return False, f"NeuTTS download failed: {e}"
+        return True, "Model downloaded"
+
+    elif backend == 'dvitts_nano':
+        # DviTTS-Nano (#127): its files at the pinned revision into its own
+        # model folder through HARTOS model_storage (dvitts_tool.ensure_weights,
+        # the one place that names repo, revision and files).  Here, at setup,
+        # so the first Hindi reply never waits ~331 MB inside the worker's
+        # start window; the worker's own call then finds them complete.
+        try:
+            from integrations.service_tools import dvitts_tool
+        except Exception as e:
+            return False, f"DviTTS-Nano unavailable: {e}"
+        if progress_cb:
+            progress_cb("Downloading DviTTS-Nano voice (~330MB)...")
+        if not dvitts_tool.ensure_weights():
+            return False, "DviTTS-Nano download failed"
         return True, "Model downloaded"
 
     elif backend == 'piper':
