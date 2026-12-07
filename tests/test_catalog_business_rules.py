@@ -96,8 +96,16 @@ class TestLLMBusinessRules:
         assert len(auto_loads) <= 1, f"Only 1 LLM should auto-load, got {len(auto_loads)}"
 
     def test_vram_under_24gb(self, llm_entries):
-        """All local LLMs should fit in prosumer GPU VRAM (RTX 3090/4090 = 24GB)."""
+        """Every DENSE local LLM fits prosumer GPU VRAM whole (RTX 3090/4090 =
+        24GB).  A mixture of experts runs with its experts in system RAM
+        (--cpu-moe; owner ruling 2026-12-04, the 35B-A3B rows), and before
+        download its vram_gb is the whole file on purpose (HARTOS
+        gguf_fits_gpu, "SPLIT UNKNOWN"), so the cap does not apply to it.  A
+        MoE row says so in capabilities['moe'] once measured, and in its
+        name ('... 35B-A3B MoE') before."""
         for e in llm_entries:
+            if (e.capabilities or {}).get('moe') or 'moe' in (e.name or '').lower():
+                continue
             assert e.vram_gb <= 24.0, f"{e.id} needs {e.vram_gb}GB VRAM — too large for prosumer GPU"
 
     def test_quality_score_bounded(self, llm_entries):
