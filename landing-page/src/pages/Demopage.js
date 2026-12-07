@@ -5056,7 +5056,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               autonomous_creation: turnAgent?.autonomous_creation || false,
               image_url: userImage || null,
               file_url: fileUrl || null,
-              preferred_lang: localStorage.getItem('hart_language') || 'en',
+              // The language saved on this browser, or none: HARTOS then uses the
+              // language chosen in this agent, else the device's (#348).
+              preferred_lang: localStorage.getItem('hart_language') || undefined,
               // Local | Hybrid | Hive from the toggle: a Hive turn runs here
               // first and escalates (HARTOS speculative_dispatcher).
               intelligence_preference: intelligencePreference,

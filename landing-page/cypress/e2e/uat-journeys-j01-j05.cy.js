@@ -107,18 +107,36 @@ describe('J02: guest chat — draft-first dispatcher routing', () => {
     cy.contains('Hi there!').should('exist');
   });
 
-  it('sends the preferred_lang header on /chat so draft gate can cohort-classify', () => {
+  it('sends the language this browser saved on /chat so draft gate can cohort-classify', () => {
     cy.intercept('POST', '**/chat', (req) => {
-      // Assert the body carries preferred_lang — the draft dispatcher
-      // needs it to decide whether to skip the 0.8B for non-Latin langs.
-      expect(req.body).to.have.property('preferred_lang');
+      // The language saved on this browser travels with the turn; the
+      // draft dispatcher reads it to decide whether to skip the 0.8B for
+      // non-Latin langs (J03's pattern sets the key the same way).
+      expect(req.body.preferred_lang).to.eq('en');
       req.reply({statusCode: 200, body: {text: 'ok', source: 'local'}});
     }).as('chatTurn');
 
     cy.visit('/local', {failOnStatusCode: false});
     cy.contains(/chat|say something|type a message/i, {timeout: 10000});
+    cy.window().then((win) => win.localStorage.setItem('hart_language', 'en'));
     cy.get('textarea, input[type="text"]').first().type('test{enter}', {force: true});
     cy.wait('@chatTurn');
+  });
+
+  it('sends no preferred_lang from a browser that saved none, so HARTOS decides (#348)', () => {
+    cy.intercept('POST', '**/chat', (req) => {
+      // HARTOS then uses the language chosen for this person in this
+      // agent, else the device's: a made-up 'en' here would outrank the
+      // device's language.
+      expect(req.body).not.to.have.property('preferred_lang');
+      req.reply({statusCode: 200, body: {text: 'ok', source: 'local'}});
+    }).as('chatFresh');
+
+    cy.visit('/local', {failOnStatusCode: false});
+    cy.contains(/chat|say something|type a message/i, {timeout: 10000});
+    cy.window().then((win) => win.localStorage.removeItem('hart_language'));
+    cy.get('textarea, input[type="text"]').first().type('test{enter}', {force: true});
+    cy.wait('@chatFresh');
   });
 });
 
