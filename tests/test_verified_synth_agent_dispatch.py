@@ -95,6 +95,34 @@ def test_surface_backend_exception_dispatches_to_handle_exception():
     )
 
 
+def test_the_hint_never_sends_the_agent_to_a_file_it_cannot_open(tmp_path):
+    """Owner 12-06: "agent heal piper is asking to choose files why".  The
+    self-heal goal has no owner on the node, so goal_files refuses it every
+    file; told to "Read the per-backend .err sidecar", its agent asked the
+    owner to pick the file (4 of 8 cards).  The traceback, causes included,
+    is in the goal's own text (core.error_advice), and the hint says so."""
+    from tts import verified_synth
+    captured = {}
+    fake_ea = MagicMock()
+    fake_ea.handle_exception = lambda exc, **k: captured.update(k)
+
+    with patch.dict(sys.modules, {'core.error_advice': fake_ea}), \
+            patch.object(verified_synth, '_backend_err_log_path',
+                         return_value=str(tmp_path / 'tts_kokoro.err')):
+        try:
+            raise RuntimeError('kokoro: kokoro worker startup failed')
+        except RuntimeError as e:
+            verified_synth._surface_backend_exception('kokoro', e, language='ta')
+
+    # The line's language rides on the goal, so a line in another language
+    # does not close it (core.error_advice.report_recovery).
+    assert captured['context']['language'] == 'ta'
+    hint = captured['context']['remediation_hint']
+    assert 'Read the per-backend .err sidecar' not in hint
+    assert "in this goal's text" in hint
+    assert 'never ask the person' in hint
+
+
 def test_surface_backend_exception_swallows_handle_exception_failure():
     """If handle_exception itself raises (import failure, GoalManager
     blew up, etc.), _surface_backend_exception must STILL not raise —
