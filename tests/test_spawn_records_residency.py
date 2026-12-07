@@ -22,6 +22,7 @@ wrong number durably.
 
     python -m pytest tests/test_spawn_records_residency.py -q
 """
+import ntpath
 import os
 import sys
 
@@ -166,8 +167,10 @@ class TestTheRecordIsKeyedByFile:
         entry = c.get_by_weight_file(spawn_path)
         assert entry is not None and entry.id == 'tiel'
 
+        # ntpath: this is a Windows spawn path, split as Windows splits it.
+        # os.path on Linux and macOS leaves it whole (CI run 47710153497).
         c.record_residency(entry.id, vram_gb=2.87,
-                           weight_file=os.path.basename(spawn_path))
+                           weight_file=ntpath.basename(spawn_path))
         assert c.residency('tiel')['vram_gb'] == 2.87
 
     def test_no_single_owner_means_no_record(self):

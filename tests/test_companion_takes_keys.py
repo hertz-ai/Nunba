@@ -368,6 +368,13 @@ def test_a_hide_on_the_window_thread_during_a_take_does_not_hang(desk, caplog):
             assert took == [True], 'the take did not finish'
             assert d.stalled == [], 'the take waited on a UI thread stuck on the lock'
             assert on_ui == [False], 'the UI thread did not hand its release over'
+            # The handed-over release restyles, moves the foreground and only
+            # then logs, on its own worker: wait for that worker, not for the
+            # window's state, before reading the log.  Windows CI run
+            # 47710153497 read it between the move and the line.
+            for worker in [t for t in threading.enumerate()
+                           if t.name == 'floating-window-keys']:
+                worker.join(5)
             assert _settles(lambda: d.styles[COMPANION] == LIVE_STYLE and d.front == CHROME), \
                 (hex(d.styles[COMPANION]), d.front)
         assert 'finishing on a worker thread' in caplog.text
