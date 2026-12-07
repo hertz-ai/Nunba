@@ -187,6 +187,16 @@ class _AgentPipelineTestBase(unittest.TestCase):
         self._hie = _hie
         self._orig_hie_prompts = _hie.PROMPTS_DIR
         _hie.PROMPTS_DIR = self.temp_dir
+        # PROMPTS_DIR is read once at import from the recipe folder's
+        # resolver, and /chat's recipe check (_flow_recipe_exists) calls the
+        # resolver again on every turn.  With only PROMPTS_DIR redirected,
+        # that check looked in the real recipe folder, never saw the
+        # recipes these tests write, and routed their reuse turns into
+        # creation.
+        self._recipe_dir_patcher = patch(
+            'core.platform_paths.get_recipe_prompts_dir',
+            return_value=self.temp_dir)
+        self._recipe_dir_patcher.start()
         _ensure_recipe_mocks(self.lgapi)
         _reset_state(self.lgapi, self.temp_dir)
         # Patch recipe/chat_agent in hart_intelligence_entry (where chat() is defined).
@@ -202,6 +212,7 @@ class _AgentPipelineTestBase(unittest.TestCase):
     def tearDown(self):
         self._recipe_patcher.stop()
         self._chat_agent_patcher.stop()
+        self._recipe_dir_patcher.stop()
         import hart_intelligence_entry as _hie
         _hie.PROMPTS_DIR = self._orig_hie_prompts
         self.lgapi.PROMPTS_DIR = self._orig_prompts
@@ -260,13 +271,15 @@ class TestAgentPipelineCreation(_AgentPipelineTestBase):
         self.assertEqual(r2.get('Agent_status'), 'Creation Mode')
 
     # ------------------------------------------------------------------
-    # Test 3: Completed gather_info → Review Mode + JSON saved
+    # Test 3: Completed gather_info → config shown → "yes" → Review Mode
     # ------------------------------------------------------------------
     @patch(MOCK_POOLED_POST, return_value=MagicMock(status_code=200))
     @patch(MOCK_POOLED_GET, side_effect=Exception("DB unavailable"))
     @patch(MOCK_GATHER)
     def test_creation_to_review_transition(self, mock_gather, _, __):
-        """Completed gather_info should save JSON and enter Review Mode."""
+        """A config completed before any review was shown is shown to the
+        person, and saved only when they answer it with a plain yes
+        (HARTOS #205): then Review Mode, with the JSON saved."""
         completed_config = {
             'status': 'completed',
             'name': 'FitBot',
@@ -287,9 +300,20 @@ class TestAgentPipelineCreation(_AgentPipelineTestBase):
         result = _chat(self.client, 'Create a fitness agent',
                        prompt_id='99003', create_agent=True)
 
-        self.assertEqual(result.get('Agent_status'), 'Review Mode')
-
+        self.assertEqual(result.get('Agent_status'), 'Creation Mode')
+        self.assertIn('Track workout', result.get('response', ''))
         json_path = os.path.join(self.temp_dir, '99003.json')
+        self.assertFalse(os.path.isfile(json_path),
+                         "Saved before the person confirmed the config")
+
+        asked = mock_gather.call_count
+        result = _chat(self.client, 'yes',
+                       prompt_id='99003', create_agent=True)
+
+        self.assertEqual(result.get('Agent_status'), 'Review Mode')
+        self.assertEqual(mock_gather.call_count, asked,
+                         "A plain yes builds the config shown; the model "
+                         "is not asked again")
         self.assertTrue(os.path.isfile(json_path),
                         f"Agent config not saved at {json_path}")
 
@@ -400,12 +424,16 @@ class TestAgentPipelineForceComplete(_AgentPipelineTestBase):
         self.assertTrue(os.path.isfile(json_path))
         with open(json_path) as f:
             salvaged = json.load(f)
-        self.assertEqual(salvaged['status'], 'completed')
-        # Verify actions are proper dicts (HIGH bug fix)
+        # A salvage stub is a creation that failed, so it is saved 'pending',
+        # never 'completed' (HARTOS 4ac26248d, #718).
+        self.assertEqual(salvaged['status'], 'pending')
+        # Its step is plain text, like every real config's: a dict step was
+        # printed verbatim to the person (HARTOS ff160f057).
         for flow in salvaged['flows']:
             for action in flow['actions']:
-                self.assertIsInstance(action, dict,
-                                     f"Salvaged action must be dict: {action}")
+                self.assertIsInstance(action, str,
+                                      f"Salvaged action must be text: {action}")
+                self.assertTrue(action.strip())
 
 
 # ===================================================================
@@ -440,17 +468,20 @@ class TestAgentPipelineReview(_AgentPipelineTestBase):
         return config
 
     # ------------------------------------------------------------------
-    # Test 7: JSON exists + no recipe → Review Mode
+    # Test 7: JSON exists + no recipe → the build resumes (Creation Mode)
     # ------------------------------------------------------------------
     def test_routing_json_exists_no_recipe(self):
-        """With agent JSON but no recipe, should enter Review Mode."""
+        """With agent JSON but no recipe, a turn that does not ask to create
+        resumes the unfinished build in recipe() and says Creation Mode
+        (HARTOS: a config with no flow recipe is creation not yet done)."""
         self._create_agent_json('99010')
 
         with patch.object(self._hie, 'recipe',
-                          return_value='Reviewing action 1'):
+                          return_value='Reviewing action 1') as mock_recipe:
             result = _chat(self.client, 'Review this agent',
                            prompt_id='99010')
-        self.assertEqual(result.get('Agent_status'), 'Review Mode')
+        self.assertEqual(result.get('Agent_status'), 'Creation Mode')
+        mock_recipe.assert_called_once()
 
     # ------------------------------------------------------------------
     # Test 8: recipe() → 'Agent Created Successfully' → completed
@@ -560,16 +591,18 @@ class TestAgentPipelineFileRouting(_AgentPipelineTestBase):
         return config
 
     # ------------------------------------------------------------------
-    # Test 11: JSON exists + no recipe → Review Mode
+    # Test 11: JSON exists + no recipe → the build resumes (recipe called)
     # ------------------------------------------------------------------
     def test_json_no_recipe_routes_to_review(self):
-        """JSON exists but no recipe → review mode (recipe called)."""
+        """JSON exists but no recipe → the unfinished build resumes in
+        recipe(), in Creation Mode (as in test 7)."""
         self._write_agent_files('99030', with_recipe=False)
 
         with patch.object(self._hie, 'recipe',
-                          return_value='Reviewing flow_0'):
+                          return_value='Reviewing flow_0') as mock_recipe:
             result = _chat(self.client, 'Review', prompt_id='99030')
-        self.assertEqual(result.get('Agent_status'), 'Review Mode')
+        self.assertEqual(result.get('Agent_status'), 'Creation Mode')
+        mock_recipe.assert_called_once()
 
     # ------------------------------------------------------------------
     # Test 12: JSON + partial recipes → Review (create missing recipe)
@@ -836,24 +869,34 @@ class TestAgentPipelineEndToEnd(_AgentPipelineTestBase):
         mock_gather.return_value = json.dumps(completed_config)
         r3 = _chat(self.client, 'Italian and Indian cuisine',
                     prompt_id=prompt_id, create_agent=True)
-        self.assertEqual(r3['Agent_status'], 'Review Mode',
-                         "Step 3: Should transition to Review Mode")
+        self.assertEqual(r3['Agent_status'], 'Creation Mode',
+                         "Step 3: the completed config is shown first")
+        self.assertIn('Find recipe', r3.get('response', ''))
 
         json_path = os.path.join(self.temp_dir, f'{prompt_id}.json')
+        self.assertFalse(os.path.isfile(json_path))
+
+        # === Step 3b: The person confirms the config shown ===
+        r3b = _chat(self.client, 'yes',
+                     prompt_id=prompt_id, create_agent=True)
+        self.assertEqual(r3b['Agent_status'], 'Review Mode',
+                         "Step 3b: Should transition to Review Mode")
         self.assertTrue(os.path.isfile(json_path))
 
         # === Step 4: Review phase ===
+        # The page keeps create_agent on every turn until the agent is
+        # completed (Demopage.js, turnAgent.create_agent).
         with patch.object(self._hie, 'recipe',
                           return_value='Reviewing: Find recipe'):
             r4 = _chat(self.client, 'Yes, review it',
-                        prompt_id=prompt_id)
+                        prompt_id=prompt_id, create_agent=True)
         self.assertEqual(r4['Agent_status'], 'Review Mode')
 
         # === Step 5: Recipe completes ===
         with patch.object(self._hie, 'recipe',
                           return_value='Agent Created Successfully'):
             r5 = _chat(self.client, 'Approve all',
-                        prompt_id=prompt_id)
+                        prompt_id=prompt_id, create_agent=True)
         self.assertEqual(r5['Agent_status'], 'completed')
 
         # === Step 6: Reuse after restart ===
@@ -895,6 +938,12 @@ class TestAgentPipelineEndToEnd(_AgentPipelineTestBase):
         mock_gather.return_value = json.dumps(list_response)
 
         result = _chat(self.client, 'Create list handler',
+                       prompt_id='77002', create_agent=True)
+        # The completed dict is the config shown to the person (#205).
+        self.assertEqual(result.get('Agent_status'), 'Creation Mode')
+        self.assertIn('ListBot', result.get('response', ''))
+
+        result = _chat(self.client, 'yes',
                        prompt_id='77002', create_agent=True)
         self.assertEqual(result.get('Agent_status'), 'Review Mode')
 
