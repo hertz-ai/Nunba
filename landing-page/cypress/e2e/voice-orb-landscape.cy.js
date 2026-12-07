@@ -68,6 +68,53 @@ const stub = () => {
   cy.intercept('GET', '**/backend/health', {statusCode: 200, body: {status: 'ok'}});
 };
 
+/** The biggest canvas on the page; the orb, once the page shows it. */
+const largestCanvas = ($c) => {
+  let el = null;
+  $c.each((_i, n) => {
+    const r = n.getBoundingClientRect();
+    if (!el || r.width * r.height >
+        el.getBoundingClientRect().width * el.getBoundingClientRect().height) el = n;
+  });
+  return el;
+};
+
+/**
+ * Open the page in audio mode the way a person does, then wait for the orb.
+ *
+ * Seeding 'nunba_media_mode' does not decide the mode any more: since
+ * ced220c0 (2026-11-27) the agent the page opens decides it
+ * (utils/agentMediaMode: a face agent opens in video).  Measured 2026-12-07
+ * on the build of 621236ec, timing every canvas: the page opens in the seeded
+ * audio mode (orb A), switches to video for its placeholder agent "Hevolve"
+ * (prompt 54 has a teacher_avatar_id), and then either stays there (no orb at
+ * all) or goes back to audio when the local agent arrives, mounting a NEW orb
+ * canvas that is blank for its first 110-320 ms.  Meanwhile the biggest
+ * canvas is the 67 px orb in ProactiveConciergeCard.  So a read as soon as a
+ * canvas exists measured that small orb (CI 2026-12-02: "painted orb spans
+ * 70px of a 134px canvas") or the blank new one (CI 2026-12-04, run
+ * 47336156176: "nothing was painted").
+ *
+ * So: wait for Agent.js's opening hero to fade (the page has chosen its
+ * agent), choose Audio Only in the display-mode menu, and wait until the
+ * orb has painted a frame before anything is measured.
+ */
+const openInAudioMode = () => {
+  cy.get('#hero-section', {timeout: 20000}).should(($h) => {
+    const opacity = $h[0].ownerDocument.defaultView.getComputedStyle($h[0]).opacity;
+    expect(opacity, 'the opening hero has faded out').to.eq('0');
+  });
+  cy.get('select[aria-label="Display mode"]').select('audio');
+  cy.get('canvas', {timeout: 10000}).should(($c) => {
+    const el = largestCanvas($c);
+    const {width: w, height: h} = el;
+    const data = el.getContext('2d').getImageData(0, 0, w, h).data;
+    let any = false;
+    for (let i = 3; i < data.length && !any; i += 4) any = data[i] > 40;
+    expect(any, 'the orb has painted a frame').to.be.true;
+  });
+};
+
 describe('#592 voice orb fills the media column in landscape', () => {
   beforeEach(() => {
     stub();
@@ -112,15 +159,12 @@ describe('#592 voice orb fills the media column in landscape', () => {
   it('renders the orb canvas at a usable fraction of the viewport', () => {
     // The orb is a <canvas> inside the media column.
     cy.get('canvas', {timeout: 20000}).should('exist');
+    openInAudioMode();
     assertLiveBundle();
 
     cy.get('canvas').then(($c) => {
       // Pick the largest canvas — other canvases (charts) may exist.
-      let best = null;
-      $c.each((_i, el) => {
-        const r = el.getBoundingClientRect();
-        if (!best || r.width * r.height > best.width * best.height) best = r;
-      });
+      const best = largestCanvas($c).getBoundingClientRect();
 
       const report = {
         viewport: {w: W, h: H},
@@ -183,15 +227,11 @@ describe('#592 voice orb fills the media column in landscape', () => {
    */
   it('#617a the painted orb — not just its canvas — fills the column', () => {
     cy.get('canvas', {timeout: 20000}).should('exist');
+    openInAudioMode();
     assertLiveBundle();
 
     cy.get('canvas').then(($c) => {
-      let el = null;
-      $c.each((_i, n) => {
-        const r = n.getBoundingClientRect();
-        if (!el || r.width * r.height >
-            el.getBoundingClientRect().width * el.getBoundingClientRect().height) el = n;
-      });
+      const el = largestCanvas($c);
 
       const w = el.width, h = el.height;          // backing store
       const ctx = el.getContext('2d');
