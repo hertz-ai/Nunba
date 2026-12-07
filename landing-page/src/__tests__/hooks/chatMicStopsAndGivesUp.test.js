@@ -25,7 +25,7 @@ const fs = require('fs');
 const path = require('path');
 
 const {
-  openSttLink, sttConfigMessage, micTurnText, MIC_STOPPED_CUE, STT_RECONNECT_DELAYS_MS,
+  openSttLink, sttConfigMessage, micOf, micTurnText, MIC_STOPPED_CUE, STT_RECONNECT_DELAYS_MS,
   agentVoiceTailMs, hearsAgentVoice,
 } = require('../../hooks/useSpeechRecognition');
 
@@ -87,7 +87,7 @@ function fakeAudio() {
 
 const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
   'notAddressed', 'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
-  'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
+  'micOf', 'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
   'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
 
 // The page's state, stubbed; `start()` runs the page's own function.
@@ -118,6 +118,7 @@ function chatPage({userId = '42'} = {}) {
       how && typeof how.text === 'string' ? how.text : page.composer[page.composer.length - 1])},
     openSttLink,
     sttConfigMessage,
+    micOf,
     recognitionRef: page.recognitionRef,
     setIsRecording: (v) => page.recording.push(v),
     micBusyRef: page.micBusyRef,

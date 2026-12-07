@@ -20,8 +20,7 @@ voice nobody has checked is tried as before (review rv_db95).
 """
 import pytest
 
-from tests.test_one_failure_does_not_silence_a_voice_that_works import (  # noqa: F401
-    world)
+from tests.test_one_failure_does_not_silence_a_voice_that_works import world  # noqa: F401
 
 
 def _two_voices(world, monkeypatch):

@@ -234,6 +234,19 @@ describe('trailCheckChip', () => {
     expect(chip.label).toBe('Whole trail on this node: partly checked (5,000 event-log entries)');
     expect(chip.color).toBe('#FF9800');
   });
+
+  /* Review of HARTOS ea7a343bc (rv_ea7a F1): HARTOS now reports a list of
+   * closed days it could not read (manifest_unreadable), and the title still
+   * called the trail intact, so a deleted day file would not show. */
+  it('names a list of closed days the node could not read, never intact', () => {
+    const chip = trailCheckChip({state: 'done', ok: false, segments: [day], missing: [],
+      manifest_unreadable: 'PermissionError',
+      event_log: {ok: true, reason: 'Chain valid (1005 entries)', checked: 1005, total: 1005}});
+    expect(chip.color).toBe('#FF9800');
+    expect(chip.title).toContain('The list of closed days could not be read '
+      + '(PermissionError), so a deleted day would not show.');
+    expect(chip.title).not.toContain('intact');
+  });
 });
 
 describe('a security event line', () => {

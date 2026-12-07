@@ -63,6 +63,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -427,6 +428,188 @@ def _venv_log_path(backend: str) -> Path:
 _NO_PATH_SCAN = "--no-warn-script-location"
 
 
+def _pip_in_venv(pyexe, pip_args: list, timeout: float, si, cf):
+    """Run ``<venv python> -m pip <pip_args>`` with a hard timeout.
+
+    Returns the CompletedProcess, or None when it timed out.  On a timeout
+    the WHOLE process tree is reaped: a plain kill would leave a grandchild
+    (a wheel build) holding the pipes, and communicate() would hang forever,
+    the freeze that broke auto-setup.
+    """
+    proc = subprocess.Popen(
+        [str(pyexe), "-m", "pip", *pip_args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        startupinfo=si,
+        creationflags=cf or 0,
+        # POSIX: own session so the whole tree can be signalled.
+        start_new_session=(sys.platform != "win32"),
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_proc_tree(proc)
+        try:
+            proc.communicate(timeout=15)
+        except Exception:
+            pass
+        return None
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+# ── The torch build this machine's GPU runs ──────────────────────────
+#
+# An engine's packages come from PyPI, where torch is the CPU build.  Measured
+# 2026-12-04: chatterbox_turbo 2.6.0+cpu, f5_tts 2.15.0+cpu, kokoro 2.14.1+cpu,
+# and F5 raised "Torch not compiled with CUDA enabled".  So after the packages,
+# the setup installs the build of the SAME torch version that this GPU runs
+# (package_installer.gpu_torch_builds, the choice the main interpreter's CUDA
+# install also asks) by its listed wheel URL, and checks
+# torch.cuda.is_available() in the venv.  Any failure puts that version's CPU
+# build back, so a voice that works keeps working.  A venv changes only when
+# its setup runs install_into_venv; nothing does this at boot.
+
+_TORCH_COMPANIONS = ("torchaudio", "torchvision")
+
+_CUDA_CHECK = ("import sys, torch; "
+               "sys.exit(0 if torch.cuda.is_available() else 3)")
+
+# A venv's site-packages -> ((mtime_ns, size) of its torch/version.py, build).
+_TORCH_BUILD_SEEN: dict = {}
+
+
+def gpu_engine_on_cpu_torch(engine: str) -> bool:
+    """True when the HARTOS engine registry runs ``engine`` (a registry engine
+    id: 'kokoro', 'f5_tts') on the GPU (device GPU_PREFERRED or GPU_ONLY) and
+    its own venv holds the CPU torch build: it then runs on the CPU whatever
+    room the GPU has, until _swap_in_gpu_torch gives it the GPU build.
+
+    The one predicate for that state (owner 2026-12-06: kokoro on 2.14.1+cpu
+    spoke English at a mean of 9.9 s a line; "realtime ... take more priority
+    than ladder won engine working via CPU", "all following existing framework
+    not a new design"): tts_engine's ladder order puts such a voice after the
+    voices that run as they are.  The build is read as _swap_in_gpu_torch
+    reads it (package_installer.get_torch_variant on the venv's
+    site-packages), once per venv and again only when its torch/version.py
+    changes, as a swap or an install rewrites it: a call costs the few stats
+    that find the venv and that file.  A CPU_ONLY engine (CPU torch is its own build),
+    one with no venv or no torch, or anything that cannot be read answers
+    False."""
+    try:
+        from integrations.channels.media.tts_router import ENGINE_REGISTRY, TTSDevice
+        spec = ENGINE_REGISTRY.get(engine)
+        if spec is None or spec.device not in (TTSDevice.GPU_PREFERRED, TTSDevice.GPU_ONLY):
+            return False
+        from core.venv_paths import venv_site_packages
+        site = venv_site_packages(engine)
+        try:
+            st = os.stat(os.path.join(site, "torch", "version.py"))
+        except OSError:
+            return False  # no venv of its own, or no torch in it
+        stamp = (st.st_mtime_ns, st.st_size)
+        seen = _TORCH_BUILD_SEEN.get(site)
+        if seen is None or seen[0] != stamp:
+            from tts import package_installer as pi
+            seen = (stamp, pi.get_torch_variant(site))
+            _TORCH_BUILD_SEEN[site] = seen
+        return seen[1] == "cpu"
+    except Exception:
+        return False
+
+
+def _swap_in_gpu_torch(backend: str, pyexe, log_f, si, cf, timeout: float) -> None:
+    """Swap the venv's CPU torch for the build of the same version this GPU
+    runs (see above).  Never raises and never fails the install.
+
+    Companions (torchaudio, torchvision) are swapped with it only when their
+    exact installed version is listed for the same build; otherwise torch
+    goes alone.  Room: the download plus the installed files of everything
+    swapped may be at most half of the free space, on the venv's drive and on
+    pip's temp drive, measured just before.  Says what it did in one INFO line.
+    """
+    def say(text):
+        logger.info("%s", text)
+        log_f.write(f"-- {text}\n")
+        log_f.flush()
+
+    try:
+        from core import platform_paths
+        from core.venv_paths import venv_site_packages
+
+        from tts import package_installer as pi
+        site = venv_site_packages(backend)
+        if pi.get_torch_variant(site) != "cpu":
+            return                      # no torch here, or not the CPU build
+        if pi._gpu_kind() is None:
+            return                      # no GPU to run another build
+        installed = {p: pi._version_py(site, p) for p in ("torch",) + _TORCH_COMPANIONS}
+        version = installed["torch"].split("+")[0]
+        listed = pi.torch_index_builds("torch", version)
+        builds = pi.gpu_torch_builds("torch", version, listed=listed)
+        cpu_url = listed.get("cpu")
+        if not builds or not cpu_url:
+            say(f"venv {backend!r} keeps torch {installed['torch']}: "
+                + ("no build of it that this GPU runs is listed" if not builds
+                   else "its CPU build is not listed, so there is no way back"))
+            return
+        build, torch_url = builds[0]
+        swap = {"torch": (torch_url, cpu_url)}
+        for comp in _TORCH_COMPANIONS:
+            if not installed.get(comp):
+                continue
+            comp_listed = pi.torch_index_builds(comp, installed[comp].split("+")[0])
+            if comp_listed.get(build) and comp_listed.get("cpu"):
+                swap[comp] = (comp_listed[build], comp_listed["cpu"])
+        names = " + ".join(f"{p} {installed[p]}" for p in swap)
+
+        need = sum(sum(pi.wheel_sizes(gpu_url)) for gpu_url, _cpu in swap.values())
+        free = min(platform_paths.free_bytes(site),
+                   platform_paths.free_bytes(tempfile.gettempdir()))
+        if need > free / 2:
+            say(f"venv {backend!r} keeps {names}: the {build} build needs "
+                f"{need / 1e9:.1f} GB at its worst moment, more than half of "
+                f"the {free / 1e9:.1f} GB free")
+            return
+
+        pip_args = ["install", _NO_PATH_SCAN, "--force-reinstall", "--no-deps",
+                    "--no-cache-dir"]
+        log_f.write(f"-- GPU torch: {names} -> {build}\n")
+        r = _pip_in_venv(pyexe, pip_args + [g for g, _c in swap.values()],
+                         timeout, si, cf)
+        if r is not None:
+            log_f.write((r.stdout or "") + (r.stderr or ""))
+        if r is None:
+            why = f"pip timed out after {timeout}s"
+        elif r.returncode != 0:
+            why = f"pip failed (rc={r.returncode})"
+        else:
+            try:
+                rc, _out, err = invoke_in_venv(backend, "torch", [],
+                                               timeout=_IMPORT_PROBE_TIMEOUT,
+                                               code=_CUDA_CHECK)
+            except Exception as exc:  # noqa: BLE001 -- a check that cannot run failed
+                rc, err = -1, f"{type(exc).__name__}: {exc}"
+            if rc == 0:
+                say(f"venv {backend!r}: {names} swapped for the {build} build; "
+                    f"CUDA is available in the venv")
+                return
+            why = f"CUDA was not available in the venv (rc={rc}: {(err or '')[-200:]!r})"
+
+        back = _pip_in_venv(pyexe, pip_args + [c for _g, c in swap.values()],
+                            timeout, si, cf)
+        if back is not None:
+            log_f.write((back.stdout or "") + (back.stderr or ""))
+        restored = ("put back" if back is not None and back.returncode == 0
+                    else "NOT put back (" + ("timed out" if back is None
+                                            else f"rc={back.returncode}") + ")")
+        say(f"venv {backend!r} keeps the CPU build of {names}: tried {build}, "
+            f"{why}; CPU build {restored}")
+    except Exception as exc:  # noqa: BLE001 -- the voice's install goes on
+        say(f"venv {backend!r}: GPU torch build not tried "
+            f"({type(exc).__name__}: {exc}); its torch is unchanged")
+
+
 def install_into_venv(
     backend: str,
     packages: list[str],
@@ -443,6 +626,10 @@ def install_into_venv(
 
     The per-package timeout defaults to 30 minutes because parler-tts
     and torch are 2GB+ downloads on slow mirrors.
+
+    When the packages bring a CPU torch and this machine has a GPU, the
+    same torch version's GPU build is swapped in before the import check
+    (_swap_in_gpu_torch); any failure there keeps the CPU build.
     """
     _validate_backend_name(backend)
     if not packages:
@@ -557,29 +744,9 @@ def install_into_venv(
             log_f.flush()
             r = None
             for attempt in range(1, _MAX_PIP_ATTEMPTS + 1):
-                proc = subprocess.Popen(
-                    [str(pyexe), "-m", "pip", "install", _NO_PATH_SCAN, pkg],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    startupinfo=si,
-                    creationflags=cf or 0,
-                    # POSIX: own session so the whole tree can be signalled.
-                    start_new_session=(sys.platform != "win32"),
-                )
-                try:
-                    out, err = proc.communicate(timeout=timeout_per_package)
-                    r = subprocess.CompletedProcess(
-                        proc.args, proc.returncode, out, err)
-                except subprocess.TimeoutExpired:
-                    # Reap the WHOLE tree. A plain kill would leave a grandchild
-                    # (wheel build) holding the pipes, and communicate() would
-                    # hang here forever — the freeze that broke auto-setup.
-                    _kill_proc_tree(proc)
-                    try:
-                        proc.communicate(timeout=15)
-                    except Exception:
-                        pass
+                r = _pip_in_venv(pyexe, ["install", _NO_PATH_SCAN, pkg],
+                                 timeout_per_package, si, cf)
+                if r is None:
                     msg = f"pip install {pkg!r} timed out after {timeout_per_package}s"
                     log_f.write(msg + "\n")
                     return False, msg
@@ -605,6 +772,10 @@ def install_into_venv(
                     f"rc={getattr(r, 'returncode', '?')} "
                     f"tail={(getattr(r, 'stderr', '') or '')[-400:]!r}"
                 )
+
+        # The torch build this GPU runs, before the import check below so
+        # that check covers the torch the voice will load.
+        _swap_in_gpu_torch(backend, pyexe, log_f, si, cf, timeout_per_package)
 
         # Verify importability inside the venv. For each pip spec, strip
         # to the import name and try `python -c "import <name>"`.
@@ -729,6 +900,7 @@ def invoke_in_venv(
     args: list[str],
     timeout: int = 120,
     _probe_mode: bool = False,
+    code: str | None = None,
 ) -> tuple[int, str, str]:
     """Run ``python -m <module> <args>`` inside the backend venv.
 
@@ -738,12 +910,15 @@ def invoke_in_venv(
 
     When ``_probe_mode`` is True, runs ``python -c "import <module>"``
     instead (used by install_into_venv's verify step). Keeps the
-    import-probe contract DRY across callers.
+    import-probe contract DRY across callers.  When ``code`` is given,
+    runs ``python -c <code>`` (install_into_venv's CUDA check of torch).
     """
     _validate_backend_name(backend)
     pyexe = ensure_venv(backend)
 
-    if _probe_mode:
+    if code is not None:
+        cmd = [str(pyexe), "-c", code]
+    elif _probe_mode:
         cmd = [str(pyexe), "-c", f"import {module}"]
     else:
         cmd = [str(pyexe), "-u", "-m", module, *args]
