@@ -55,6 +55,18 @@ MIN_LLAMACPP_BUILD_QWEN35 = 9180
 #: silently drops a new row's runtime configuration.
 QWEN35_RUNTIME_FAMILY = 'qwen3.5'
 
+#: Minimum llama.cpp build for the Qwen4 preset: b12969 (PR #33626, 2026-12-03)
+#: is the first build that loads its architecture, and the engram it ships needs
+#: --ple (PR #31185).  HARTOS's model_catalog.ENGRAM_MIN_LLAMACPP_BUILD names the
+#: same build when a binary lacks --ple; this module keeps its own copy because it
+#: does not import HARTOS at import time (ModelPreset.size_bytes says why).
+MIN_LLAMACPP_BUILD_QWEN4 = 12969
+
+#: The runtime family of the Qwen4 presets: the VRAM-aware context sizing the
+#: Qwen3.5 family gets, and its own model card's sampling
+#: (llama_config.RUNTIME_FAMILY_SAMPLING).
+QWEN4_RUNTIME_FAMILY = 'qwen4'
+
 
 class ModelPreset:
     """Model configuration presets.
@@ -74,7 +86,10 @@ class ModelPreset:
                  mmproj_source_file: str | None = None,
                  min_build: int | None = None,
                  runtime_family: str | None = None,
-                 size_bytes: int | None = None):
+                 size_bytes: int | None = None,
+                 source_file: str | None = None,
+                 engram_file: str | None = None,
+                 engram_source_file: str | None = None):
         self.display_name = display_name
         self.repo_id = repo_id
         self.file_name = file_name
@@ -90,6 +105,15 @@ class ModelPreset:
         self.mmproj_source_file = mmproj_source_file or mmproj_file  # HF name (usually mmproj-F16.gguf)
         self.min_build = min_build
         self.runtime_family = runtime_family    # e.g. QWEN35_RUNTIME_FAMILY; None = generic llama.cpp
+        # Where the weights sit in the HF repo when not at its root (a split
+        # quant's first shard in its quant folder).  The local name stays
+        # file_name, a basename, as mmproj_source_file / mmproj_file do.
+        self.source_file = source_file or file_name
+        # The engram n-gram table: a companion file like the projector, the
+        # second shard of a model like Qwen4-35B-A3B.  engram_file is the
+        # model-specific local name, engram_source_file the repo's path.
+        self.engram_file = engram_file
+        self.engram_source_file = engram_source_file or engram_file
 
     @property
     def size_bytes(self) -> int:
@@ -396,6 +420,29 @@ MODEL_PRESETS = [
         mmproj_source_file="mmproj-BF16.gguf",
         min_build=MIN_LLAMACPP_BUILD_QWEN35,
         runtime_family=QWEN35_RUNTIME_FAMILY,
+    ),
+    # Qwen4-35B-A3B, unsloth's UD-Q3_K_XL (owner 2026-12-04: "start supporting
+    # qwen4 35B A3B via quant within 5GB VRAM"; a fixed preset).  A 35B
+    # mixture of experts, 3B active, whose experts go to system RAM on a card
+    # short of the whole file (HARTOS model_catalog.moe_offload_args).  unsloth
+    # ships the quant as two shards in its UD-Q3_K_XL/ folder: the weights
+    # (source_file) and the engram n-gram table (engram_source_file), stored
+    # under its own local name and passed at spawn with --ple, kept off the
+    # GPU (HARTOS model_catalog.engram_args).  APPENDED, as above.
+    ModelPreset(
+        "Qwen4-35B-A3B MoE UD-Q3_K_XL",
+        "unsloth/Qwen4-35B-A3B-GGUF",
+        "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        description="35B MoE (active 3B), vision+text, experts in RAM on a small "
+                    "card, engram n-gram table read from disk (llama.cpp b12969+)",
+        has_vision=True,
+        mmproj_file="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_source_file="mmproj-F16.gguf",
+        min_build=MIN_LLAMACPP_BUILD_QWEN4,
+        runtime_family=QWEN4_RUNTIME_FAMILY,
+        source_file="UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        engram_file="engram-Qwen4-35B-A3B-IQ4_NL.gguf",
+        engram_source_file="UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
     ),
 ]
 
@@ -1517,7 +1564,7 @@ class LlamaInstaller:
         return None
 
     def is_model_downloaded(self, preset: ModelPreset) -> bool:
-        """Check if a model (and its mmproj if needed) is fully downloaded"""
+        """Check if a model (and its mmproj and engram if needed) is fully downloaded"""
         if not self._find_file_in_dirs(preset.file_name, min_size=100_000_000):
             return False
 
@@ -1525,6 +1572,10 @@ class LlamaInstaller:
         if preset.has_vision and preset.mmproj_file:
             if not self._find_mmproj_in_dirs(preset):
                 return False
+
+        # Check the engram for a model that ships one (its second shard)
+        if getattr(preset, 'engram_file', None) and not self.get_engram_path(preset):
+            return False
 
         return True
 
@@ -1565,7 +1616,10 @@ class LlamaInstaller:
             # main-model branch match it.  model_path stays the destination.
             if not self._find_file_in_dirs(preset.file_name,
                                            min_size=100_000_000):
-                model_url = f"https://huggingface.co/{preset.repo_id}/resolve/main/{preset.file_name}"
+                # source_file: the weights' path in the repo (a quant folder
+                # for a split model), stored locally as file_name.
+                source = getattr(preset, 'source_file', None) or preset.file_name
+                model_url = f"https://huggingface.co/{preset.repo_id}/resolve/main/{source}"
                 logger.info(f"Downloading model: {preset.display_name}")
 
                 def model_progress(downloaded, total):
@@ -1597,6 +1651,25 @@ class LlamaInstaller:
                                 f"Downloading vision projector... {downloaded_mb}MB / {total_mb}MB")
 
                     self.download_file_with_progress(mmproj_url, mmproj_path, mmproj_progress)
+
+            # Download the engram n-gram table, as the projector is: under its
+            # model-specific local name, from the repo's path, and never when a
+            # whole one is in any models folder (get_engram_path).
+            if getattr(preset, 'engram_file', None) and not self.get_engram_path(preset):
+                engram_path = self.models_dir / preset.engram_file
+                hf_name = preset.engram_source_file or preset.engram_file
+                engram_url = f"https://huggingface.co/{preset.repo_id}/resolve/main/{hf_name}"
+                logger.info(f"Downloading engram n-gram table: {hf_name} -> {preset.engram_file}")
+
+                def engram_progress(downloaded, total):
+                    if progress_callback:
+                        downloaded_mb = downloaded // (1024 * 1024)
+                        total_mb = total // (1024 * 1024)
+                        progress_callback(
+                            downloaded_mb, total_mb,
+                            f"Downloading engram n-gram table... {downloaded_mb}MB / {total_mb}MB")
+
+                self.download_file_with_progress(engram_url, engram_path, engram_progress)
 
             logger.info(f"Model downloaded successfully: {preset.display_name}")
             if progress_callback:
@@ -1703,7 +1776,15 @@ class LlamaInstaller:
             logger.debug(f"Catalog lookup skipped, falling back to filename walk: {e}")
 
         # 2. Legacy filename walk — Nunba + sibling project dirs
-        result = self._find_file_in_dirs(preset.file_name, min_size=min_bytes)
+        return self._find_complete_gguf(preset.file_name, min_bytes)
+
+    def _find_complete_gguf(self, file_name: str, min_bytes: int) -> str | None:
+        """``file_name`` where _find_file_in_dirs finds it with at least
+        ``min_bytes``, when it is a whole GGUF by HARTOS's one rule
+        (model_catalog.gguf_complete); else None.  The weights' walk
+        (get_model_path) and the engram's (get_engram_path) both ask it."""
+        from integrations.service_tools.model_catalog import gguf_complete
+        result = self._find_file_in_dirs(file_name, min_size=min_bytes)
         if result and gguf_complete(result, min_bytes):
             return str(result)
         return None
@@ -1714,6 +1795,28 @@ class LlamaInstaller:
             result = self._find_mmproj_in_dirs(preset)
             return str(result) if result else None
         return None
+
+    def get_engram_path(self, preset: ModelPreset) -> str | None:
+        """Get the full path to a downloaded engram n-gram table (searches
+        Nunba + sibling dirs, as get_mmproj_path does), or None.
+
+        Complete by HARTOS's one rule, as the weights are (get_model_path):
+        at least the share of its registered size (MODEL_WEIGHT_BYTES, keyed
+        by the local name) that gguf_min_bytes asks, and a GGUF.  Without it
+        the model it is the second shard of does not load."""
+        name = getattr(preset, 'engram_file', None)
+        if not name:
+            return None
+        try:
+            from integrations.service_tools.model_catalog import (
+                gguf_min_bytes,
+                model_weight_bytes,
+            )
+        except Exception as e:
+            logger.error(f"No engram file {name} can be vouched complete: "
+                         f"HARTOS's completeness rule is not importable ({e})")
+            return None
+        return self._find_complete_gguf(name, gguf_min_bytes(model_weight_bytes(name)))
 
 
 def install_on_first_run(
