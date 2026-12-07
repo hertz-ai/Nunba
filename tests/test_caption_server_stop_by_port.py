@@ -9,7 +9,8 @@ server (design face_pauses_captions_on_8gb, review rv_facecap item 2).
 
 These drive the REAL stop_caption_server with only the socket table and the
 process handle stubbed.  They need HARTOS (core.resource_governor, the one
-reader of the socket table), the sibling checkout put on the path below.
+reader of the socket table), put on the path below where tests/hartos_root.py
+finds it.
 
     python -m pytest tests/test_caption_server_stop_by_port.py -q
 """
@@ -23,8 +24,10 @@ import pytest
 _NUNBA = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _NUNBA not in sys.path:
     sys.path.insert(0, _NUNBA)
-_HARTOS = os.path.normpath(os.path.join(_NUNBA, '..', 'HARTOS'))
-if os.path.isdir(_HARTOS) and _HARTOS not in sys.path:
+from tests.hartos_root import hartos_root  # noqa: E402
+
+_HARTOS = hartos_root()
+if _HARTOS and _HARTOS not in sys.path:
     sys.path.insert(0, _HARTOS)
 
 psutil = pytest.importorskip('psutil')
