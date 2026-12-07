@@ -211,12 +211,23 @@ def test_a_popen_class_held_since_before_conftest_is_refused_too(handed_to_the_o
     assert isinstance(refusal, OSError), refusal
 
 
+# A command given as ONE string without shell=True is a command line only on
+# Windows, where CreateProcess splits it.  On macOS and Linux it is the path
+# of one program, the whole string, which exists nowhere: the run guard then
+# reads 'tasklist | findstr llama-server' as one program named after
+# llama-server and refuses it, and 'taskkill /F /IM Nunba.exe' as one program
+# with no stop in its name (CI macOS and ubuntu, the #92 run).  Neither starts
+# or stops anything there.  These cases are about Windows command lines.
+_A_WINDOWS_COMMAND_LINE = pytest.mark.skipif(
+    sys.platform != 'win32',
+    reason='one string without shell=True is a command line only on Windows')
+
 OTHER_PROGRAMS = [
     [sys.executable, '-c', 'pass'],
     ['taskkill', '/F', '/IM', 'llama-server.exe'],
     ['nvidia-smi', '--query-gpu=memory.free', '--format=csv'],
     ['git', '-C', os.path.join(_BIN, 'llama-server'), 'status'],
-    'tasklist | findstr llama-server',
+    pytest.param('tasklist | findstr llama-server', marks=_A_WINDOWS_COMMAND_LINE),
     ['my-llama-server-wrapper', '--port', '8082'],
     # a stand-in binary of another name is not llama-server
     ['mock-llama-server', '--port', '8082'],
@@ -225,7 +236,7 @@ OTHER_PROGRAMS = [
     # A shell that only names one.
     ['cmd', '/c', 'taskkill', '/F', '/IM', 'llama-server.exe'],
     ['cmd', '/c', 'tasklist | findstr llama-server'],
-    'cmd /c taskkill /F /IM llama-server.exe',
+    pytest.param('cmd /c taskkill /F /IM llama-server.exe', marks=_A_WINDOWS_COMMAND_LINE),
     ['sh', '-c', 'pkill llama-server; echo done'],
     ['powershell', '-Command', 'Get-Process llama-server'],
     ['bash', 'llama-server-notes.sh'],
@@ -319,7 +330,7 @@ _INSTALLED = 'C:\\Program Files (x86)\\HevolveAI\\Nunba\\Nunba.exe'
 
 TOUCHES_THE_INSTALLED_APP = [
     ['taskkill', '/F', '/IM', 'Nunba.exe'],
-    'taskkill /F /IM Nunba.exe',
+    pytest.param('taskkill /F /IM Nunba.exe', marks=_A_WINDOWS_COMMAND_LINE),
     ['cmd', '/c', 'taskkill', '/IM', 'nunba.exe'],
     ['pkill', '-f', 'Nunba'],
     ['killall', 'Nunba'],

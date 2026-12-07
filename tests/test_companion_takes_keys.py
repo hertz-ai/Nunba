@@ -18,9 +18,11 @@ credential field, input bar), before and after.
 import ast
 import ctypes
 import queue
+import sys
 import textwrap
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -80,9 +82,29 @@ class _Desktop:
         return 0                    # no thread here owns the window
 
 
+def _win32_chrome_flags():
+    """desktop.win32_chrome as set_window_takes_keys uses it: its SWP_*
+    flags, read from its own source.  The module itself imports only on
+    Windows (it builds a ctypes.WINFUNCTYPE at import), so without this the
+    takes failed with AttributeError on CI's macOS and ubuntu (the #92 run)
+    although the desktop they run against is faked here."""
+    source = (Path(pu.__file__).with_name('win32_chrome.py')).read_text(encoding='utf-8')
+    module = types.ModuleType('desktop.win32_chrome')
+    for node in ast.parse(source).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id.startswith('SWP_')):
+            setattr(module, node.targets[0].id, ast.literal_eval(node.value))
+    return module
+
+
 @pytest.fixture
 def desk(monkeypatch):
     holder = {}
+    # Only where win32_chrome cannot import at all.  On Windows the real
+    # module is used, so a real error in it still fails these tests.
+    if not hasattr(ctypes, 'WINFUNCTYPE'):
+        monkeypatch.setitem(sys.modules, 'desktop.win32_chrome', _win32_chrome_flags())
 
     class _Windll:
         @property
