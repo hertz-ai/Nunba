@@ -275,7 +275,12 @@ if getattr(sys, 'frozen', False):
     # unless a console is explicitly attached. Before this hook, a
     # headless validate run looked like a hang; it was silently exiting.
     # Diagnosis: task #377.
-    if any(flag in sys.argv for flag in ('--validate', '--acceptance-test', '--diag')):
+    # Windows only: the GUI-subsystem problem above is a Windows one, and
+    # ctypes has windll on Windows alone.  A failure here is kept for the
+    # startup trace further down; _trace does not exist this early in boot.
+    _console_attach_error = None
+    if sys.platform == 'win32' and any(
+            flag in sys.argv for flag in ('--validate', '--acceptance-test', '--diag')):
         try:
             import ctypes
             # ATTACH_PARENT_PROCESS = -1: attach to invoking console if any,
@@ -286,8 +291,8 @@ if getattr(sys, 'frozen', False):
             # Re-wire stdio to the freshly-attached console FDs.
             sys.stdout = open('CONOUT$', 'w', buffering=1, encoding='utf-8', errors='replace')
             sys.stderr = open('CONOUT$', 'w', buffering=1, encoding='utf-8', errors='replace')
-        except Exception:
-            pass  # Non-Windows or no WinAPI — fall through; log file is still the source of truth.
+        except Exception as _e:
+            _console_attach_error = _e  # no console: the log files still hold the report
     try:
         import importlib.util
 
@@ -1032,6 +1037,8 @@ if getattr(sys, 'frozen', False):
     _trace(f"argv: {sys.argv}")
     _trace(f"frozen: {getattr(sys, 'frozen', False)}")
     _trace(f"executable: {sys.executable}")
+    if _console_attach_error is not None:
+        _trace(f"no console for this run's report: {_console_attach_error!r}")
     # Disk-free via `shutil.disk_usage` — pure Python, zero subprocess.
     # The previous implementation called `wmic logicaldisk ...` which is
     # deprecated on Windows 11 (Microsoft removed it from default installs)
@@ -1834,10 +1841,13 @@ if getattr(sys, 'frozen', False):
     # GPT2TokenizerFast`, the lazy lookup falls into convert_slow_tokenizer
     # repeatedly (60M+ iterations observed) and the process hangs.
     # Windows/Linux frozen builds don't exhibit this — scope to macOS only.
+    # Eager on purpose: frozen macOS only, and the hartos-init thread that
+    # tests/test_no_eager_hartos_imports.py guards against is not started yet
+    # (main.py starts it once Flask is up), so there is nothing to race.
     if sys.platform == 'darwin':
         try:
-            import transformers as _tf_pre  # triggers LazyModule install
-            from transformers.models.gpt2.tokenization_gpt2_fast import (
+            import transformers as _tf_pre  # allow:eager-hartos-import  (installs the LazyModule)
+            from transformers.models.gpt2.tokenization_gpt2_fast import (  # allow:eager-hartos-import
                 GPT2TokenizerFast as _GPT2TF_pre,
             )
             try:
