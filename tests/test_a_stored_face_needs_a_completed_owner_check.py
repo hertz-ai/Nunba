@@ -30,8 +30,9 @@ def app_client():
 
 @pytest.fixture
 def phone_42(monkeypatch):
-    import main
     from flask import g
+
+    import main
 
     def _admitted_phone():
         g.auth_source = 'device'
@@ -65,6 +66,7 @@ def test_an_owner_lookup_that_raises_never_serves_a_kept_face(app_client, monkey
 def test_a_device_lookup_that_raises_never_serves_a_kept_face(app_client, monkeypatch, phone_42,
                                                               kept_face):
     from integrations.service_tools import avatarforcing_tool
+
     import routes.auth as auth
 
     def boom():
