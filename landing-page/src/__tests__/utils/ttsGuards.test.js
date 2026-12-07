@@ -123,22 +123,29 @@ describe('#206 shouldSpeakLocalReply', () => {
 
 
 // Whether a server-pushed clip (SSE 'tts' or WAMP, Demopage.playPushedTts)
-// plays: only the current turn's.  Each turn carries its own id, so a reply
-// that lands after the next send is not spoken over it (measured 2026-10-11:
-// two voice turns 29 s apart, two clips, one page id).  The one rule for
-// whose turn an envelope is lives in constants/chatBubble.isOtherTurnEnvelope.
+// plays: the speaker is on, and the clip is of a turn this device sent (or of
+// no person's turn).  Owner 2026-12-02 (D5): the page's "only the current
+// turn speaks" rule is removed ("remove things that breaks things"): all 15
+// clips the desktop skipped that day were skipped by it (none by the device
+// rule), among them the joined answer published under the first message's
+// id (10:52:34, three clips).
 describe('shouldPlayPushedClip', () => {
   const first = 'msg_1760160492473_k3j9x1';
   const second = 'msg_1760160521422_a1b2c3';
   const clip = (requestId) => ({generated_audio_url: '/tts/audio/a.wav', request_id: requestId});
   const ON = true;
+  const bothSentHere = new Set([first, second]);
 
   test("the current turn's clip plays", () => {
     expect(shouldPlayPushedClip(clip(second), second, ON)).toBe(true);
   });
 
-  test("an earlier turn's clip does not play once a newer turn was sent", () => {
-    expect(shouldPlayPushedClip(clip(first), second, ON)).toBe(false);
+  test("an earlier turn's clip plays after a newer turn was sent from this device", () => {
+    expect(shouldPlayPushedClip(clip(first), second, ON, bothSentHere, second)).toBe(true);
+  });
+
+  test("the joined answer, published under the first message's id, plays while the second is current", () => {
+    expect(shouldPlayPushedClip(clip(`${first}-intermediate-1`), second, ON, bothSentHere, second)).toBe(true);
   });
 
   test("a background agent's clip never plays, with or without a turn of our own", () => {

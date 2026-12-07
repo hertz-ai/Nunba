@@ -11,8 +11,8 @@ Passes paths via sys.argv (not f-string interpolation) to avoid code injection.
 import logging
 import os
 import subprocess
-import threading
 import sys
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -195,13 +195,6 @@ _backend_cache = {}   # backend_name → bool
 #: Hindi was read by the English one, while `import transformers` in the
 #: same python-embed took seconds once the start-up load had passed.
 _unfinished = set()
-
-
-def probe_unfinished(backend: str) -> bool:
-    """True when the last probe of ``backend`` did not finish (see
-    _unfinished): the caller treats the voice as not runnable for this call
-    only, and asks again on the next."""
-    return backend in _unfinished
 
 
 #: What a caller waits for the first probe of a voice: the wait this site

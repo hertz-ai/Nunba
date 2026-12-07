@@ -103,11 +103,21 @@ def test_any_other_vlm_row_still_starts_and_stops_the_camera_pipeline():
 
 
 def _cuda_llama(serving=False):
+    """A CUDA box.  Like the real installer, a fresh one says its binary has no GPU
+    support until it looks for the binary (is_installed -> find_llama_server); a flag
+    set here by hand hid a guard that read it before anything looked (net-diff
+    review R1 of a7755205: on an 8 GB card the refusal never fired)."""
     cls = _llama()
     inst = cls.return_value
     inst.config = {'use_gpu': True}
-    inst.installer.binary_supports_gpu = True
-    inst.installer.gpu_available = 'cuda'
+    installer = inst.installer
+    installer.binary_supports_gpu = False
+    installer.gpu_available = 'cuda'
+
+    def look_for_the_binary():
+        installer.binary_supports_gpu = True
+        return True
+    installer.is_installed.side_effect = look_for_the_binary
     return cls
 
 
@@ -200,8 +210,7 @@ def test_a_lifecycle_swap_of_the_caption_row_stops_its_server_through_this_loade
     -> LlamaConfig.stop_caption_server on the port.  A stop that could not act (the server still
     answers /health) fails the swap, takes back its queue entry and keeps the row loaded."""
     import integrations.service_tools.model_orchestrator as mo
-    from integrations.service_tools.model_lifecycle import (
-        ModelDevice, ModelLifecycleManager, ModelPriority, ModelState)
+    from integrations.service_tools.model_lifecycle import ModelDevice, ModelLifecycleManager, ModelPriority, ModelState
     orch, cat = _orchestrator_with_the_caption_row_loaded(tmp_path)
     monkeypatch.setattr(mo, '_orchestrator_instance', orch)
     mgr = ModelLifecycleManager()

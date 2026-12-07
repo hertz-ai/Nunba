@@ -315,6 +315,24 @@ describe('hosted in the desktop companion window', () => {
         expect(screen.getByTestId('voice-orb').dataset.presence).toBe('hidden'));
     });
 
+    test('granting with a real press (pointer still on the window) lets the window go at once', async () => {
+      // Owner 2026-12-01: the last card put away by hand must let the window
+      // go now, not IDLE_MS later.  A real press is mousedown, mouseup, click,
+      // and the pointer stays on the window while the grant settles.
+      jest.useRealTimers();
+      render(<VoiceOrbPage />);
+      act(() => { uiHandler(ASK); });
+      const allow = screen.getByRole('button', {name: 'Allow ALL agents to control this computer'});
+      fireEvent.mouseDown(allow);
+      fireEvent.mouseUp(allow);
+      fireEvent.click(allow);
+      fireEvent.mouseMove(window);
+      await waitFor(() => expect(consentApi.grant).toHaveBeenCalled());
+      fireEvent.mouseMove(window);
+      await waitFor(() =>
+        expect(screen.getByTestId('voice-orb').dataset.presence).toBe('hidden'), {timeout: 2000});
+    });
+
     test('an answer given on another surface clears the ask and lets the window go', () => {
       // Owner 2026-09-15: giving consent in one place dismisses the ask on
       // every surface, for that user or the network guests.  HARTOS tells
