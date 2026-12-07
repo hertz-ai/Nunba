@@ -28,6 +28,17 @@ from models.orchestrator import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _with_real_runner_maps(stand_in):
+    """Give a stand-in whisper_tool module the real id maps.  STTLoader
+    validates only a row in one of them (a faster-whisper size or a
+    sherpa-onnx model); any other row has no runner here."""
+    from integrations.service_tools import whisper_tool
+    stand_in._CATALOG_ID_TO_FASTER_WHISPER_SIZE = (
+        whisper_tool._CATALOG_ID_TO_FASTER_WHISPER_SIZE)
+    stand_in._CATALOG_ID_TO_SHERPA = whisper_tool._CATALOG_ID_TO_SHERPA
+    return stand_in
+
+
 def _make_entry(**overrides):
     defaults = dict(
         id='llm-test-model',
@@ -495,9 +506,12 @@ class TestSTTLoader:
              patch(self._CACHED, return_value=False):
             assert loader.is_downloaded(entry) is False
 
-    def test_download_installs_faster_whisper(self):
+    # A row with a runner (a sherpa row needs no fetch here).  'stt-whisper'
+    # is in neither of whisper_tool's id maps, so it is not downloaded at all
+    # (design hf_any_model_1208 step B).
+    def test_download_of_a_sherpa_row_answers_true(self):
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper')
+        entry = _make_entry(id='stt-sherpa-whisper-tiny')
         mock_pkg = MagicMock()
         mock_pkg.has_nvidia_gpu.return_value = False
         mock_pkg.is_cuda_torch.return_value = True
@@ -508,7 +522,7 @@ class TestSTTLoader:
 
     def test_download_handles_exception(self):
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper')
+        entry = _make_entry(id='stt-faster-whisper-base')
         with patch.dict('sys.modules', {'tts.package_installer': None}):
             result = loader.download(entry)
         assert result is False
@@ -553,7 +567,7 @@ class TestSTTLoader:
         mock_tts_engine = MagicMock()
         mock_tts_engine.get_tts_engine = MagicMock(return_value=engine)
 
-        mock_whisper_tool = MagicMock()
+        mock_whisper_tool = _with_real_runner_maps(MagicMock())
         if transcribe_raises:
             mock_whisper_tool.whisper_transcribe = MagicMock(
                 side_effect=transcribe_raises
@@ -567,6 +581,7 @@ class TestSTTLoader:
         mock_core_constants.GREETINGS = greetings or {
             'en': "Hey, I'm Nunba. Can you hear me?",
         }
+        mock_core_constants.GREETING_FALLBACK_LANG = 'en'
 
         return engine, mock_whisper_tool, {
             'tts.tts_engine': mock_tts_engine,
@@ -578,7 +593,7 @@ class TestSTTLoader:
         """Byte-identical transcript → (True, ratio 0.00)."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         transcript = json.dumps({
             'text': "Hey, I'm Nunba. Can you hear me?",
             'language': 'en',
@@ -594,7 +609,7 @@ class TestSTTLoader:
         """Whisper drops the '?' and the apostrophe — that's within tolerance."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         transcript = json.dumps({
             'text': 'Hey Im Nunba Can you hear me',
             'language': 'en',
@@ -611,7 +626,7 @@ class TestSTTLoader:
         """Whisper mis-hears 'Nunba' → 'Namba' — 2 edits out of ~26 chars."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         transcript = json.dumps({
             'text': "Hey, I'm Namba. Can you hear me?",
             'language': 'en',
@@ -627,7 +642,7 @@ class TestSTTLoader:
         """Transcript is unrelated gibberish → ratio > 0.4 → fail."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         transcript = json.dumps({
             'text': 'The quick brown fox jumps over a lazy dog',
             'language': 'en',
@@ -646,7 +661,7 @@ class TestSTTLoader:
         """Whisper returns empty text → hard fail, not soft-pass."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         transcript = json.dumps({'text': '', 'language': 'en'})
         _, _, modules = self._stub_validate_env(transcript_json=transcript)
         with patch.dict('sys.modules', modules):
@@ -658,7 +673,7 @@ class TestSTTLoader:
         """Whisper returns {'error': '...'} → hard fail with that message."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         transcript = json.dumps({'error': 'model file missing'})
         _, _, modules = self._stub_validate_env(transcript_json=transcript)
         with patch.dict('sys.modules', modules):
@@ -669,7 +684,7 @@ class TestSTTLoader:
     def test_validate_transcribe_raises_fails(self):
         """whisper_transcribe blowing up → (False, 'whisper_transcribe raised: ...')."""
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         _, _, modules = self._stub_validate_env(
             transcribe_raises=RuntimeError('ctranslate2 segfault'),
         )
@@ -679,14 +694,17 @@ class TestSTTLoader:
         assert 'whisper_transcribe raised' in reason
         assert 'ctranslate2 segfault' in reason
 
-    def test_validate_soft_pass_when_tts_unavailable(self):
-        """TTS module missing → STT probe soft-passes (True), not fails."""
+    # With no voice nothing was heard, so the row is not validated.  These
+    # three were "soft passes" (True) until design hf_any_model_1208 step B.
+    def test_validate_not_validated_when_tts_unavailable(self):
+        """TTS module missing: not validated, and the reason says why."""
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         # Stub core.constants + whisper_tool, leave tts.tts_engine unset.
-        mock_whisper_tool = MagicMock()
+        mock_whisper_tool = _with_real_runner_maps(MagicMock())
         mock_core_constants = MagicMock()
         mock_core_constants.GREETINGS = {'en': "Hey, I'm Nunba. Can you hear me?"}
+        mock_core_constants.GREETING_FALLBACK_LANG = 'en'
 
         import builtins
         real_import = builtins.__import__
@@ -703,41 +721,42 @@ class TestSTTLoader:
         with patch.dict('sys.modules', modules), \
              patch.object(builtins, '__import__', _broken):
             ok, reason = loader.validate(entry)
-        assert ok is True
-        assert 'soft-pass' in reason
+        assert ok is False
+        assert 'no voice' in reason
         assert 'TTS module unavailable' in reason
+        mock_whisper_tool.whisper_transcribe.assert_not_called()
 
-    def test_validate_soft_pass_when_synth_returns_none(self):
-        """engine.synthesize → None (no audio): soft-pass, not hard fail."""
+    def test_validate_not_validated_when_synth_returns_none(self):
+        """engine.synthesize gives no audio: not validated."""
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         _, _, modules = self._stub_validate_env(
             synth_return=None, transcript_json='{}',
         )
         with patch.dict('sys.modules', modules):
             ok, reason = loader.validate(entry)
-        assert ok is True
-        assert 'soft-pass' in reason
+        assert ok is False
+        assert 'no voice' in reason
 
-    def test_validate_soft_pass_when_synth_raises(self):
-        """engine.synthesize raising: soft-pass (TTS engine broken, not STT)."""
+    def test_validate_not_validated_when_synth_raises(self):
+        """engine.synthesize raising: not validated, the error in the reason."""
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         _, _, modules = self._stub_validate_env(
             synth_raises=RuntimeError('piper binary missing'),
             transcript_json='{}',
         )
         with patch.dict('sys.modules', modules):
             ok, reason = loader.validate(entry)
-        assert ok is True
-        assert 'soft-pass' in reason
+        assert ok is False
+        assert 'no voice' in reason
         assert 'piper binary missing' in reason
 
     def test_validate_cleans_up_tempfile(self):
         """The tempfile synth wrote is deleted regardless of pass/fail."""
         import json
         loader = STTLoader()
-        entry = _make_entry(id='stt-whisper', model_type='stt')
+        entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         # Capture the path that synthesize was called with.
         captured = {}
         engine = MagicMock()
@@ -749,13 +768,14 @@ class TestSTTLoader:
         engine.synthesize = MagicMock(side_effect=_synth)
 
         mock_tts_engine = MagicMock(get_tts_engine=MagicMock(return_value=engine))
-        mock_whisper_tool = MagicMock(
+        mock_whisper_tool = _with_real_runner_maps(MagicMock(
             whisper_transcribe=MagicMock(
                 return_value=json.dumps({'text': "Hey, I'm Nunba. Can you hear me?"})
             ),
-        )
+        ))
         mock_core_constants = MagicMock(
             GREETINGS={'en': "Hey, I'm Nunba. Can you hear me?"},
+            GREETING_FALLBACK_LANG='en',
         )
         modules = {
             'tts.tts_engine': mock_tts_engine,
@@ -918,9 +938,17 @@ def test_stt_download_that_cannot_reach_the_hub_is_not_complete():
     assert result is False
 
 
-def test_stt_download_of_a_non_faster_whisper_entry_fetches_nothing_here():
-    result, fetched = _stt_download('stt-whisper', lambda size: True)
+def test_stt_download_of_a_sherpa_entry_fetches_nothing_here():
+    result, fetched = _stt_download('stt-sherpa-whisper-small', lambda size: True)
     assert result is True
+    fetched.assert_not_called()
+
+
+def test_stt_download_of_an_entry_nothing_here_runs_is_not_complete():
+    """A row in neither of whisper_tool's id maps answered True here with
+    nothing fetched (design hf_any_model_1208 step B)."""
+    result, fetched = _stt_download('stt-whisper', lambda size: True)
+    assert result is False
     fetched.assert_not_called()
 
 

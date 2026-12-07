@@ -1439,11 +1439,18 @@ class TestSTTLoaderDownload(unittest.TestCase):
         from models.catalog import ModelEntry, ModelType
         from models.orchestrator import STTLoader
         self.loader = STTLoader()
+        # A faster-whisper size: 'stt-whisper-base' is in neither of
+        # whisper_tool's id maps, so nothing is installed for it (design
+        # hf_any_model_1208 step B).  Its weights' fetch is a stand-in.
         self.entry = ModelEntry(
-            id='stt-whisper-base',
+            id='stt-faster-whisper-base',
             name='Whisper Base',
             model_type=ModelType.STT,
         )
+        fetch = patch('integrations.service_tools.whisper_tool.fetch_faster_whisper',
+                      return_value=True)
+        self.fetch = fetch.start()
+        self.addCleanup(fetch.stop)
 
     def test_download_returns_true_when_faster_whisper_already_installed(self):
         """If faster_whisper importlib spec is found, download skips pip and returns True."""
