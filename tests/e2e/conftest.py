@@ -284,10 +284,14 @@ def _pick_live_base_url() -> str | None:
     Priority order:
       1. Explicit `NUNBA_LIVE_URL` env var (any tier, any port).
       2. Default journey harness port :5189 (Phase-A spawn).
-      3. The operator's production :5000 Nunba desktop instance
-         (only used if `NUNBA_COVERAGE_STRICT` is not set — coverage
-         runs must NOT route through an instance where coverage.py
-         isn't instrumented, so the strict flag skips :5000).
+
+    The owner's installed Nunba on :5000 is used only when NUNBA_LIVE_URL
+    names it.  As a default it drove the owner's own app: journey J260 set
+    a dummy key on its Providers page and turned a provider off in its saved
+    registry, and J150 put a chat turn in its history (2026-12-08).  The
+    other live entry points (journey live mode, _live_client, J210,
+    tests/test_e2e_live.py) ask this picker too;
+    tests/journey/test_live_tests_never_pick_the_installed_app.py pins it.
     """
     import requests
     candidates = []
@@ -295,12 +299,6 @@ def _pick_live_base_url() -> str | None:
     if env_url:
         candidates.append(env_url.rstrip("/"))
     candidates.append("http://localhost:5189")
-    # Skip the fallback to :5000 when coverage is being measured —
-    # otherwise journey tests exercise a non-instrumented daemon and
-    # coverage reports 0% because the in-proc pytest never touches
-    # the app code.
-    if not os.environ.get("NUNBA_COVERAGE_STRICT"):
-        candidates.append("http://localhost:5000")
     seen = set()
     for url in candidates:
         if url in seen:
@@ -320,7 +318,7 @@ def nunba_flask_app(isolated_nunba_home, monkeypatch):
     """Return a Flask-test-client-shaped handle to the Nunba app.
 
     Strategy:
-      1. If a live Flask is reachable (NUNBA_LIVE_URL, :5189, or :5000),
+      1. If a live Flask is reachable (NUNBA_LIVE_URL, or :5189),
          return a `_LiveHTTPAdapter` — skips `import main` entirely.
          Avoids the autogen import deadlock on Windows.
       2. Otherwise fall back to in-process `app.test_client()` by

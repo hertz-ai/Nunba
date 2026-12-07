@@ -30,19 +30,23 @@ mode, we accept:
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import requests
 
-pytestmark = pytest.mark.journey
+from tests.e2e.conftest import _pick_live_base_url
 
-_LIVE_URL = os.environ.get("NUNBA_LIVE_URL", "http://localhost:5000")
+pytestmark = pytest.mark.journey
 
 
 def _live_reachable() -> bool:
+    """True when the live Nunba the one picker names says it is operational:
+    NUNBA_LIVE_URL, or the journey harness on :5189, never the owner's
+    installed app by itself (tests/e2e/conftest.py _pick_live_base_url)."""
+    base = _pick_live_base_url()
+    if not base:
+        return False
     try:
-        r = requests.get(f"{_LIVE_URL}/status", timeout=3)
+        r = requests.get(f"{base}/status", timeout=3)
         return r.ok and "operational" in r.text
     except Exception:
         return False
@@ -84,7 +88,7 @@ def test_j210_fallback_preference_has_pt():
 
 
 # ────────────────────────────────────────────────────────────────────
-# Live-instance probe — real HTTP round-trip to running Nunba :5000.
+# Live-instance probe: real HTTP round-trip to the live Nunba NUNBA_LIVE_URL names.
 # Skips when the live instance isn't up (isolated CI, e.g.).
 # ────────────────────────────────────────────────────────────────────
 
@@ -92,11 +96,12 @@ def test_j210_fallback_preference_has_pt():
 @pytest.mark.timeout(60)
 def test_j210_live_portuguese_synth_or_truthful_error():
     if not _live_reachable():
-        pytest.skip(f"{_LIVE_URL}/status not operational — live test skipped")
+        pytest.skip("no live Nunba named by NUNBA_LIVE_URL is operational, "
+                    "live test skipped")
 
     phrase = "Ol\u00e1, eu sou o Nunba. Voc\u00ea consegue me ouvir?"
     r = requests.post(
-        f"{_LIVE_URL}/tts/synthesize",
+        f"{_pick_live_base_url()}/tts/synthesize",
         json={"text": phrase, "language": "pt"},
         timeout=60,
     )

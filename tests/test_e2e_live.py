@@ -1,22 +1,35 @@
 """
-Live E2E tests — runs against a live Flask server on :5000.
+Live E2E tests: they run against the live Nunba that NUNBA_LIVE_URL names.
 Tests model catalog, orchestrator, bootstrap planning, chat, and APIs.
 
-Usage: python -m pytest tests/test_e2e_live.py -v
-Requires: Flask running on localhost:5000
+Usage: NUNBA_LIVE_URL=http://127.0.0.1:5000 python -m pytest tests/test_e2e_live.py -v
+Requires: a live Nunba named by NUNBA_LIVE_URL (or the journey harness on
+:5189).  The owner's installed app is never driven by itself: these tests
+post /chat, /api/ai/bootstrap, /api/social/auth/register and /api/hart/*.
 """
 import time
 
 import pytest
 import requests
 
-BASE = 'http://127.0.0.1:5000'
+from tests.e2e.conftest import _pick_live_base_url
+
+BASE = ''  # set by check_server from the one picker
 TIMEOUT = 30  # Waitress threads can be blocked by background retries
+
+
+def _live_base():
+    """The live Nunba to drive: tests/e2e/conftest.py _pick_live_base_url."""
+    return _pick_live_base_url()
 
 
 @pytest.fixture(scope='session', autouse=True)
 def check_server():
-    """Skip all tests if Flask isn't running."""
+    """Skip all tests if no live Nunba is named and running."""
+    global BASE
+    BASE = _live_base() or ''
+    if not BASE:
+        pytest.skip('No live Nunba named: set NUNBA_LIVE_URL to drive one')
     try:
         # Use /cors/test (lightweight) with long timeout —
         # Waitress threads may be blocked by peer discovery retries
@@ -24,7 +37,7 @@ def check_server():
         if r.status_code != 200:
             pytest.skip(f'Flask returned {r.status_code}')
     except requests.ConnectionError:
-        pytest.skip('Flask not running on :5000')
+        pytest.skip(f'Flask not running at {BASE}')
     except Exception as e:
         pytest.skip(f'Flask check failed: {e}')
 
