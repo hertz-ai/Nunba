@@ -902,3 +902,126 @@ def test_a_cold_boot_spawn_marks_the_chosen_model_loaded(tmp_path, monkeypatch):
     assert serving.files['model'] == MAIN_4B.file_name
     assert serving.device == 'gpu'
     assert box.saved()['selected_model_index'] == CHOSEN
+
+
+# ── #349: auto-setup waits for a start that is under way ─────────────────────────────────────────
+
+def _main_port_checks(box, monkeypatch):
+    """Each main-port check (check_server_type on the main port, and what it said) and each wait
+    step (lc.time.sleep), in the order they happened."""
+    seen = []
+    check = box._server_type
+
+    def server_type(port):
+        answer = check(port)
+        if port == box.main_port:
+            seen.append(('check', answer[0]))
+        return answer
+    box.cfg.check_server_type = server_type
+    monkeypatch.setattr(lc.time, 'sleep', lambda s: seen.append(('wait', s)))
+    return seen
+
+
+def _a_start_under_way(box, monkeypatch):
+    """Another starter holds the start lock (.server_starting.lock, fresh) and nothing listens on
+    the main port yet.  Its start ends during the first wait step: the chosen 4B serves on the main
+    port as Nunba's own and the lock goes."""
+    lock = box.cfg.config_dir / '.server_starting.lock'
+    lock.write_text('4242')
+    seen = _main_port_checks(box, monkeypatch)
+
+    def sleep(s):
+        seen.append(('wait', s))
+        if lock.exists():
+            box.ours(box.main_port, CHOSEN)
+            lock.unlink()
+    monkeypatch.setattr(lc.time, 'sleep', sleep)
+    return seen
+
+
+def test_setup_waits_for_a_start_under_way_and_the_4b_keeps_its_gpu_place(box, tmp_path, monkeypatch):
+    """Live 12-06 (#349; hartos-c9's read of the logs, rv_349design).  The boot spawned the 4B at
+    11:44:18,696 IST and held .server_starting.lock.  An auto-setup run checked the main port 1-2 s
+    later, before anything listened there, so the check said "not running".  Its step 0 did not
+    wait on the start lock that every other starter waits on, so the 4B's room was counted from
+    the free memory alone (1.28 GB for a 4.64 GiB booking): it was booked to 'cpu_only' and
+    use_gpu was saved off, while the start under way put it on the GPU (-ngl 99).  Step 0 waits on
+    that lock first; the start ends, the port answers as ours serving the choice, and the 4B keeps
+    its place."""
+    vm, loaded = _card(monkeypatch, tmp_path, 8.0, 8.0 - 1.28, {})
+    vm._allocations['llm'] = 4.64                      # the start under way booked its 4.64 GiB
+    box.cfg._get_vram_manager = lambda: vm
+    mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded, [])
+    seen = _a_start_under_way(box, monkeypatch)
+    starts = box.record_starts()
+    box.auto_setup(monkeypatch, diag=box.diag(compute_budget_mb=7403, gpu_free_gb=1.28))
+    first = next(i for i, (what, _) in enumerate(seen) if what == 'check')
+    assert any(what == 'wait' for what, _ in seen[:first]), (
+        'the main port was checked while the start under way still held the lock')
+    assert seen[first] == ('check', ServerType.EXTERNAL_LLAMA)
+    assert [s['preset'] for s in starts] == [MAIN_4B]
+    assert starts[0]['run_mode'] in (None, 'gpu'), (
+        f"the 4B the start put on the GPU was booked to {starts[0]['run_mode']!r}")
+    assert starts[0]['use_gpu'] is True
+    assert evicted == [], 'room was made for a model that already holds its room'
+    assert box.saved()['use_gpu'] is True
+    assert box.saved()['selected_model_index'] == CHOSEN
+
+
+def test_with_no_start_under_way_setup_checks_the_main_port_at_once(box, tmp_path, monkeypatch):
+    """The other side of #349: no start lock and nothing listening.  Step 0 checks the port at
+    once, with no wait, and goes on as before: the port is not running and the chosen 4B is
+    started on the GPU."""
+    vm, loaded = _card(monkeypatch, tmp_path, 8.0, 0.5, {})
+    box.cfg._get_vram_manager = lambda: vm
+    _lifecycle(monkeypatch, tmp_path, loaded, [])
+    seen = _main_port_checks(box, monkeypatch)
+    starts = box.record_starts()
+    box.auto_setup(monkeypatch)
+    assert seen and seen[0] == ('check', ServerType.NOT_RUNNING), seen[:3]
+    assert [s['preset'] for s in starts] == [MAIN_4B]
+    assert starts[0]['run_mode'] in (None, 'gpu'), starts[0]
+
+
+def test_a_4b_that_comes_up_after_setups_first_look_keeps_its_gpu_place(box, tmp_path, monkeypatch):
+    """#349, the other order of the same two starters (hartos-c9's read: "take the read again at
+    the decision point").  Live 12-06: step 0 read the main port at 11:44:20 IST, the scan ran
+    until 11:44:49, and the 4B the boot started was serving by 11:45:03, yet the room was sized
+    from step 0's read, 43 s old: "not running", so the 4B's own 4.64 GiB did not count as its
+    room and it was booked to 'cpu_only' while it ran on the GPU.  Here no start lock is held when
+    step 0 looks; the boot's start finishes right after that look.  The decision reads the main
+    port again, finds the 4B ours and serving the choice, and it keeps its place."""
+    vm, loaded = _card(monkeypatch, tmp_path, 8.0, 8.0 - 1.28, {})
+    vm._allocations['llm'] = 4.64                      # the boot's start booked its 4.64 GiB
+    box.cfg._get_vram_manager = lambda: vm
+    mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded, [])
+    seen = _main_port_checks(box, monkeypatch)
+    check = box.cfg.check_server_type
+
+    def server_type(port):
+        answer = check(port)
+        if port == box.main_port and port not in box.servers:
+            box.ours(box.main_port, CHOSEN)            # the boot's start ends just after this look
+        return answer
+    box.cfg.check_server_type = server_type
+    starts = box.record_starts()
+    box.auto_setup(monkeypatch, diag=box.diag(compute_budget_mb=7403, gpu_free_gb=1.28))
+    assert seen[0] == ('check', ServerType.NOT_RUNNING), seen[:3]
+    assert [s['preset'] for s in starts] == [MAIN_4B]
+    assert starts[0]['run_mode'] in (None, 'gpu'), (
+        f"the 4B serving on the GPU was booked to {starts[0]['run_mode']!r} from a read "
+        f"taken before it came up")
+    assert starts[0]['use_gpu'] is True
+    assert evicted == [], 'room was made for a model that already holds its room'
+    assert box.saved()['use_gpu'] is True
+
+
+def test_a_main_port_that_refuses_the_connection_is_still_not_running(box, monkeypatch):
+    """Nothing listening (a refused connection) stays NOT_RUNNING: the start-lock wait in step 0
+    never makes a dead port count as serving."""
+    del box.cfg.check_server_type
+
+    def refused(url, *a, **kw):
+        raise requests.exceptions.ConnectionError(f'refused: {url}')
+    monkeypatch.setattr(lc.requests, 'get', refused)
+    assert box.cfg.check_server_type(box.main_port) == (ServerType.NOT_RUNNING, None)

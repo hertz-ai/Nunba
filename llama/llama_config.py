@@ -620,6 +620,10 @@ _PREF_CACHE = None
 #: server already loading on the main port), so they cannot drift apart.
 MODEL_LOAD_WAIT_S = 90
 
+#: The file in the config dir that a server start holds while it is under
+#: way: _start_server_once writes it, _wait_for_start_under_way waits it out.
+_SERVER_START_LOCK = '.server_starting.lock'
+
 
 class LlamaConfig:
     """Manages Llama.cpp configuration and server lifecycle"""
@@ -1683,40 +1687,15 @@ class LlamaConfig:
             serve, _serve_path, stand_in = self._model_to_serve(choice)
         else:
             serve, stand_in = self.get_selected_model_preset() or MODEL_PRESETS[0], False
-        _kept = {}      # port -> _keep_main_server's verdict: each server judged once
+        _kept = {}      # port -> _keep_main_server's latest verdict in this run
 
-        # A server on the main LLM's own port that answers 503 "Loading model"
-        # is the model this machine already runs, not "no LLM": wait for it
-        # (the same ceiling every load wait uses) so the scan below finds it
-        # serving.  Past the deadline it counts as failed and setup goes on.
-        # Live 27 Nov 2026 11:55 IST: Nunba restarted, this scan ran while
-        # the 4B was still loading ("No existing LLM endpoints found"), the
-        # diagnosis downgraded to the 2B and the 2B was saved as the choice
-        # while the 4B kept serving (D20).  Only the main port: the caption
-        # server on its own port is never taken for the main LLM.
-        _main_port = self.config.get('server_port')
-        _main_serving = False      # the main LLM serves: its ledger row is its room
-        if _main_port:
-            _main_type, _main_info = self.check_server_type(_main_port)
-            _main_serving = _main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
-            if (_main_serving
-                    and (_main_info or {}).get('status') == 'loading'):
-                logger.info(f"Auto-setup: the LLM on :{_main_port} is still loading "
-                            f"its model; waiting up to {MODEL_LOAD_WAIT_S}s before "
-                            f"choosing anything")
-                if not self._wait_until_serving(_main_port, timeout=MODEL_LOAD_WAIT_S):
-                    logger.warning(f"Auto-setup: the LLM on :{_main_port} did not finish "
-                                   f"loading in {MODEL_LOAD_WAIT_S}s; treating it as failed")
-                    # Failed means not serving: its ledger row is a dead
-                    # server's and no room (review of c1e181b5, F1).
-                    _main_serving = False
-            if _main_serving:
-                # Its row is its room only when it is ours and stays (#323):
-                # another program's memory is not ours to count, and our own
-                # start of another model is stopped here, before the room is
-                # measured.
-                _kept[int(_main_port)] = self._keep_main_server(int(_main_port), serve)
-                _main_serving = _kept[int(_main_port)] == 'ours'
+        # Step 0: the main port, read before the scan (_main_serving_now: a
+        # start under way is waited out, a model still loading is waited for,
+        # and our own start of another model is stopped).  Where the room is
+        # sized the port is read again, and that read is the one used.  Only
+        # the main port: the caption server on its own port is never taken
+        # for the main LLM.
+        self._main_serving_now(serve, _kept)
 
         existing = scan_existing_llm_endpoints()
         if not existing:
@@ -1774,6 +1753,14 @@ class LlamaConfig:
         # smaller model, and nothing it did not choose is downloaded; its
         # weights missing, a model on disk answers for this run only (``serve``,
         # _model_to_serve).  ``chosen_mode``: the run mode its room gave.
+        # The room is sized from the main port as it is now, not as step 0 saw
+        # it: a start that ended since (the boot's own, another setup's) now
+        # serves, and a model that serves holds its room (#349).  Live 12-06:
+        # step 0 read "not running" at 11:44:20 IST, the scan ran until
+        # 11:44:49, the 4B the boot started was serving by 11:45:03, and it
+        # was booked to 'cpu_only' from that 43 s old read while it ran on
+        # the GPU (-ngl 99).
+        _main_serving = self._main_serving_now(serve, _kept)
         chosen_mode = None
         _evicted = []      # the rows evicted for it: told of, or given back, after the start
         if choice is not None:
@@ -2608,6 +2595,79 @@ class LlamaConfig:
             if said:
                 self._chat_model_start_ended(started)
 
+    def _wait_for_start_under_way(self, done=None) -> str:
+        """Wait out a start another starter has under way: the one lock
+        protocol of _start_server_once and _main_serving_now.
+
+        A start under way holds the start lock (_SERVER_START_LOCK) until its
+        server answers or its start fails.  A lock under 120 s old is waited
+        on, in 0.5 s steps for up to 60 s; an older one is stale and removed.
+        Returns 'none' (no start under way, or a stale lock removed),
+        'served' (``done()`` said true while waiting), 'ended' (the lock
+        went) or 'timed_out'.  An error while reading or waiting is logged
+        and read as 'none'."""
+        lock_file = self.config_dir / _SERVER_START_LOCK
+        try:
+            if not lock_file.exists():
+                return 'none'
+            lock_age = time.time() - lock_file.stat().st_mtime
+            if lock_age >= 120:
+                logger.warning(f"Stale server lock ({lock_age:.0f}s old) — removing")
+                lock_file.unlink(missing_ok=True)
+                return 'none'
+            logger.info(f"Server start already in progress (lock age: {lock_age:.0f}s) — waiting...")
+            for _ in range(120):
+                time.sleep(0.5)
+                if not lock_file.exists():
+                    return 'ended'
+                if done is not None and done():
+                    return 'served'
+            return 'timed_out'
+        except Exception:
+            logger.warning("Server start lock not read; going on as if no start were under way",
+                           exc_info=True)
+            return 'none'
+
+    def _main_serving_now(self, serve, kept: dict) -> bool:
+        """Whether the main LLM serves on its own port now, as ours and
+        serving ``serve``: its ledger row is then its room (main_llm_room_gb).
+
+        The one read of the main port for auto_setup, at step 0 and again
+        where it sizes the room (#349):
+          * a start under way is waited out first (_wait_for_start_under_way):
+            its port answers only when it ends;
+          * a server still loading its model (503 "Loading model") is the
+            model this machine already runs: waited for up to
+            MODEL_LOAD_WAIT_S, else failed, and a failed server holds no room
+            (review of c1e181b5, F1).  Live 27 Nov 2026 11:55 IST (D20): a
+            scan during the 4B's load saved the 2B as the choice while the
+            4B kept serving;
+          * a server that answers is judged by _keep_main_server (#323):
+            another program's memory is not ours to count, and our own start
+            of another model is stopped before the room is measured.
+        ``kept`` holds each port's latest verdict for this setup run.  Each
+        read judges the server that answers now: a server stopped earlier in
+        the run has left the port, so whatever answers there is a new process
+        (our own start of ``serve``, say), and one that has not come back
+        reads False above (rv_349 F1)."""
+        port = self.config.get('server_port')
+        if not port:
+            return False
+        self._wait_for_start_under_way()
+        main_type, main_info = self.check_server_type(port)
+        serving = main_type in (ServerType.NUNBA_MANAGED, ServerType.EXTERNAL_LLAMA)
+        if serving and (main_info or {}).get('status') == 'loading':
+            logger.info(f"Auto-setup: the LLM on :{port} is still loading its model; "
+                        f"waiting up to {MODEL_LOAD_WAIT_S}s before choosing anything")
+            if not self._wait_until_serving(port, timeout=MODEL_LOAD_WAIT_S):
+                logger.warning(f"Auto-setup: the LLM on :{port} did not finish loading "
+                               f"in {MODEL_LOAD_WAIT_S}s; treating it as failed")
+                serving = False
+        if not serving:
+            return False
+        kept[int(port)] = self._keep_main_server(int(port), serve)
+        return kept[int(port)] == 'ours'
+
     def _start_server_once(self, model_preset: ModelPreset | None = None, force_new_port: bool = False) -> bool:
         """
         Start the llama.cpp server with automatic port conflict resolution
@@ -2622,30 +2682,23 @@ class LlamaConfig:
         # Prevent double start across processes/threads using a file lock.
         # Each code path (--setup-ai, app.py warm-up, /chat fallback) creates
         # its own LlamaConfig instance, so in-memory flags don't work.
-        lock_file = self.config_dir / ".server_starting.lock"
+        lock_file = self.config_dir / _SERVER_START_LOCK
 
-        # Check if another process is already starting
-        if lock_file.exists():
+        # Another process already starting: wait it out (one lock protocol,
+        # _wait_for_start_under_way); its server serving is reused.
+        waited = self._wait_for_start_under_way(done=self.is_llm_available)
+        if waited == 'served':
+            logger.info("Server started by another process — reusing")
+            return True
+        if waited in ('ended', 'timed_out'):
             try:
-                lock_age = time.time() - lock_file.stat().st_mtime
-                if lock_age < 120:  # lock is fresh (< 2 min)
-                    logger.info(f"Server start already in progress (lock age: {lock_age:.0f}s) — waiting...")
-                    for _ in range(120):
-                        time.sleep(0.5)
-                        if not lock_file.exists():
-                            break
-                        if self.is_llm_available():
-                            logger.info("Server started by another process — reusing")
-                            return True
-                    if self.is_llm_available():
-                        return True
-                    logger.warning("Server start by another process timed out")
-                    return False
-                else:
-                    logger.warning(f"Stale server lock ({lock_age:.0f}s old) — removing")
-                    lock_file.unlink(missing_ok=True)
+                if self.is_llm_available():
+                    return True
+                logger.warning("Server start by another process timed out")
+                return False
             except Exception:
-                pass
+                logger.warning("The server another process started could not be checked; "
+                               "starting our own", exc_info=True)
 
         # Acquire lock
         try:
