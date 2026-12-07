@@ -555,6 +555,20 @@ class TestInstallCudaTorch:
             fake.detect_gpu.return_value = {'cuda_available': False, 'name': ''}
         return fake
 
+    @staticmethod
+    def _shared_build_choice():
+        """The bundled torch version and the shared build choice
+        (gpu_torch_builds), given so that no PyTorch index is read."""
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(patch.object(pi, '_bundled_torch_version',
+                                         return_value='2.6.0', create=True))
+        stack.enter_context(patch.object(
+            pi, 'gpu_torch_builds', create=True, return_value=[(
+                'cu124', 'https://download-r2.pytorch.org/whl/cu124/'
+                         'torch-2.6.0%2Bcu124-cp312-cp312-win_amd64.whl')]))
+        return stack
+
     def test_no_nvidia_gpu(self):
         vm_mod = types.ModuleType('integrations.service_tools.vram_manager')
         vm_mod.vram_manager = self._mock_gpu_detect(vendor=None)
@@ -591,7 +605,12 @@ class TestInstallCudaTorch:
              }), \
              patch.object(pi, 'get_torch_variant', return_value='cpu'), \
              patch.object(pi, '_run_pip', return_value=(True, 'ok')), \
-             patch.object(pi, '_invalidate_import_cache', create=True):
+             patch.object(pi, '_invalidate_import_cache', create=True), \
+             patch.object(pi, 'get_embed_site_packages', return_value=None), \
+             self._shared_build_choice():
+            # get_embed_site_packages is None: a faked successful install must
+            # not delete torch/ and torchaudio/ from the repo's real python-embed
+            # (install_gpu_torch removes them after a real GPU install).
             cb = MagicMock()
             ok, msg = pi.install_gpu_torch(progress_cb=cb)
             assert ok is True
@@ -603,7 +622,8 @@ class TestInstallCudaTorch:
         with patch.object(pi, '_acquire_file_lock', return_value=True), \
              patch.dict(sys.modules, {'integrations.service_tools.vram_manager': vm_mod}), \
              patch.object(pi, 'get_torch_variant', return_value='cpu'), \
-             patch.object(pi, '_run_pip', return_value=(False, 'network error')):
+             patch.object(pi, '_run_pip', return_value=(False, 'network error')), \
+             self._shared_build_choice():
             ok, msg = pi.install_gpu_torch()
             assert ok is False
 
@@ -647,6 +667,12 @@ class TestInstallGpuTorchReleasesItsLock:
     def test_an_exception_releases_the_lock(self, lock_file, monkeypatch):
         self._gpu(monkeypatch, 'nvidia')
         monkeypatch.setattr(pi, 'get_torch_variant', lambda: 'cpu')
+        # The bundled version and the shared build choice are given, so no
+        # PyTorch index is read before pip.
+        monkeypatch.setattr(pi, '_bundled_torch_version', lambda: '2.6.0', raising=False)
+        monkeypatch.setattr(pi, 'gpu_torch_builds', lambda *a, **k: [(
+            'cu124', 'https://download-r2.pytorch.org/whl/cu124/'
+                     'torch-2.6.0%2Bcu124-cp312-cp312-win_amd64.whl')], raising=False)
 
         def boom(*a, **k):
             raise RuntimeError('pip exploded')

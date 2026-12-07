@@ -90,7 +90,8 @@ def _backend_err_log_path(backend: str) -> str:
     return os.path.join(log_dir, f"tts_{backend}.err")
 
 
-def _surface_backend_exception(backend: str, err: BaseException) -> None:
+def _surface_backend_exception(backend: str, err: BaseException,
+                               language: str | None = None) -> None:
     """Append the FULL traceback for a backend failure to a dedicated file.
 
     The chatterbox / F5 / parler synth wrappers historically swallowed
@@ -156,11 +157,21 @@ def _surface_backend_exception(backend: str, err: BaseException) -> None:
             context={
                 'backend': backend,
                 'err_log_path': _backend_err_log_path(backend),
+                # The line's language: a recovery in another language does
+                # not close this goal (core.error_advice.report_recovery).
+                **({'language': language} if language else {}),
+                # The hint points at the goal's own traceback, which
+                # error_advice writes with its causes: a self-heal goal has
+                # no owner on this node, so goal_files refuses it the
+                # sidecar, and an agent told to read it asked the owner to
+                # pick it instead (owner 12-06: "agent heal piper is asking
+                # to choose files why"; 4 of 8 cards).
                 'remediation_hint': (
-                    f"Probe of TTS backend '{backend}' failed.  Read "
-                    f"the per-backend .err sidecar (path in "
-                    f"context.err_log_path) for the full traceback, "
-                    f"then check tts/package_installer.py for the "
+                    f"Probe of TTS backend '{backend}' failed.  Its "
+                    f"traceback, causes included, is in this goal's "
+                    f"text; the .err sidecar at context.err_log_path is "
+                    f"for a person, and this goal cannot open it: never "
+                    f"ask the person for it.  Then check tts/package_installer.py for the "
                     f"install plan and integrations/channels/media/"
                     f"tts_router.py for the EngineSpec.  Common "
                     f"patterns: missing primary package (re-run "
@@ -248,7 +259,7 @@ def _probe_backend_for_error(engine, backend: str, text: str,
                 if inst is not None:
                     backends[backend] = inst
             except Exception as e:
-                _surface_backend_exception(backend, e)
+                _surface_backend_exception(backend, e, language=lang)
                 return
         if inst is None:
             _surface_backend_exception(backend, RuntimeError(
@@ -259,7 +270,7 @@ def _probe_backend_for_error(engine, backend: str, text: str,
                 f"Investigate the EngineSpec wiring in "
                 f"integrations/channels/media/tts_router.py and the "
                 f"backend factory in tts/tts_engine.py."
-            ))
+            ), language=lang)
             return
         with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as fp:
             probe_path = fp.name
@@ -283,9 +294,9 @@ def _probe_backend_for_error(engine, backend: str, text: str,
                     f"EngineSpec or the per-backend impl module; convert "
                     f"the swallowed exception into a raise so future "
                     f"failures hit the standard sidecar path."
-                ))
+                ), language=lang)
         except Exception as e:
-            _surface_backend_exception(backend, e)
+            _surface_backend_exception(backend, e, language=lang)
         finally:
             try:
                 if os.path.exists(probe_path):
@@ -373,7 +384,7 @@ def verify_backend_synth(engine, backend: str,
                 _probe_backend_for_error(engine, backend, text, lang)
         except Exception as e:
             box['err'] = f"{type(e).__name__}: {e}"[:200]
-            _surface_backend_exception(backend, e)
+            _surface_backend_exception(backend, e, language=lang)
         finally:
             box['done'] = True
 

@@ -210,8 +210,7 @@ def test_a_lifecycle_swap_of_the_caption_row_stops_its_server_through_this_loade
     -> LlamaConfig.stop_caption_server on the port.  A stop that could not act (the server still
     answers /health) fails the swap, takes back its queue entry and keeps the row loaded."""
     import integrations.service_tools.model_orchestrator as mo
-    from integrations.service_tools.model_lifecycle import (
-        ModelDevice, ModelLifecycleManager, ModelPriority, ModelState)
+    from integrations.service_tools.model_lifecycle import ModelDevice, ModelLifecycleManager, ModelPriority, ModelState
     orch, cat = _orchestrator_with_the_caption_row_loaded(tmp_path)
     monkeypatch.setattr(mo, '_orchestrator_instance', orch)
     mgr = ModelLifecycleManager()
