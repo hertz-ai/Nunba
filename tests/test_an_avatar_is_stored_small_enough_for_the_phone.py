@@ -82,12 +82,46 @@ def test_an_avatar_that_fits_one_reply_is_kept_as_sent_however_many_pixels(clien
     assert (tmp_path / body['file_name']).read_bytes() == sent
 
 
-def test_an_avatar_with_transparency_is_kept_as_sent(client, tmp_path):
+def _cutout(size):
+    """An RGBA PNG as an avatar's cut-out is (HARTOS bg_remove, owner 12-07): a clear border,
+    nothing under it, around an opaque and busy person, so it does not compress small."""
+    import numpy as np
+    from PIL import Image
+    w, h = size
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[h // 8: 7 * h // 8, w // 8: 7 * w // 8, :3] = np.frombuffer(
+        os.urandom((3 * h // 4) * (3 * w // 4) * 3), dtype=np.uint8).reshape(3 * h // 4, 3 * w // 4, 3)
+    rgba[h // 8: 7 * h // 8, w // 8: 7 * w // 8, 3] = 255
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode='RGBA').save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def test_a_transparent_avatar_too_big_for_one_reply_is_shrunk_and_stays_transparent(
+        client, tmp_path):
+    """A cut-out keeps its transparency, and one over the link's limit is shrunk into a PNG that
+    keeps it.  Kept as sent, as until 12-07, a phone could not load it and showed the stock
+    face (Rumi, 12-02); a JPEG would turn its clear pixels black."""
     from integrations.mobile_adapter.adapter import MAX_BODY_BYTES
-    sent = _png((1500, 1500), mode='RGBA')
+    from PIL import Image
+    sent = _cutout((1800, 1800))
     assert len(sent) > MAX_BODY_BYTES
     body = _upload(client, 'cutout.png', sent).get_json()
+    stored = tmp_path / body['file_name']
     assert body['file_name'].endswith('_cutout.png')
+    assert [p.name for p in tmp_path.iterdir()] == [body['file_name']]   # no oversize copy left
+    assert stored.stat().st_size <= MAX_BODY_BYTES
+    with Image.open(stored) as img:
+        assert img.format == 'PNG' and img.mode == 'RGBA'
+        assert max(img.size) < 1800
+        assert img.getpixel((1, 1))[3] == 0                                 # still clear
+        assert img.getpixel((img.width // 2, img.height // 2))[3] == 255    # the person opaque
+
+
+def test_a_transparent_avatar_that_fits_one_reply_is_kept_as_sent(client, tmp_path):
+    sent = _cutout((400, 400))
+    body = _upload(client, 'small_cutout.png', sent).get_json()
+    assert body['file_name'].endswith('_small_cutout.png')
     assert (tmp_path / body['file_name']).read_bytes() == sent
 
 

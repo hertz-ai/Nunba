@@ -92,7 +92,7 @@ def _save_file(file_obj, dest_dir):
 
 
 def _without_background(path, name):
-    """The avatar just saved at ``path`` with its background cut away onto plain white, by
+    """The avatar just saved at ``path`` with its background cut away and left transparent, by
     HARTOS's model (integrations/vision/bg_remove: U^2-Net human seg from MakeItTalk's
     backgroundremover, the owner's pick of its models, set up on need by model setup).  Owner
     2026-12-02: "the avatr upload is not doing BG removal?"  The photo as sent stays beside its
@@ -155,9 +155,10 @@ def _bounded_avatar(path, name):
     never reached the tablet, which showed the stock face.  A file over that is re-encoded by
     HARTOS's one shrink step for an image its producer did not size (frame_store.shrink_frame:
     a JPEG, never enlarged, a decompression bomb refused) at the largest size that fits: its
-    own size first, then half, and so on.  Returns (path, name) of what is stored.  A file that
-    fits, one with transparency (a JPEG would flatten it), and bytes that are no image are kept
-    as sent."""
+    own size first, then half, and so on.  One with transparency (an avatar cut out of its
+    background keeps it, bg_remove) is shrunk the same way into a PNG that keeps it, since a
+    JPEG would turn its clear pixels black.  Returns (path, name) of what is stored.  A file
+    that fits, and bytes that are no image, are kept as sent."""
     try:
         from integrations.mobile_adapter.adapter import MAX_BODY_BYTES
         if path.stat().st_size <= MAX_BODY_BYTES:
@@ -165,15 +166,11 @@ def _bounded_avatar(path, name):
         from PIL import Image
         with Image.open(path) as img:
             side = max(img.size)
-            if img.mode in ('RGBA', 'LA', 'PA') or 'transparency' in img.info:
-                logger.warning(f"Avatar {name} kept as sent: it has transparency, and a phone "
-                               f"cannot load it over its link ({path.stat().st_size} bytes)")
-                return path, name
         from integrations.vision.frame_store import shrink_frame
         sent = path.read_bytes()
         small = None
         while side >= 1:
-            small = shrink_frame(sent, max_side=side)
+            small = shrink_frame(sent, max_side=side, keep_alpha=True)
             if small is None or len(small) <= MAX_BODY_BYTES:
                 break
             side //= 2
@@ -182,7 +179,7 @@ def _bounded_avatar(path, name):
         return path, name
     if not small or len(small) > MAX_BODY_BYTES:
         return path, name
-    bounded_name = f"{Path(name).stem}.jpg"
+    bounded_name = f"{Path(name).stem}{'.png' if small[:8] == b'\x89PNG\r\n\x1a\n' else '.jpg'}"
     bounded = path.with_name(bounded_name)
     bounded.write_bytes(small)
     if bounded != path:
