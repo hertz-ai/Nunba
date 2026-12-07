@@ -47,7 +47,7 @@ const POLL_SLOW_MS = 30000;
  *
  * Usage in Demopage:
  *   const engineReady = useLocalEngineReady();
- *   if ((loading && timeSinceLastMsg < 10000) || !engineReady) {
+ *   if ((!engineReady && withinEngineBootGrace) || agentsLoading) {
  *     enqueue(); return;
  *   }
  */

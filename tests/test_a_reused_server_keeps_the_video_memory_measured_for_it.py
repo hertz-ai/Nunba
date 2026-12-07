@@ -23,8 +23,15 @@ fakes.  The fake orchestrator's notify_loaded does to the ledger what
 HARTOS's does (allocate('llm') books 0.0 when the row is missing and
 leaves a present row alone).  Nothing is spawned, downloaded or written
 outside pytest's tmp dir.
+
+#323: a server on the main port is kept only when it is Nunba's own start of
+the chosen model (LlamaConfig._keep_main_server: server_status.json names its
+PID, the OS socket table shows that PID listening, and it serves the chosen
+file).  So the server reused here is Nunba's own start of the chosen model:
+its record is written and the socket table and the stop are doubles.
 """
 import ast
+import json
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -32,6 +39,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 _PORT = 8080
+_PID = 4242
 
 
 class _Models:
@@ -93,8 +101,23 @@ def _nothing_measured_before_or_after():
     _forget_measurements()
 
 
+def _nunba_started(cfg, served_id):
+    """Nunba's own start of the model ``served_id`` names, recorded as its
+    spawn records it (_write_server_status), and chosen."""
+    import ntpath
+
+    from llama.llama_installer import MODEL_PRESETS
+    i, preset = next((i, p) for i, p in enumerate(MODEL_PRESETS)
+                     if p.file_name == ntpath.basename(served_id))
+    cfg.config['selected_model_index'] = i
+    cfg.server_status_file.write_text(json.dumps({
+        'running': True, 'pid': _PID, 'port': _PORT, 'started_by': 'Nunba',
+        'model': preset.display_name}), encoding='utf-8')
+
+
 def _patched(cfg, served_id, ledger):
-    """The stubs every start here runs under."""
+    """The stubs every start here runs under.  The stop finds nothing it may
+    stop (it records what it was asked)."""
     from llama.llama_config import LlamaConfig, ServerType
 
     orchestrator = MagicMock()
@@ -116,9 +139,13 @@ def _patched(cfg, served_id, ledger):
             return _Models(served_id)
         raise OSError('no network in this test')
 
+    listener = types.SimpleNamespace(pid=_PID, status='LISTEN',
+                                     laddr=types.SimpleNamespace(port=_PORT))
     return [
         patch.object(cfg, 'check_server_type', side_effect=alive),
         patch('requests.get', side_effect=get),
+        patch('core.resource_governor._listen_rows', return_value=[listener]),
+        patch.object(cfg, '_stop_caption_listener', return_value=[]),
         patch.object(LlamaConfig, '_propagate_llm_url'),
         patch.object(cfg, '_get_vram_manager', return_value=ledger),
         patch.dict(sys.modules, {'models.orchestrator': fake_module}),
@@ -139,6 +166,7 @@ def _fresh_config(tmp_config_dir):
 
 def _reuse(tmp_config_dir, served_id, ledger):
     cfg = _fresh_config(tmp_config_dir)
+    _nunba_started(cfg, served_id)
     stubs = _patched(cfg, served_id, ledger)
     for s in stubs:
         s.start()
@@ -181,15 +209,19 @@ def test_every_presets_measured_booking_is_kept(tmp_config_dir):
 def test_a_failed_switch_keeps_the_measured_booking_of_the_model_still_serving(
         tmp_config_dir):
     """The live 11:41:34 path.  The served model was spawned and measured in
-    this process; a switch to another model finds it still serving (a fresh
-    config holds no handle to stop it), reuses it, and reports the switch
-    failed.  The measured row stays."""
+    this process; a switch to another model finds it still serving (its stop
+    could not act) and reports the switch failed.  Since #323 the start does
+    not take that server for the model asked: it is left as it is and the
+    start goes on to its own (no binary here, so no spawn).  The measured row
+    stays."""
     (_, served), (asked_index, _) = _two_presets()
     ledger = types.SimpleNamespace(_allocations={})
     measured = _measured_figure(served)
     _spawn_measured(ledger, measured, _windows_path(served))
 
     cfg = _fresh_config(tmp_config_dir)
+    _nunba_started(cfg, _windows_path(served))
+    cfg.installer.find_llama_server.return_value = None
     stubs = _patched(cfg, _windows_path(served), ledger)
     for s in stubs:
         s.start()

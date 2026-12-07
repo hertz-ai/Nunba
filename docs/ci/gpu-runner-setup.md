@@ -245,7 +245,7 @@ After setup, a maintainer should:
 | Symptom                                     | Likely cause                         | Fix                                                               |
 | ------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------- |
 | `torch.cuda.is_available() == False`        | CPU-only torch wheel installed       | `pip install torch==2.2.0+cu121 --index-url https://download.pytorch.org/whl/cu121` |
-| `RuntimeError: CUDA error: out of memory`   | Previous test leaked a model         | Ensure `torch.cuda.empty_cache()` in test teardown; check `_oom_guard` |
+| `RuntimeError: CUDA error: out of memory`   | Previous test leaked a model         | Ensure `torch.cuda.empty_cache()` in test teardown |
 | Runner shows "offline"                      | systemd service crashed              | `sudo systemctl status actions.runner.*`; check disk space         |
 | `paths:` filter not firing                  | Glob is repo-root-relative           | Do **not** prefix with `./`; use `tts/**` not `./tts/**`           |
 | Host powers off mid-test                    | Idle watcher's `pgrep` race          | Extend `IDLE_MAX` or check Runner.Worker process name              |
