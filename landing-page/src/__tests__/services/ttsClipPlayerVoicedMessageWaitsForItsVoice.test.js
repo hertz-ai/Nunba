@@ -64,7 +64,7 @@ function speaker() {
   };
 }
 
-function page({currentTurn, element}) {
+function page({currentTurn, element, setDuration = () => {}}) {
   const voice = speaker();
   const scope = {
     claimForPage: clipPlayer.claimForPage,
@@ -81,7 +81,7 @@ function page({currentTurn, element}) {
     setMessages: () => {},
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
-    setDuration: () => {},
+    setDuration,
     setWaitingText: () => {},
     setLoading: () => {},
     setIsRequestInFlight: () => {},
@@ -318,5 +318,41 @@ describe('the realtime service hands the tell and the drop to the page', () => {
     es.open();
     es.fail();
     expect(states).toEqual([expect.objectContaining({connected: false})]);
+  });
+});
+
+// #194, owner 2026-12-08: "Goodnight, little one. Let's drift into a story
+// together. when this played as first segment the typing was so fast i guess
+// this is multi segment tts".  The typewriter types the row it is given at
+// the page's `duration` (ChatMessageList: animatingMessageIndex === index &&
+// duration > 0).  A voiced message set no duration of its own until the 5 s
+// race, so for its first 5 s it typed at whatever an earlier reply had left
+// there (live msg_1796729225244_qj2zpw: sentence 0 of 1.64 s, then 2.46 s,
+// then 67.38 s; the whole text was typed while sentence 0 played).
+describe('a voiced message types at its own pace from its first clip (#194)', () => {
+  const words = 'Goodnight, little one. Let\'s drift into a story together. Once upon a time a small fox '
+    + 'lived at the edge of a quiet wood, and every night she counted the stars before she slept.';
+  const ownPace = Math.max(2, words.split(/\s+/).length / 2.5);
+
+  test('its own duration is set when it comes, not 5 s later', () => {
+    rememberOwnTurn('vf-pace-1');
+    const durations = [];
+    const desktop = page({currentTurn: 'vf-pace-1', element: audioElement(),
+      setDuration: (v) => durations.push(v)});
+    desktop.receive('vf-pace-1-intermediate-1', words, {voiced: true});
+    expect(durations).toEqual([ownPace]);
+    jest.advanceTimersByTime(5001);
+    expect(durations).toEqual([ownPace]);   // the race does not set it again
+  });
+
+  test('its clips still play and the page still says nothing of it', () => {
+    rememberOwnTurn('vf-pace-2');
+    const el = audioElement();
+    const desktop = page({currentTurn: 'vf-pace-2', element: el});
+    desktop.receive('vf-pace-2-intermediate-1', words, {voiced: true});
+    expect(clipPlayer.playTtsClip(el, '/tts/audio/a.wav?s=0',
+      {requestId: 'vf-pace-2-intermediate-1', sentenceIndex: 0, sentenceFinal: false})).toBe('played');
+    jest.advanceTimersByTime(30000);
+    expect(desktop.voice.spoken).toEqual([]);
   });
 });

@@ -1529,7 +1529,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                     (a) => String(a.prompt_id) === String(syncAgent.prompt_id)
                   );
                   if (idx >= 0 && syncAgent.updated_at > (allAgents[idx].updated_at || '')) {
-                    allAgents[idx] = { ...allAgents[idx], ...syncAgent, _isSynced: true };
+                    // An empty value in the stored record never erases the
+                    // listed one: the record keeps image_url '' while the
+                    // listing carries the looked-up portrait, and the card fell
+                    // to the stock face (owner 12-08, #199 #125).
+                    const held = Object.fromEntries(
+                      Object.entries(syncAgent).filter(([, v]) => v !== '' && v != null)
+                    );
+                    allAgents[idx] = { ...allAgents[idx], ...held, _isSynced: true };
                   }
                 }
               });
@@ -2258,7 +2265,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setShowAgentsOverlay(false);
     logger.log('hello');
 
-    if (agent && agent.prompt_id !== currentAgent?.prompt_id) {
+    if (agent && agentKey(agent) !== agentKey(currentAgent)) { // #176 F2: a string id is the same agent
       if (currentAgent?.prompt_id && messages.length > 0) {
         logger.log(
           `💾 Saving ${messages.length} messages before selecting ${agent.name}`
@@ -2360,6 +2367,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // Wire to audioRef so VoiceVisualizer can animate
         audioRef.current = el;
         setIsPlayingResponse(true);
+        // A voice with no face takes the idle clip off the panel: the voice orb shows, and holds
+        // after the voice, until a reply comes with its face (startFace) or the agent or mode
+        // changes (#193; owner 11-30 "play audio visualiser ... until a video frame arrives";
+        // Android 1709a76c7 + d3e196d07).  Only the panel: the person's mode stays.
+        setVideoUrl((v) => (v === idleVideoUrlRef.current ? null : v));
       },
       onEnd: () => setIsPlayingResponse(false),
       onError: (err) => {
@@ -2426,6 +2438,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setIsPlayingResponse(true);
     // Its own layer, see-through until its first frame plays: the idle clip keeps playing under
     // it, so the wait for the first frames is never a blank (#129).
+    // A panel left with no clip (a voice-only reply's orb, #193; a pushed reply with no clip) gets
+    // the open agent's idle clip back under the face, so the face's end fades onto it (#185).
+    if (mediaModeRef.current === 'video') setVideoUrl((v) => v || idleVideoUrlRef.current);
     setLiveFace({url: live.url, shown: false});
     // The element must take the stream soon; if it never does, the message is heard.
     setTimeout(() => {
@@ -3013,6 +3028,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           if (!parsed.voiced) {
             speakHere();
           } else {
+            // Its own pace now (#194, owner 12-08: "the typing was so fast"): until the
+            // race it typed at the duration an earlier reply left.
+            startTypewriter();
             // What the page says of it takes its place in the turn: while an earlier
             // message of the turn is still being said it waits, so it never cuts that
             // clip (rv_voice R3-2).
@@ -3708,10 +3726,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const handleButtonClick = (chat) => {
     stopLiveAvatar(); // the last agent's live reply ends with its chat
-    setVideoUrl(null);
+    // No blanking here (#176): a click on the agent already open kept no idle clip, as the idle
+    // effect, keyed on the agent, never runs again; on a real switch that effect sets the new
+    // agent's own clip (hevolve.ai twin, Hevolve 24053ef).  Agents compare by agentKey (F2).
     setCurrentAgent(chat);
     logger.log('hello');
-    if (chat && chat.prompt_id !== currentAgent?.prompt_id) {
+    if (chat && agentKey(chat) !== agentKey(currentAgent)) {
       // for save messsage
       if (currentAgent?.prompt_id && messages.length > 0) {
         logger.log(
@@ -3769,7 +3789,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // (followsNewMessages).  Until 2026-11-29 every change scrolled.
     const last = messages[messages.length - 1];
     const endNow = chatEnd(messages);
-    const follow = followsNewMessages({
+    // The chat filled from no rows: an agent opened or switched to (its chat
+    // is cleared to the setup cards, then loaded), or the server copy filled
+    // an empty chat.  It lands on the latest message at once, wherever the
+    // view sat over the setup cards (#200, owner 2026-12-08: "after an agent
+    // is selected it usually scrolls to bottom immediately").
+    const filled = endNow.rows > 0 && !(chatEndRef.current && chatEndRef.current.rows);
+    const follow = filled || followsNewMessages({
       lastType: last && last.type, shouldScroll, wasAtEnd: chatAtEndRef.current,
       endBefore: chatEndRef.current, endNow,
     });
@@ -3778,15 +3804,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // trace makes the chat taller with no scroll event (#82/#111 review).
     if (!follow) chatAtEndRef.current = boxAtEnd(chatScrollBox(messagesEndRef.current));
     setTimeout(() => {
-      if (follow) scrollToBottom();
+      if (follow) scrollToBottom(filled ? 'auto' : 'smooth');
       if (shouldScroll) setShouldScroll(false);
     }, 50);
   }, [messages, shouldScroll]);
 
-  const scrollToBottom = () => {
+  const scrollToBottom = (behavior) => {
     if (messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({
-        behavior: 'smooth',
+        behavior,
         block: 'nearest',
         inline: 'nearest',
       });

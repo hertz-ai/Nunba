@@ -101,7 +101,13 @@ function page() {
     faceStarted: player.faceStarted,
     faceEnded: player.faceEnded,
     setIsPlayingResponse: () => {},
-    setVideoUrl: (u) => { videoUrl = u; videoUrlSets.push(u); },
+    // As React's setter: an updater reads the link on the panel, and a set to the same link changes
+    // nothing on the element, so only a new link is recorded (startFace keeps the idle clip, #185).
+    setVideoUrl: (u) => {
+      const next = typeof u === 'function' ? u(videoUrl) : u;
+      if (next !== videoUrl) videoUrlSets.push(next);
+      videoUrl = next;
+    },
     setLiveFace: (u) => { liveFace = typeof u === 'function' ? u(liveFace) : u; },
     setAnimatingMessageIndex: () => {},
     setTimeout: () => 0,

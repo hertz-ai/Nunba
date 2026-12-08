@@ -28,6 +28,7 @@ import {render, screen, fireEvent, waitFor} from '@testing-library/react';
 import {MemoryRouter, Routes, Route, useLocation} from 'react-router-dom';
 
 import {matchAgentBySlug, agentPath} from '../../../utils/agentSlug';
+import {agentKey} from '../../../utils/agentMediaMode';
 
 jest.mock('../../../assets/images/AgentPoster.png', () => 'agent-poster.png', {virtual: true});
 jest.mock('../../../components/footer', () => ({__esModule: true, default: () => null}));
@@ -273,6 +274,7 @@ function chatPage(open) {
     askStatesRef: {current: {}},
     navigate: (url) => { page.urls.push(url); },
     agentPath,
+    agentKey, // handleButtonClick compares agents by key (#176 F2)
     decryptedUserId: null,
     isGuestMode: true,
     chatApi: {syncAgents: () => Promise.resolve()},
