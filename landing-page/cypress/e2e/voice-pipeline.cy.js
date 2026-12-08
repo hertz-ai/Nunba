@@ -1,5 +1,7 @@
 /// <reference types="cypress" />
 
+import {fakeMic, fakeMicStream} from '../support/fakeMic';
+
 /**
  * Voice Pipeline E2E Tests — Full Streaming Capabilities
  *
@@ -129,34 +131,6 @@ describe('Voice Pipeline E2E', () => {
   }
 
   /**
-   * Make sure win.navigator.mediaDevices is there for cy.stub.  Chrome's
-   * navigator.mediaDevices is a getter with no setter, so the spec's old
-   * `win.navigator.mediaDevices = win.navigator.mediaDevices || {}` threw
-   * "Cannot set property mediaDevices of [object Navigator] which has only
-   * a getter" in onBeforeLoad (the nunba-chat-mic failure, 9e33a0f5).  On
-   * localhost it exists; only where it does not is a plain object defined.
-   */
-  function ensureMediaDevices(win) {
-    if (!win.navigator.mediaDevices) {
-      Object.defineProperty(win.navigator, 'mediaDevices', {
-        configurable: true,
-        value: {},
-      });
-    }
-  }
-
-  /**
-   * Create a mock MediaStream with a stubbed audio track.
-   */
-  function createMockStream() {
-    return {
-      getTracks: () => [{kind: 'audio', stop: cy.stub(), enabled: true}],
-      getAudioTracks: () => [{kind: 'audio', stop: cy.stub(), enabled: true}],
-      active: true,
-    };
-  }
-
-  /**
    * Create a mock SpeechRecognition class that fires events on demand.
    */
   function createMockSpeechRecognition() {
@@ -272,13 +246,13 @@ describe('Voice Pipeline E2E', () => {
     describe('1.1 Microphone Permission & Setup', () => {
       it('1.1.1 requests mic permission via getUserMedia on mic click', () => {
         /* SMOKE — validates existing Demopage mic button wiring */
-        const getUserMediaStub = cy.stub().resolves(createMockStream());
+        const getUserMediaStub = cy.stub().resolves(fakeMicStream());
 
         setupBaseIntercepts();
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
+            fakeMic(win);
             cy.stub(win.navigator.mediaDevices, 'getUserMedia').callsFake(
               getUserMediaStub
             );
@@ -313,7 +287,7 @@ describe('Voice Pipeline E2E', () => {
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
+            fakeMic(win);
             cy.stub(win.navigator.mediaDevices, 'getUserMedia').rejects(
               new DOMException('Permission denied', 'NotAllowedError')
             );
@@ -335,7 +309,7 @@ describe('Voice Pipeline E2E', () => {
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
+            fakeMic(win);
             cy.stub(win.navigator.mediaDevices, 'getUserMedia').rejects(
               new DOMException('Requested device not found', 'NotFoundError')
             );
@@ -351,15 +325,12 @@ describe('Voice Pipeline E2E', () => {
 
       it('1.1.4 creates MediaStream with audio track on permission grant', () => {
         /* SMOKE */
-        const mockStream = createMockStream();
+        const mockStream = fakeMicStream();
         setupBaseIntercepts();
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
-            cy.stub(win.navigator.mediaDevices, 'getUserMedia').resolves(
-              mockStream
-            );
+            fakeMic(win, mockStream);
           },
         });
         seedGuestAuth();
@@ -470,14 +441,11 @@ describe('Voice Pipeline E2E', () => {
       it('1.3.2 transitions to listening state when mic activated', () => {
         /* SMOKE — Demopage toggles isRecording on mic click */
         setupBaseIntercepts();
-        const mockStream = createMockStream();
+        const mockStream = fakeMicStream();
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
-            cy.stub(win.navigator.mediaDevices, 'getUserMedia').resolves(
-              mockStream
-            );
+            fakeMic(win, mockStream);
             win.SpeechRecognition = createMockSpeechRecognition();
             win.webkitSpeechRecognition = win.SpeechRecognition;
           },
@@ -1324,14 +1292,11 @@ describe('Voice Pipeline E2E', () => {
           body: ttsStatusAvailable,
         });
 
-        const mockStream = createMockStream();
+        const mockStream = fakeMicStream();
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
-            cy.stub(win.navigator.mediaDevices, 'getUserMedia').resolves(
-              mockStream
-            );
+            fakeMic(win, mockStream);
             win.SpeechRecognition = createMockSpeechRecognition();
             win.webkitSpeechRecognition = win.SpeechRecognition;
           },
@@ -1485,14 +1450,11 @@ describe('Voice Pipeline E2E', () => {
       it('6.4.1 mic button toggles between start and stop states', () => {
         /* SMOKE */
         setupBaseIntercepts();
-        const mockStream = createMockStream();
+        const mockStream = fakeMicStream();
         cy.visit('/', {
           timeout: 60000,
           onBeforeLoad(win) {
-            ensureMediaDevices(win);
-            cy.stub(win.navigator.mediaDevices, 'getUserMedia').resolves(
-              mockStream
-            );
+            fakeMic(win, mockStream);
             win.SpeechRecognition = createMockSpeechRecognition();
             win.webkitSpeechRecognition = win.SpeechRecognition;
           },

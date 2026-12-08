@@ -1,5 +1,7 @@
 /// <reference types="cypress" />
 
+import {fakeMic} from '../support/fakeMic';
+
 /**
  * Nunba Chat Panel Mic — F4 GREENLIT (orchestrator aa3ead1).
  *
@@ -34,26 +36,8 @@ function stubMicAndWs(opts = {}) {
       win.localStorage.setItem('hart_sealed', 'true');
       win.localStorage.setItem('hart_language', 'en');
 
-      // Mock getUserMedia → returns a fake MediaStream that won't actually
-      // emit audio.  The mock satisfies the permission flow without hitting
-      // the user's real microphone.
-      const fakeTrack = {
-        stop: () => {},
-        kind: 'audio',
-        enabled: true,
-      };
-      const fakeStream = {
-        getTracks: () => [fakeTrack],
-        getAudioTracks: () => [fakeTrack],
-      };
-      // Chrome's navigator.mediaDevices is a getter with no setter, so
-      // assigning to it threw "Cannot set property mediaDevices of
-      // [object Navigator] which has only a getter" before the page loaded
-      // (CI, shard 3).  Define it on this window's navigator instead.
-      Object.defineProperty(win.navigator, 'mediaDevices', {
-        configurable: true,
-        value: {getUserMedia: () => Promise.resolve(fakeStream)},
-      });
+      // The permission flow is granted without the real microphone.
+      fakeMic(win);
 
       // Mock WebSocket.  When wsConnects=true, simulate an open() so the
       // panel sees `activeMethod === 'ws'`.  When false, fail immediately
