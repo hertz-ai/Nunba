@@ -346,13 +346,14 @@ def upload_file():
 def upload_image():
     """Agent avatar upload (replaces MakeItTalk /upload_image/).
 
-    Accepts multipart form: image, user_id, name, request_id, prompt_id.
+    Accepts multipart form: image, user_id, name, request_id, prompt_id, remove_bg.
     Saves the image and records it as a teacher avatar in this node's DB
     (routes/db_routes.py), as MakeItTalk records it in central's.  The reply
     carries its teacher_avatar_id, the id a chat names to speak as this
     avatar; its voice is the recording uploaded with the same request_id.
-    As MakeItTalk does, the background is cut away first (_without_background);
-    toonify is a no-op locally (would need a separate model).
+    As MakeItTalk does, the background is cut away first (_without_background),
+    unless the form's remove_bg is 'false' (#201); toonify is a no-op locally
+    (would need a separate model).
     """
     image_file = request.files.get('image')
     if not image_file:
@@ -365,7 +366,11 @@ def upload_image():
     request_id = request.form.get('request_id', '')
 
     saved_path, name, _ = _save_file(image_file, AVATAR_DIR)
-    saved_path, name = _without_background(saved_path, name)
+    # #201, owner 2026-12-08: "bacground removal shd be made optional in avatar upload".  Each
+    # client's form sends remove_bg (MakeItTalk's name for the same choice); one that sends none
+    # keeps the cut.  The size bound and the face's gender (#128) run either way.
+    if request.form.get('remove_bg', 'true').strip().lower() != 'false':
+        saved_path, name = _without_background(saved_path, name)
     saved_path, name = _bounded_avatar(saved_path, name)
     logger.info(f"upload_image (avatar): {name} for user {user_id}")
 
