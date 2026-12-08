@@ -408,6 +408,12 @@ class TestModuleLevelHelpers:
 
         from llama import llama_config as lc
         lc._cached_config = None
+        # check_llama_health reads _find_live_llama_port's 3 s cache (5fa1ca0).
+        # A port an earlier test saw live within that window answered True
+        # with no probe at all (windows-latest, #72); start from an empty
+        # cache through the module's own reset (its docstring names this
+        # use: tests that mock requests.get).
+        lc.invalidate_llama_port_cache()
 
         with patch("llama.llama_config.requests.get", side_effect=req.exceptions.ConnectionError):
             result = lc.check_llama_health()
