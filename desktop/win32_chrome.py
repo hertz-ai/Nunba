@@ -233,6 +233,12 @@ if sys.platform == 'win32':
     user32.IsZoomed.argtypes = [wintypes.HWND]
     user32.IsZoomed.restype = wintypes.BOOL
 
+    # IsWindowArranged (Win+arrow / Snap Layouts) is missing on older
+    # Windows; snap_to_work_area treats a missing export as not arranged.
+    if hasattr(user32, 'IsWindowArranged'):
+        user32.IsWindowArranged.argtypes = [wintypes.HWND]
+        user32.IsWindowArranged.restype = wintypes.BOOL
+
     user32.TrackMouseEvent.argtypes = [ctypes.POINTER(TRACKMOUSEEVENT)]
     user32.TrackMouseEvent.restype = wintypes.BOOL
 
@@ -757,7 +763,12 @@ def maximize(hwnd: int) -> bool:
     return True
 
 
-def snap_to_work_area(hwnd, width_frac=None, edge='right'):
+# The default portrait right-dock's width as a fraction of the work-area
+# width.  Both snaps use it: the first page load and every restore (#197).
+PORTRAIT_DOCK_WIDTH_FRAC = 709 / 2560
+
+
+def snap_to_work_area(hwnd, width_frac=None, edge='right', only_if_docked=False):
     """Frame-aware snap: place the window flush inside the CURRENT monitor's
     WORK AREA (taskbar-excluded) in PHYSICAL pixels via SetWindowPos, so the
     window ALWAYS reaches the taskbar regardless of pywebview's logical
@@ -775,6 +786,11 @@ def snap_to_work_area(hwnd, width_frac=None, edge='right'):
     (philosophy B, cbd6daeb) for USER-driven snaps; this restores the same
     work-area awareness for the DEFAULT / programmatic (auto-layout) placement,
     which the native frame does not cover.  Returns True on dispatch.
+
+    only_if_docked=True (the restore, #197) corrects a docked window's drift
+    but never a place the person chose: it does nothing when Windows arranged
+    the window (Win+arrow, Snap Layouts) or when the window's centre is
+    outside the target dock (moved by hand, or dragged off a maximise).
     """
     if sys.platform != 'win32' or not hwnd:
         return False
@@ -788,6 +804,17 @@ def snap_to_work_area(hwnd, width_frac=None, edge='right'):
     else:
         w = max(200, min(wa_w, round(wa_w * float(width_frac))))
         x = (wa.right - w) if edge == 'right' else wa.left
+    if only_if_docked:
+        # IsWindowArranged is missing before Windows 10 2004: not arranged.
+        is_arranged = getattr(user32, 'IsWindowArranged', None)
+        if is_arranged is not None and is_arranged(hwnd):
+            return False
+        rect = window_rect(hwnd)
+        if rect is None:
+            return False
+        cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+        if not (x <= cx <= x + w and wa.top <= cy <= wa.bottom):
+            return False
     try:
         user32.SetWindowPos(hwnd, 0, x, wa.top, w, wa_h,
                             SWP_NOZORDER | SWP_NOACTIVATE)
@@ -797,11 +824,11 @@ def snap_to_work_area(hwnd, width_frac=None, edge='right'):
     # The one line that records the window's geometry, at the one place the
     # app decides it.  It logs what the window TOOK (read back), not only
     # what was asked for: the owner's window drifted from 709x1368 at
-    # (1851,0) to 740x1313 at (1710,0) and no log said when, because this
-    # snap is one-shot (app.py hooks it on events.loaded and it unhooks
-    # itself) and nothing else reads the rect.  A re-assertion loop is NOT
-    # the answer -- it would fight the owner's own drags; the answer is that
-    # the starting rect is on the record, so the next drift has a baseline.
+    # (1851,0) to 740x1313 at (1710,0) and no log said when.  This snap runs
+    # on the first page load and on each restore of a docked window (owner
+    # 12-08: "snap to grid on top right and bottom in restored portrait
+    # mode"), never on a timer, so a window the person placed stays put and
+    # each re-dock is on the record.
     logger.info('snap_to_work_area: hwnd=%s asked %sx%s at (%s,%s) edge=%s, '
                 'took %s', hwnd, w, wa_h, x, wa.top, edge, window_rect(hwnd))
     return True

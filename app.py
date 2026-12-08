@@ -4585,14 +4585,18 @@ def apply_window_positioning(window_instance, position_info):
             # ourselves.  Only the default right-dock is snapped; sidebar /
             # explicit --x/--y keep the reposition-only path.
             snapped = False
-            if (sys.platform.startswith('win') and mode != 'sidebar'
-                    and position_info.get('custom_x') is None):
+            if (sys.platform.startswith('win')
+                    and position_info.get('right_dock')):
                 hwnd = _resolve_hwnd(window_instance)
                 if hwnd:
                     try:
-                        from desktop.win32_chrome import snap_to_work_area
+                        from desktop.win32_chrome import (
+                            PORTRAIT_DOCK_WIDTH_FRAC,
+                            snap_to_work_area,
+                        )
                         snapped = snap_to_work_area(
-                            hwnd, width_frac=709 / 2560, edge='right')
+                            hwnd, width_frac=PORTRAIT_DOCK_WIDTH_FRAC,
+                            edge='right')
                     except Exception as _se:
                         logger.debug("snap_to_work_area failed, using move(): %s", _se)
             if not snapped:
@@ -8010,6 +8014,9 @@ def main():
         'sidebar_width': args.sidebar_width if args.sidebar else 0,
         'custom_x': custom_x,
         'custom_y': custom_y,
+        # The default portrait right-dock: snapped on first load and on each
+        # restore.  --sidebar and --x/--y windows are placed by their flags.
+        'right_dock': not args.sidebar and custom_x is None,
     }
     # Get initial URL - Launch in local mode by default
     initial_url = f"http://localhost:{args.port}/local"
@@ -8934,6 +8941,10 @@ def main():
         #     can close over it; the full recovery-guard block further down
         #     continues to use the SAME list instance). ──
         _page_loaded_ok = [False]  # set True when React mounts successfully
+        # Held while one restore thread does the #197 re-dock / paint nudge in
+        # step (0) of _force_remount_and_paint; a thread that arrives while
+        # it is held skips them, so their size changes never interleave.
+        _paint_nudge_lock = threading.Lock()
 
         # Reusable mount-recovery helper. Invoked from THREE entry points:
         #   1. _on_bg_shown             — pywebview's `shown` event after
@@ -9044,6 +9055,16 @@ def main():
                         # exists to prevent.
                         try:
                             from desktop.win32_chrome import (
+                                PORTRAIT_DOCK_WIDTH_FRAC,
+                                SWP_NOACTIVATE,
+                                SWP_NOMOVE,
+                                SWP_NOZORDER,
+                                snap_to_work_area,
+                            )
+                            from desktop.win32_chrome import (
+                                user32 as _w32,
+                            )
+                            from desktop.win32_chrome import (
                                 window_rect as _win_rect,
                             )
                             _rect_before = _win_rect(_hwnd)
@@ -9065,13 +9086,49 @@ def main():
                 # with nothing recording when: the snap that sets the initial
                 # rect is one-shot and unhooks itself, and this restore is the
                 # only thing the app itself does to the window afterwards.
-                # It records; it does not re-assert — re-asserting would undo
-                # the owner's own drags.
+                # It records only; the #197 snap below is the one re-assert.
                 if _hwnd and _win_rect is not None:
                     logger.info(
                         "[GEOMETRY:%s] restore(): iconic=%s maximized=%s "
                         "rect %s -> %s", origin, _was_iconic, _is_maximized,
                         _rect_before, _win_rect(_hwnd))
+                # #197, owner 12-08: "Ideally it shd snap to grid on top right
+                # and bottom in restored portrait mode".  A restored window
+                # takes the startup right-dock again (same snap, same width),
+                # which also undoes the 22x11 px each maximise -> normal cycle
+                # took off it ("everytie we resize we shrink").  Only a
+                # right-dock window still in the dock: a window Windows
+                # arranged or the person moved stays (only_if_docked).  A
+                # changed rect re-bounds the WebView, which repaints it as a
+                # maximise did.  Otherwise (exact dock, or not re-docked) the
+                # rect is unchanged and a minimise -> restore stayed black
+                # ("The WebView isn't painting"), so the height goes 1
+                # physical px up and back.  Not when maximised (guarded
+                # above) or still minimised.  The lock keeps two overlapping
+                # runs (events_restored and taskbar_restore) from interleaving
+                # their size changes; one that starts after (they came 0.39 s
+                # apart live) does one more harmless nudge.
+                if (_hwnd and _win_rect is not None and not _is_maximized
+                        and not _wc.windll.user32.IsIconic(_hwnd)
+                        and _paint_nudge_lock.acquire(blocking=False)):
+                    try:
+                        _r = _win_rect(_hwnd)
+                        if position_info.get('right_dock'):
+                            snap_to_work_area(
+                                _hwnd, width_frac=PORTRAIT_DOCK_WIDTH_FRAC,
+                                edge='right', only_if_docked=True)
+                        if _r and _win_rect(_hwnd) == _r:
+                            _swp = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                            _w32.SetWindowPos(
+                                _hwnd, 0, 0, 0, _r[2], _r[3] + 1, _swp)
+                            time.sleep(0.1)
+                            _w32.SetWindowPos(
+                                _hwnd, 0, 0, 0, _r[2], _r[3], _swp)
+                            logger.info(
+                                "[REMOUNT:%s] paint nudge: %sx%s, +1 px "
+                                "height and back", origin, _r[2], _r[3])
+                    finally:
+                        _paint_nudge_lock.release()
             except Exception as _wr_err:
                 logger.debug(
                     f"[REMOUNT:{origin}] window.restore() guard raised: {_wr_err}")
@@ -9105,16 +9162,19 @@ def main():
                 because pywebview's `shown` event didn't fire, leaving WebView2
                 compositor suspended even though React had already mounted.
                 """
+                # PRIMARY signal: index.html's MutationObserver sets
+                # window._reactMounted=true the instant React injects real
+                # content into #root (ignoring style/script/noscript noise and
+                # sub-50-char nodes).  The children.length check is a fallback
+                # for the window between observer install and first mutation.
+                # #197: these notes were `//` lines inside the script, which
+                # has no newlines, so pywebview's eval() saw everything after
+                # the first `//` as a comment and every probe was a
+                # SyntaxError reported as 'probe_failed'.  Keep the script
+                # free of `//` comments.
                 try:
                     return _window.evaluate_js(
                         "(function(){"
-                        "  // PRIMARY signal — index.html's MutationObserver"
-                        "  // sets window._reactMounted=true the instant React"
-                        "  // injects real content into #root (ignoring"
-                        "  // style/script/noscript noise + sub-50-char nodes)."
-                        "  // This is the canonical mount flag — Python's"
-                        "  // children.length check below is a fallback for the"
-                        "  // window between observer install and first mutation."
                         "  if (window._reactMounted === true) return 'mounted';"
                         "  var r = document.getElementById('root');"
                         "  if (!r) return 'no_root';"
@@ -9147,23 +9207,16 @@ def main():
 
                 if state == 'mounted':
                     _page_loaded_ok[0] = True
-                    # React is up but CSS transitions (opacity, blur) may not
-                    # have fired — WebView2 suspends CSS animations while hidden.
-                    # Force all transition-dependent elements to their final state.
+                    # Force a relayout + repaint.  #197: no opacity forcing.
+                    # ad7f89b11 (03-24) set every inline "opacity: 0" element
+                    # (and #hero-section) to 1 on a guess that hidden-time
+                    # transitions "may not have fired"; no case was cited, the
+                    # branch was dead 05-10..12-08 with no stuck-hero report,
+                    # and it would show what the page hides on purpose
+                    # (Agent.js hero/demo crossfade).
                     try:
                         _window.evaluate_js(
                             "(function(){"
-                            "  var hero = document.getElementById('hero-section');"
-                            "  if (hero) {"
-                            "    hero.style.transition = 'none';"
-                            "    hero.style.opacity = '1';"
-                            "    hero.style.filter = 'none';"
-                            "  }"
-                            "  document.querySelectorAll('[style*=\"opacity: 0\"]').forEach(function(el){"
-                            "    el.style.transition = 'none';"
-                            "    el.style.opacity = '1';"
-                            "    el.style.filter = 'none';"
-                            "  });"
                             "  document.body.style.display = 'none';"
                             "  void document.body.offsetHeight;"
                             "  document.body.style.display = '';"
@@ -9172,8 +9225,7 @@ def main():
                     except Exception:
                         pass
                     logger.info(
-                        f"[REMOUNT:{origin}] React mounted — "
-                        "transitions forced, repaint done")
+                        f"[REMOUNT:{origin}] React mounted — repaint done")
                     return
 
                 # 'probe_failed' is NOT a mount problem — evaluate_js

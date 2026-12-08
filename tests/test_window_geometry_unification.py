@@ -30,12 +30,15 @@ What this file pins:
   D. Geometry is OBSERVABLE: the snap records the rect the window actually
      took (not just the one it asked for), and the restore path records the
      rect either side of ``restore()`` together with the iconic/maximized
-     state.  Nothing here RE-ASSERTS geometry: the owner's own drags stay.
+     state.  No timer re-asserts geometry.  A restore re-docks a docked
+     window (owner 12-08: "snap to grid on top right and bottom in restored
+     portrait mode"); a window the person placed elsewhere stays.
 
 Why D exists: the owner's window drifted from 709x1368 at (1851,0) to
 740x1313 at (1710,0) and no log line recorded when or how.
-``snap_to_work_area`` is one-shot -- app.py hooks it on ``events.loaded``,
-it unhooks itself (app.py:4379-4387) and never runs again -- so after boot
+``snap_to_work_area`` was one-shot then -- app.py hooked it on
+``events.loaded`` and it unhooked itself (it now also runs on a restore,
+#197) -- so after boot
 nothing in this process records the window's rect at all.
 """
 
@@ -207,11 +210,12 @@ class _FakeUser32:
     """user32/gdi32 as these helpers call them, recording every call."""
 
     def __init__(self, *, window_dpi=192, system_dpi=144, rect=(1851, 0, 2560, 1368),
-                 work_area=(1851, 0, 2560, 1368), set_pos_ok=True):
+                 work_area=(1851, 0, 2560, 1368), set_pos_ok=True,
+                 zoomed=False, iconic=False, arranged=False):
         self.calls = []
         self.window_dpi = window_dpi
         self.system_dpi = system_dpi
-        self.rect = rect
+        self.rect = rect  # (left, top, right, bottom), physical px
         self.work_area = work_area
         self.set_pos_ok = set_pos_ok
         self.user32 = types.SimpleNamespace(
@@ -223,6 +227,9 @@ class _FakeUser32:
             MonitorFromWindow=lambda h, f: 0xBEEF,
             GetMonitorInfoW=self._get_monitor_info,
             GetLastError=lambda: 1400,
+            IsZoomed=lambda h: zoomed,
+            IsIconic=lambda h: iconic,
+            IsWindowArranged=lambda h: arranged,
         )
         self.gdi32 = types.SimpleNamespace(
             GetDeviceCaps=lambda dc, idx: self.system_dpi)
@@ -245,7 +252,15 @@ class _FakeUser32:
 
     def _set_window_pos(self, hwnd, after, x, y, w, h, flags):
         self.calls.append(("SetWindowPos", hwnd, (x, y), (w, h)))
-        return 1 if self.set_pos_ok else 0
+        if not self.set_pos_ok:
+            return 0
+        left, top, right, bottom = self.rect
+        if flags & 0x0002:  # SWP_NOMOVE
+            x, y = left, top
+        if flags & 0x0001:  # SWP_NOSIZE
+            w, h = right - left, bottom - top
+        self.rect = (x, y, x + w, y + h)
+        return 1
 
     def named(self, name):
         return [c for c in self.calls if c[0] == name]
@@ -384,8 +399,10 @@ class GeometryIsObservable(unittest.TestCase):
         self.assertIn("_rect_before", body)
 
     def test_nothing_re_asserts_the_geometry_on_a_timer(self):
-        """A watchdog that re-applied the rect would fight the owner's own
-        drags.  Drift is made observable, never corrected."""
+        """A watchdog that re-applied the rect on a timer would fight the
+        person's own drags.  Drift is corrected only on a restore, and only
+        for a window still in the right dock (owner 12-08: "snap to grid on
+        top right and bottom in restored portrait mode")."""
         src = APP_PY.read_text(encoding="utf-8")
         watchdog = src[src.index("def _taskbar_restore_watchdog("):]
         watchdog = watchdog[:watchdog.index("threading.Thread(", 1)]
