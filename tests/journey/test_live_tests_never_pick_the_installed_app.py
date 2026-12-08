@@ -32,7 +32,6 @@ def only_the_installed_app_answers(monkeypatch):
 
     monkeypatch.setattr(requests, 'get', get)
     monkeypatch.delenv('NUNBA_LIVE_URL', raising=False)
-    monkeypatch.delenv('NUNBA_COVERAGE_STRICT', raising=False)
 
 
 def test_the_e2e_fixture_does_not_pick_it(only_the_installed_app_answers, monkeypatch):
@@ -62,4 +61,4 @@ def test_j210_does_not_pick_it(only_the_installed_app_answers):
 def test_the_e2e_live_suite_does_not_pick_it(only_the_installed_app_answers):
     import tests.test_e2e_live as e2e_live
     assert ':5000' not in (e2e_live.BASE or '')
-    assert e2e_live._live_base() is None
+    assert e2e_live._pick_live_base_url() is None

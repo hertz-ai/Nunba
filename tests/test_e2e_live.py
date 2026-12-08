@@ -18,16 +18,11 @@ BASE = ''  # set by check_server from the one picker
 TIMEOUT = 30  # Waitress threads can be blocked by background retries
 
 
-def _live_base():
-    """The live Nunba to drive: tests/e2e/conftest.py _pick_live_base_url."""
-    return _pick_live_base_url()
-
-
 @pytest.fixture(scope='session', autouse=True)
 def check_server():
     """Skip all tests if no live Nunba is named and running."""
     global BASE
-    BASE = _live_base() or ''
+    BASE = _pick_live_base_url() or ''
     if not BASE:
         pytest.skip('No live Nunba named: set NUNBA_LIVE_URL to drive one')
     try:

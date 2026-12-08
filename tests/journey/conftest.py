@@ -57,8 +57,8 @@ from conftest import (
 
 # ── NUNBA_USE_LIVE override ─────────────────────────────────────────
 # When NUNBA_USE_LIVE=1, we bypass the in-process Flask fixture and
-# route `nunba_flask_app` to an HTTP client that talks to the already-
-# running desktop Nunba on :5000.  This avoids re-importing main.py
+# route `nunba_flask_app` to an HTTP client that talks to the live
+# Nunba `_pick_live_base_url` names.  This avoids re-importing main.py
 # (HARTOS + torch + redis cold-boot) for every test.
 
 

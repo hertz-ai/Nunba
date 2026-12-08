@@ -11,8 +11,7 @@ the instrumented React build lands in `landing-page/`.
   `/_debug/coverage/{flush,shutdown}` loopback endpoints.
 - Pytest-journey runs against the live daemon via the
   `_LiveHTTPAdapter` in `tests/e2e/conftest.py`
-  (`NUNBA_LIVE_URL=http://127.0.0.1:5189` +
-  `NUNBA_COVERAGE_STRICT=1`).
+  (`NUNBA_LIVE_URL=http://127.0.0.1:5189`).
 - `coverage combine` merges `.coverage.*` fragments from BOTH the
   Flask daemon and the in-process pytest runner.
 - Reports land in `tests/coverage/python/{htmlcov,coverage.xml,coverage.json}`.
