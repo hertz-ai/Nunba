@@ -34,6 +34,7 @@ const path = require('path');
 
 const {
   openSttLink, sttConfigMessage, micOf, micTurnText, MIC_STOPPED_CUE, agentVoiceTailMs, hearsAgentVoice,
+  agentVoiceMessage,
 } = require('../../hooks/useSpeechRecognition');
 
 const PAGE = path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
@@ -73,6 +74,8 @@ const received = (sock) => sock.sent.map((d) => (typeof d === 'string'
   ? (JSON.parse(d).control || JSON.parse(d).type) : 'audio'));
 const framesSent = (sock) => received(sock).filter((d) => d === 'audio').length;
 const ends = (sock) => received(sock).filter((d) => d === 'final').length;
+// Frames heard over the agent's voice, sent to the hearing recorder only (#361 P0).
+const recorded = (sock) => received(sock).filter((d) => d === 'agent_voice').length;
 
 // The page's microphone and audio graph, with the latencies it reports.
 function fakeAudio({rate = 16000, outputLatency, baseLatency, inputLatency} = {}) {
@@ -105,7 +108,7 @@ function fakeAudio({rate = 16000, outputLatency, baseLatency, inputLatency} = {}
 const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
   'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage', 'micOf',
   'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
-  'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
+  'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice', 'agentVoiceMessage'];
 
 // The playback state the page's render feeds the gate with.
 const voiceState = () => ({ttsActiveRef: {current: false}, agentVoiceEndedAtRef: {current: null}});
@@ -136,6 +139,7 @@ async function chatPage(graph, voice = voiceState()) {
     agentVoiceEndedAtRef: voice.agentVoiceEndedAtRef,
     agentVoiceTailMs,
     hearsAgentVoice,
+    agentVoiceMessage,
   };
   const tier = cut(SRC, 'const _useStreamingWhisper = async () => {', 'const _useWebSpeech = () => {');
   // eslint-disable-next-line no-new-func
@@ -198,12 +202,13 @@ describe('the tail after the agent stops speaking', () => {
 });
 
 describe('the chat page mic', () => {
-  test('sends nothing while the agent speaks on this page', async () => {
+  test('sends nothing to be decoded while the agent speaks on this page; the recorder gets it', async () => {
     const {audio, voice, sock} = await chatPage();
     render(voice, {isSpeaking: true});
     audio.frame();
     audio.frame();
     expect(framesSent(sock)).toBe(0);
+    expect(recorded(sock)).toBe(2);
   });
 
   test('the frame being captured as the voice stops is not sent (10:20:51, Mm-hmm)', async () => {
@@ -267,17 +272,33 @@ describe('the chat page mic', () => {
     audio.frame();                                // the person, before the agent speaks
     render(voice, {isPlayingResponse: true});
     audio.frame();
-    audio.frame();                                // during the reply: nothing sent
+    audio.frame();                                // during the reply: nothing to decode
     render(voice, {isPlayingResponse: false});
     jest.advanceTimersByTime(256);
     audio.frame();                                // after the tail
-    expect(received(sock)).toEqual(['config', 'audio', 'audio', 'audio']);
+    // The reply's frames reach the recorder only (#361 P0), never the decoder.
+    expect(received(sock)).toEqual(['config', 'audio', 'audio', 'agent_voice', 'agent_voice', 'audio']);
   });
 
   // rv_2e86 F1's case ("a mic the person clicked keeps its dictation whole
   // when the agent speaks") is gone with the clicked push-to-talk mic: the
   // button now starts this same mic, so the case above covers it (owner
   // 2026-11-29, one mic).
+
+  test('a reconnect during the reply: the voice is not held for the new socket; the person is (#361 P0)', async () => {
+    const {audio, voice, sock} = await chatPage();
+    render(voice, {isSpeaking: true});
+    audio.frame();                                // recorded while open
+    sock.serverClose();
+    audio.frame();                                // socket down: dropped, never held
+    render(voice, {isSpeaking: false});
+    jest.advanceTimersByTime(256);
+    audio.frame();                                // the person, held while down
+    jest.advanceTimersByTime(500);
+    sockets[1].open();
+    expect(received(sock)).toEqual(['config', 'agent_voice']);
+    expect(received(sockets[1])).toEqual(['config', 'audio']);
+  });
 
   test('a mic that sent nothing before the voice ends nothing', async () => {
     const {audio, voice, sock} = await chatPage();
@@ -286,7 +307,7 @@ describe('the chat page mic', () => {
     render(voice, {isSpeaking: false});
     jest.advanceTimersByTime(256);
     audio.frame();
-    expect(received(sock)).toEqual(['config', 'audio']);
+    expect(received(sock)).toEqual(['config', 'agent_voice', 'audio']);
   });
 });
 

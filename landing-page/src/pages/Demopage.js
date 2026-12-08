@@ -74,7 +74,7 @@ import {getStableDeviceIdOnce} from '../utils/deviceId';
 import {useTTS} from '../hooks/useTTS';
 // ── Camera frames, streamed while the owner's camera consent is on file ──
 import {setCameraConsent, useConsentedCameraStream} from '../hooks/useCameraConsent';
-import {sttConfigMessage, micOf, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice} from '../hooks/useSpeechRecognition';
+import {sttConfigMessage, micOf, micTurnText, OPEN_MIC_CUE, MIC_STOPPED_CUE, openSttLink, agentVoiceTailMs, hearsAgentVoice, agentVoiceMessage} from '../hooks/useSpeechRecognition';
 import {getTtsAudioElement} from '../services/ttsAudioElement';
 import {
   playTtsClip, queueForTurn, faceCameFor, faceStarted, faceEnded,
@@ -4142,16 +4142,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               + `(output latency ${audioCtx.outputLatency}, base latency ${audioCtx.baseLatency}, `
               + `input latency ${latencies.inputLatencyS})`);
           }
-          if (hearsAgentVoice(ttsActiveRef.current, voiceEndedAt, Date.now(), tailMs)) {
-            if (!deafForVoice) {
-              // The live row keeps only the words waiting to be sent; what
-              // is heard over the voice is not drawn (showLive).
-              setLiveHeard(fullText);
-            }
-            deafForVoice = true;
-            return;
-          }
-          deafForVoice = false;
           let float32 = e.inputBuffer.getChannelData(0);
 
           // Resample if AudioContext gave a different rate than 16kHz
@@ -4170,6 +4160,22 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           for (let i = 0; i < float32.length; i++) {
             pcm16[i] = Math.max(-32768, Math.min(32767, Math.round(float32[i] * 32767)));
           }
+          if (hearsAgentVoice(ttsActiveRef.current, voiceEndedAt, Date.now(), tailMs)) {
+            if (!deafForVoice) {
+              // The live row keeps only the words waiting to be sent; what
+              // is heard over the voice is not drawn (showLive).
+              setLiveHeard(fullText);
+            }
+            deafForVoice = true;
+            // #361 P0: the frame goes to the hearing recorder only, never to
+            // be decoded, and only while the socket is open (an open link
+            // holds nothing: its open sends the hold first), so it never
+            // waits in the reconnect hold.  It measures what the echo
+            // canceller leaves of the agent's own voice.
+            if (link.isOpen()) link.send(agentVoiceMessage(pcm16));
+            return;
+          }
+          deafForVoice = false;
           // While the socket is down the link holds the frame and sends it
           // once it is back.
           link.send(pcm16.buffer);

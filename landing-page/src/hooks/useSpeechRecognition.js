@@ -97,10 +97,25 @@ export function agentVoiceTailMs({frameSamples, sampleRate, outputLatencyS, inpu
 
 // Whether what a mic captures `now` may carry the agent's own voice: while
 // it plays on the page (`voiceOn`), and until `tailMs` after it stopped at
-// `voiceEndedAt` (ms on the clock `now` reads).  Such audio is never sent.
+// `voiceEndedAt` (ms on the clock `now` reads).  Such audio is never sent to
+// be decoded; it goes to the hearing recorder only (agentVoiceMessage).
 export function hearsAgentVoice(voiceOn, voiceEndedAt, now, tailMs) {
   if (voiceOn) return true;
   return typeof voiceEndedAt === 'number' && now - voiceEndedAt < tailMs;
+}
+
+// A frame heard while the agent speaks, as the one text message the speech
+// server hands to its hearing recorder and never decodes (#361 P0; HARTOS
+// whisper_tool's 'agent_voice' control): {"control":"agent_voice",
+// "pcm":"<base64 PCM16>"}.  It measures what the browser's echo canceller
+// leaves of the agent's own voice; an older server skips it.
+export function agentVoiceMessage(pcm16) {
+  const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return JSON.stringify({control: 'agent_voice', pcm: btoa(binary)});
 }
 
 // How long a mic waits before each try to get its speech socket back.  After
