@@ -211,6 +211,38 @@ def test_a_key_deleted_through_the_vault_is_gone_everywhere_at_once(page):
     assert not page.registry().get('groq').has_api_key()
 
 
+def test_a_remove_that_hartos_could_not_take_back_is_an_error(page, monkeypatch):
+    """An installed HARTOS older than release_credential (52c7ef8e5) keeps
+    its held copy, and agents still read the key through its alias.  The
+    page must not say the key is gone: the DELETE answers 500, as it did
+    before 6f857a78 (rv_fwd X1)."""
+    import hartos.ai_key_vault as hartos_vault
+
+    assert page.set_key('groq', DUMMY).status_code == 200
+
+    class _OlderHartosVault:
+        """A HARTOS vault from before release_credential."""
+
+    monkeypatch.setattr(hartos_vault, 'get_ai_key_vault', _OlderHartosVault)
+    resp = page.remove_key('groq')
+    assert resp.status_code == 500, resp.get_json()
+
+
+def test_a_remove_with_no_hartos_installed_is_done(page, monkeypatch):
+    """With no HARTOS at all nothing holds a copy, so the key leaving the
+    desktop vault and the environment is the whole job."""
+    import sys
+
+    from desktop.ai_key_vault import AIKeyVault
+    assert page.set_key('groq', DUMMY).status_code == 200
+    monkeypatch.setitem(sys.modules, 'hartos.ai_key_vault', None)
+
+    resp = page.remove_key('groq')
+    assert resp.status_code == 200, resp.get_json()
+    assert AIKeyVault.get_instance().get_tool_key('GROQ_API_KEY') is None
+    assert 'GROQ_API_KEY' not in os.environ
+
+
 @pytest.mark.parametrize('name', ['GROQ_API_KEY', 'OPENROUTER_API_KEY'])
 def test_a_key_some_code_reads_from_the_environment_reaches_it(page, name):
     """The provider keys a consumer reads from os.environ: GROQ_API_KEY
