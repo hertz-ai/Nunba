@@ -2,7 +2,8 @@ import { API_BASE_URL } from '../../config/apiBase';
 import {
   CAMERA_CONSENT_TYPE, CONSENT_ANSWER_TYPES, FINGERPRINT_CAPTION, answerCoversAsk,
   askTitle, askerOf, asksForSecret, canDecline, consentAskText, declineLabel,
-  declineNote, deviceFingerprint, grantLabel, isPerRequester, secretName,
+  declineNote, deviceFingerprint, grantLabel, isPerRequester, neverAskAgainLabel,
+  secretName,
 } from '../../constants/consentAsks';
 import { NUNBA_CAMERA_CONSENT } from '../../constants/events';
 import { formatMoney } from '../../constants/liquidFragments';
@@ -1642,6 +1643,10 @@ function consentCardFor(data) {
       declineLabel: canDecline(type)
         ? declineLabel(type, data.agent_id, data.agent_name, data.agent_asker)
         : null,
+      // A camera or screen ask an agent's task filed: its plain no is for
+      // that request, and this choice turns the type off for the agent
+      // (owner 2026-12-08).  null on every other card.
+      neverAskLabel: canDecline(type) ? neverAskAgainLabel(type, data.agent_id) : null,
     };
   }
   const platform = data.platform || data.scope || 'platform';
@@ -1790,12 +1795,15 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
       {consent_type: card.consentType, scope: card.scope, ...askId()}), true);
   };
   // The ask's own agent: a no to one agent's ask leaves the others open.
-  const decline = async () => {
+  // ``never``: "Never ask again for this agent" (never_ask_again), the
+  // standing no for that agent; without it a camera or screen ask's no is
+  // for the request that asked (HARTOS ConsentService.decline).
+  const decline = async (never = false) => {
     if (busy) return;
-    setBusy('decline');
+    setBusy(never ? 'never' : 'decline');
     await answer('decline', () => consentApi.decline({
       consent_type: card.consentType, scope: card.scope, agent_id: card.agentId,
-      ...askId(),
+      ...askId(), ...(never ? {never_ask_again: true} : {}),
     }), false);
   };
   // Which ask the answer is for, when the card knows it (a phone's ask).
@@ -1888,7 +1896,7 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
       {error && <AnswerError text={error} />}
       {card.declineLabel && (
         <Typography variant="caption" sx={{display: 'block', opacity: 0.6, mb: 1}}>
-          {declineNote(card.consentType, card.declineLabel)}
+          {declineNote(card.consentType, card.declineLabel, card.agentId)}
         </Typography>
       )}
       <Box sx={{display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end'}}>
@@ -1897,10 +1905,17 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
           Not now
         </button>
         {card.declineLabel && (
-          <button className="btn-feedback" onClick={decline} disabled={Boolean(busy)}
+          <button className="btn-feedback" onClick={() => decline()} disabled={Boolean(busy)}
             aria-busy={busy === 'decline'}
             style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #FF6B6B', background: 'transparent', color: '#FF6B6B', cursor: 'pointer'}}>
             {card.declineLabel}
+          </button>
+        )}
+        {card.neverAskLabel && (
+          <button className="btn-feedback" onClick={() => decline(true)} disabled={Boolean(busy)}
+            aria-busy={busy === 'never'}
+            style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #FF6B6B', background: 'transparent', color: '#FF6B6B', cursor: 'pointer'}}>
+            {card.neverAskLabel}
           </button>
         )}
         <button className="btn-feedback" data-testid="liquid-consent-grant" onClick={grant}

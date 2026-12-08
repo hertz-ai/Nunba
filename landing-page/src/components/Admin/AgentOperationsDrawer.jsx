@@ -516,8 +516,13 @@ export function AgentPermissionsPanel({ agentId }) {
       if (turnOn) {
         await consentApi.reopen({ consent_type: p.consentType, scope: p.scope });
       } else {
+        // The standing off for this agent, the write the card's "Never ask
+        // again for this agent" makes: a camera or screen card of this
+        // agent open at this moment cannot make it a no for one request
+        // (HARTOS ConsentService.decline).
         await consentApi.decline({
           consent_type: p.consentType, scope: p.scope, agent_id: String(agentId),
+          never_ask_again: true,
         });
       }
       await load();

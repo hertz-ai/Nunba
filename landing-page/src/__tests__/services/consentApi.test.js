@@ -143,6 +143,26 @@ describe('consentApi.list', () => {
   });
 });
 
+// ── decline — POST /api/social/consent/decline ───────────────────────────
+describe('consentApi.decline', () => {
+  it('sends a plain no as before: no never_ask_again', async () => {
+    await consentApi.decline({consent_type: 'camera_capture', scope: '*', agent_id: '54'});
+    expect(mockAxiosInstance.post).toHaveBeenCalledWith('/consent/decline', {
+      consent_type: 'camera_capture', scope: '*', agent_id: '54',
+      request_id: undefined, never_ask_again: undefined,
+    });
+  });
+
+  it('forwards never_ask_again, the standing no for the agent (rv_cam F5)', async () => {
+    await consentApi.decline({consent_type: 'camera_capture', scope: '*',
+                              agent_id: '54', never_ask_again: true});
+    expect(mockAxiosInstance.post).toHaveBeenCalledWith('/consent/decline', {
+      consent_type: 'camera_capture', scope: '*', agent_id: '54',
+      request_id: undefined, never_ask_again: true,
+    });
+  });
+});
+
 // ── API surface ──────────────────────────────────────────────────────────
 describe('consentApi structure', () => {
   it('exports the 3 methods in the F3 spec', () => {

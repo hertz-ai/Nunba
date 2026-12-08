@@ -343,6 +343,64 @@ describe("AgentOverlay consent.request — Don't allow", () => {
     ).toBeInTheDocument();
   });
 
+  // Owner 2026-12-08: a camera or screen ask an agent's task filed asks again
+  // in the next request after a plain "Don't allow"; the card gains "Never
+  // ask again for this agent", the per-agent off (HARTOS decline with
+  // never_ask_again, the write Admin's Off makes).
+  const CAMERA_ASK = {
+    type: 'consent.request',
+    msg_id: 'consent.request:row-cam-no',
+    consent_type: 'camera_capture',
+    scope: '*',
+    agent_id: '54',
+    agent_name: 'Vijai',
+    agent_asker: 'Agent Vijai',
+    reason: 'Camera access needed: show me the drawing',
+  };
+
+  test("a camera card's plain no is sent as before, for this request", async () => {
+    const send = mountOverlay();
+    send(CAMERA_ASK);
+    expect(
+      await screen.findByText(/"Don't allow Agent Vijai" is for this request/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: "Don't allow Agent Vijai"}));
+    await waitFor(() => {
+      expect(consentApi.decline).toHaveBeenCalledWith({
+        consent_type: 'camera_capture', scope: '*', agent_id: '54',
+      });
+    });
+  });
+
+  test("a camera card's never ask again sends never_ask_again for its agent", async () => {
+    const send = mountOverlay();
+    send(CAMERA_ASK);
+    fireEvent.click(
+      await screen.findByRole('button', {name: 'Never ask again for this agent'}),
+    );
+    await waitFor(() => {
+      expect(consentApi.decline).toHaveBeenCalledWith({
+        consent_type: 'camera_capture', scope: '*', agent_id: '54',
+        never_ask_again: true,
+      });
+    });
+    expect(consentApi.grant).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByText(CAMERA_ASK.reason)).not.toBeInTheDocument();
+    });
+  });
+
+  test('a card whose no already stands has no never ask again', async () => {
+    const send = mountOverlay();
+    send(ASK);
+    await screen.findByText(ASK.reason);
+    expect(screen.queryByRole('button', {name: 'Never ask again for this agent'})).toBeNull();
+    send({...CAMERA_ASK, msg_id: 'consent.request:row-screen-loop',
+          consent_type: 'screen_capture', agent_id: null, reason: 'The screen loop asks.'});
+    await screen.findByText('The screen loop asks.');
+    expect(screen.queryByRole('button', {name: 'Never ask again for this agent'})).toBeNull();
+  });
+
   test('a type with no privacy-page card has no decline, so a no cannot strand it', async () => {
     const send = mountOverlay();
     send({
