@@ -43,8 +43,8 @@ Design notes
     Nunba uninstall/reinstall leaves them intact.
   * DRY with tts/package_installer.py: version-spec stripping goes
     through `_canonical_import_name`. The lock-file plumbing reuses
-    `_acquire_file_lock` / `_release_file_lock`. Logs share the same
-    ~/Documents/Nunba/logs/ directory via core.platform_paths.
+    `_acquire_file_lock` / `_release_file_lock`. Logs share the one log
+    folder, core.platform_paths.get_log_dir().
   * Cross-OS: uses `sys.executable -m venv`, resolves python via
     pathlib (Scripts/python.exe on Windows, bin/python on POSIX).
   * Override hook: NUNBA_VENV_ROOT_OVERRIDE env var lets tests drop
@@ -412,12 +412,9 @@ def _expose_parent_packages(backend: str) -> None:
 
 def _venv_log_path(backend: str) -> Path:
     """Return the log file path for a backend's pip installs."""
-    try:
-        from core.platform_paths import get_log_dir  # type: ignore
+    from core.platform_paths import get_log_dir  # type: ignore
 
-        log_dir = Path(get_log_dir())
-    except Exception:
-        log_dir = Path.home() / "Documents" / "Nunba" / "logs"
+    log_dir = Path(get_log_dir())
     log_dir.mkdir(parents=True, exist_ok=True)
     return log_dir / f"venv_{backend}.log"
 
@@ -621,8 +618,8 @@ def install_into_venv(
     exited 0 AND the resulting import name is find_spec-able inside the
     venv (verified via invoke_in_venv).
 
-    Each package install is streamed to ~/Documents/Nunba/logs/venv_<backend>.log
-    for post-hoc debugging.
+    Each package install is streamed to venv_<backend>.log in the log
+    folder (_venv_log_path) for post-hoc debugging.
 
     The per-package timeout defaults to 30 minutes because parler-tts
     and torch are 2GB+ downloads on slow mirrors.

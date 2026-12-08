@@ -74,20 +74,21 @@ class Result:
 def _backend_err_log_path(backend: str) -> str:
     """Path to the per-backend error sidecar.
 
-    Lives next to the rest of the Nunba runtime logs so support /
-    operators can grep one location for "what blew up in TTS today"
-    instead of hunting through journalctl + a python traceback that
-    was swallowed by an upstream `if result_path: ...` gate.
+    Lives in the one log folder, HARTOS core.platform_paths.get_log_dir(),
+    so support / operators can grep one location for "what blew up in TTS
+    today" instead of hunting through journalctl + a python traceback that
+    was swallowed by an upstream `if result_path: ...` gate.  That owner
+    also keeps a source run under pytest off the real folder: until #384
+    this joined ~/Documents/Nunba/logs itself, and tests wrote 96 fake
+    'RuntimeError: fail' tracebacks into the owner's real tts_kokoro.err,
+    which hid the real cause of Kokoro's 2026-12-06 demotion.
+
+    A path only: the writer makes the folder, inside its own try
+    (_surface_backend_exception), so building handle_exception's context
+    can never raise on a folder that cannot be made.
     """
-    log_dir = os.path.join(
-        os.path.expanduser("~"), "Documents", "Nunba", "logs",
-    )
-    try:
-        os.makedirs(log_dir, exist_ok=True)
-    except OSError:
-        # Read-only home (CI sandbox / locked profile) — fall back to tmp.
-        log_dir = tempfile.gettempdir()
-    return os.path.join(log_dir, f"tts_{backend}.err")
+    from core.platform_paths import get_log_dir
+    return os.path.join(get_log_dir(), f"tts_{backend}.err")
 
 
 def _surface_backend_exception(backend: str, err: BaseException,
@@ -110,6 +111,7 @@ def _surface_backend_exception(backend: str, err: BaseException,
     """
     try:
         path = _backend_err_log_path(backend)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         with open(path, "a", encoding="utf-8") as fp:
             fp.write(f"\n=== {ts} backend={backend} ===\n")

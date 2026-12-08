@@ -422,12 +422,14 @@ class _FakePopen:
 
 @pytest.fixture
 def scratch_home_and_site(tmp_path, monkeypatch):
-    """_run_pip writes its pip log under ~/Documents/Nunba/logs and the
-    constraints file into the user site.  Both land in this test's folder,
-    never in the person's home, a C:\\usp or a C:\\user\\sp.  Returns the
-    user site for get_user_site_packages to hand out."""
+    """_run_pip writes its pip log into the one log folder (core.
+    platform_paths.get_log_dir, #384) and the constraints file into the
+    user site.  Both land in this test's folder, never in the person's
+    home, a C:\\usp or a C:\\user\\sp.  Returns the user site for
+    get_user_site_packages to hand out."""
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    monkeypatch.setenv('NUNBA_LOG_DIR', str(tmp_path / 'logs'))
     return str(tmp_path / 'sp')
 
 
@@ -547,8 +549,7 @@ class TestRunPip:
             stack.enter_context(patch.object(
                 pi, '_write_hart_constraints', return_value=cfile))
             pi._run_pip(['install', 'pkg>=1.0'])
-        logs = os.path.join(os.path.expanduser('~'), 'Documents', 'Nunba',
-                            'logs')
+        logs = os.environ['NUNBA_LOG_DIR']
         assert sorted(n for n in os.listdir(logs)
                       if n.startswith('pip_')) == ['pip_pkg.log']
         with open(os.path.join(logs, 'pip_pkg.log'), encoding='utf-8') as f:

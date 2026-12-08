@@ -241,22 +241,15 @@ def test_venv_probe_failure_writes_diagnostic_err_file(
                         ),
                         raising=False)
 
-    # Redirect probe_*.err writes to tmp_path
+    # probe_*.err lives in the one log folder (core.platform_paths.
+    # get_log_dir, #384); NUNBA_LOG_DIR points it at this test's folder.
     fake_logs = tmp_path / 'logs'
-    fake_logs.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(
-        os.path, 'expanduser',
-        lambda p: str(tmp_path) if p == '~' else os.path.expanduser(p),
-    )
+    monkeypatch.setenv('NUNBA_LOG_DIR', str(fake_logs))
 
     ok = _tp.check_backend_runnable('chatterbox_turbo', 'chatterbox')
     assert ok is False
 
-    err_file = fake_logs / 'probe_chatterbox_turbo.err'
-    # The err file lives at ~/Documents/Nunba/logs by the function's
-    # construction; with our expanduser monkeypatch, '~' resolves to
-    # tmp_path.  The full path is then tmp_path/Documents/Nunba/logs/.
-    full_err = tmp_path / 'Documents' / 'Nunba' / 'logs' / 'probe_chatterbox_turbo.err'
+    full_err = fake_logs / 'probe_chatterbox_turbo.err'
     assert full_err.exists(), (
         f'venv probe failure must write probe_<backend>.err for triage; '
         f'expected at {full_err}'
