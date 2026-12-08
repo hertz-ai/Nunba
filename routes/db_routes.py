@@ -363,6 +363,27 @@ def conversation():
         request_id = request.args.get('request_id', '')
         limit = int(request.args.get('limit', 100))
 
+        # #195 (owner 12-08: "when the video agent is loaded it shd be auto loaded"): the desktop
+        # page loads an agent's history when that agent is opened (serverChatHistory
+        # restoreServerHistory), so this read also tells HARTOS's face (agent_opened returns at
+        # once).  A side effect on a read, kept here so no new endpoint is needed.  The Android
+        # app never makes this request, so an open on a phone tells the face nothing.  The page
+        # reopens the last agent at startup, so a face agent left open loads the face at app
+        # start.  A lookup of one request's rows is not an open.  agent_opened's only failure here
+        # is its thread not starting (RuntimeError); anything else propagates (owner 12-08).
+        opened = re.fullmatch(r'agent_(\d{1,20})', topic)
+        if opened and not request_id:
+            try:
+                from integrations.service_tools.avatarforcing_tool import agent_opened
+            except ImportError:
+                logger.debug("conversation history: no HARTOS face tool here", exc_info=True)
+            else:
+                try:
+                    agent_opened(opened.group(1))
+                except RuntimeError:
+                    logger.warning("conversation history: the face was not told agent %s was "
+                                   "opened", opened.group(1), exc_info=True)
+
         conn = _get_db()
         try:
             query = "SELECT * FROM conversations WHERE 1=1"
