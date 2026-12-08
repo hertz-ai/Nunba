@@ -8,8 +8,10 @@ fallback ran instead: the HARTOS path never ran once.
 The fallback timed itself with time.monotonic, which on Windows ticks every
 15.6 ms (GetTickCount64), so a fast local round trip read 0.0 s
 (tests/e2e/test_family_e_chat_roundtrip_e2e.py::test_e2e_4 on windows-latest).
-The forwarder now times the call itself with time.perf_counter, whichever
-path answers.
+HARTOS's probe had the same clock and an int; it now times on
+time.perf_counter to the microsecond (HARTOS 7e03db64), and the forwarder
+reports HARTOS's elapsed_ms rather than timing the call a second time.  The
+fallback uses time.perf_counter.
 
     python -m pytest tests/test_verified_llm_forwards.py -q
 """
@@ -28,7 +30,7 @@ def hartos_probe(monkeypatch):
                    max_tokens=16):
         calls.append({'url': url, 'timeout': timeout, 'prompt': prompt})
         return {'ok': True, 'reason': 'verified', 'http_status': 200,
-                'content_snippet': 'hello there', 'elapsed_ms': 0}
+                'content_snippet': 'hello there', 'elapsed_ms': 0.4}
 
     mod = types.ModuleType('core.verified_llm')
     mod.verify_llm = verify_llm
@@ -50,11 +52,11 @@ def test_a_verified_answer_carries_no_error(hartos_probe):
     assert verify_llm(endpoint='http://127.0.0.1:9').err == ''
 
 
-def test_an_instant_answer_still_records_its_time(hartos_probe):
-    """HARTOS's own elapsed_ms is 0 here, as Windows' monotonic clock reads
-    a fast call; the forwarder's perf_counter timing is what is reported."""
+def test_the_time_reported_is_hartos_elapsed_ms(hartos_probe):
+    """A sub-millisecond probe: HARTOS measures it (perf_counter), and the
+    forwarder reports that figure in seconds, not a timing of its own."""
     from tts.verified_llm import verify_llm
-    assert verify_llm(endpoint='http://127.0.0.1:9').elapsed_s > 0
+    assert verify_llm(endpoint='http://127.0.0.1:9').elapsed_s == pytest.approx(0.0004)
 
 
 def test_hartos_failure_reason_becomes_the_error(monkeypatch):

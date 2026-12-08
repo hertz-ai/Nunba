@@ -38,12 +38,11 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
     falls back to an inline implementation otherwise so CI without
     HARTOS can still run.
 
-    Timed here with time.perf_counter, whichever path answers: Windows'
-    time.monotonic ticks every 15.6 ms, so a fast local round trip read 0.
+    The time is HARTOS's elapsed_ms (time.perf_counter, to the
+    microsecond); the inline fallback times itself the same way.
     """
     import time
 
-    t0 = time.perf_counter()
     try:
         from core.verified_llm import verify_llm as _hartos_verify  # type: ignore
     except ImportError:
@@ -61,10 +60,11 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
             # HARTOS says reason='verified' on success; only a failure's
             # reason is an error.
             err="" if ok else str(r.get("reason") or ""),
-            elapsed_s=time.perf_counter() - t0,
+            elapsed_s=float(r.get("elapsed_ms") or 0) / 1000.0,
         )
 
     # Fallback inline implementation — no HARTOS.
+    t0 = time.perf_counter()
     import json
     import urllib.error
     import urllib.request
