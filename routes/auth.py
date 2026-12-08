@@ -294,56 +294,47 @@ def _refuse_cross_origin(f):
     return decorated_function
 
 
-def _is_this_servers_page():
-    """True when a request came from the page this server served, or from a
-    non-browser client on this machine, and from nothing else.
+_page_check_unavailable_logged = False
 
-    Stricter than _browser_origin_allowed on purpose, for routes that hand
-    out a secret rather than change state.  HARTOS's is_safe_csrf_origin
-    accepts any loopback host on any port.  main.py's CORS handler echoes
-    any http://localhost:* origin with credentials.  So a page another
-    program serves on this machine (a dev server, Jupyter) could read the
-    reply (review of a9eca6f6, measured).  Two checks:
 
-      * Host must be a name HARTOS's core.serve.local_server_names gives for
-        this port.  That is the DNS-rebinding barrier: a page on evil.example
-        that re-resolves to 127.0.0.1 still sends Host: evil.example, and the
-        desktop's Hypercorn has no server_names list to refuse it first.
-      * Origin, else Referer, when present, must be this exact origin:
-        scheme, host and port.  A cross-origin fetch always sends Origin.
-        No Origin and no Referer is a non-browser client: curl, the
-        scheduler, Cypress's cy.request.
+def _this_servers_page():
+    """HARTOS's core.auth_local.is_this_servers_page, imported rather than
+    copied, so "which page sent this request" has one home beside
+    is_safe_csrf_origin.  It wants a Host this port is served under (the
+    DNS-rebinding barrier) and, when the request names an Origin or Referer,
+    exactly this origin: scheme, host and port.  HARTOS's
+    is_safe_csrf_origin is not enough for a secret: it accepts any loopback
+    host on any port, and main.py's CORS handler echoes any
+    http://localhost:* origin with credentials, so a page another program
+    serves on this machine could read the reply (review of a9eca6f6,
+    measured).
 
-    Without HARTOS's local_server_names, everything is refused.
+    Without HARTOS's check (an older HARTOS, or its core.serve missing),
+    every page is refused, logged once as _browser_origin_allowed does.  The
+    call is guarded as well as the import: is_this_servers_page imports
+    core.serve itself.
     """
+    global _page_check_unavailable_logged
     try:
-        from core.serve import local_server_names
-    except Exception:
+        from core.auth_local import is_this_servers_page
+        return is_this_servers_page()
+    except Exception as e:
+        if not _page_check_unavailable_logged:
+            _page_check_unavailable_logged = True
+            logging.getLogger(__name__).warning(
+                "HARTOS core.auth_local.is_this_servers_page unavailable (%s); "
+                "pages are refused by require_this_machines_page", e)
         return False
-    port = str(request.environ.get('SERVER_PORT') or '80')
-    host = request.host
-    if host not in local_server_names([f'0.0.0.0:{port}']):
-        return False
-    own = f'{request.scheme}://{host}'.lower()
-    claimed = request.headers.get('Origin') or request.headers.get('Referer')
-    if not claimed:
-        return True
-    try:
-        from urllib.parse import urlsplit
-        parts = urlsplit(claimed)
-    except ValueError:
-        return False
-    return f'{parts.scheme}://{parts.netloc}'.lower() == own
 
 
 def require_this_machines_page(f):
-    """require_local_or_token, plus _is_this_servers_page: for a route that
+    """require_local_or_token, plus _this_servers_page: for a route that
     hands this machine's secrets (the clipboard) to the page Nunba serves
     and to nothing else.  A valid NUNBA_API_TOKEN skips the page check, as
     in require_local_or_token_csrf_safe."""
     @wraps(f)
     def page_only(*args, **kwargs):
-        if _has_valid_token() or _is_this_servers_page():
+        if _has_valid_token() or _this_servers_page():
             return f(*args, **kwargs)
         return jsonify({
             'error': 'Forbidden',

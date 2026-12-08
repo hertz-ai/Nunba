@@ -20,7 +20,9 @@ Pinned here:
     another port, a foreign site, a rebound Host with or without a Referer;
   - another machine gets 401, from the route's own gate (bare-app test,
     without HARTOS's API gate in front);
-  - without HARTOS's local_server_names everything is refused;
+  - without HARTOS's local_server_names, or with a HARTOS that has no
+    core.auth_local.is_this_servers_page, everything is refused;
+  - the check is HARTOS's, imported, with no copy in routes/auth.py;
   - the boot app no longer hands the clipboard out (it had no gate, and
     another machine is served by the boot app until HARTOS's gate is on);
   - app.py starts the monitor, and the monitor records a change and starts
@@ -139,6 +141,30 @@ def test_without_hartos_local_server_names_everything_is_refused(bare_client, mo
     monkeypatch.setitem(sys.modules, 'core.serve', None)
     r = bare_client.get('/secret', base_url=PAGE, headers={'Referer': f'{PAGE}/local'})
     assert r.status_code == 403
+
+
+def test_an_older_hartos_without_the_page_check_refuses_everything(bare_client, monkeypatch):
+    """An installed HARTOS that predates core.auth_local.is_this_servers_page
+    fails closed: the gate refuses even its own page."""
+    from core import auth_local
+    monkeypatch.delattr(auth_local, 'is_this_servers_page')
+    r = bare_client.get('/secret', base_url=PAGE, headers={'Referer': f'{PAGE}/local'})
+    assert r.status_code == 403
+
+
+def test_source_guard_the_page_check_is_hartos_not_a_copy():
+    """routes/auth.py imports HARTOS's core.auth_local.is_this_servers_page
+    and keeps no origin or Host check of its own (review of #102: the check
+    lived here, a parallel of HARTOS's is_safe_csrf_origin)."""
+    with open(os.path.join(PROJECT_ROOT, 'routes', 'auth.py'), encoding='utf-8') as fh:
+        tree = ast.parse(fh.read())
+    imported = {
+        (n.module, a.name) for n in ast.walk(tree)
+        if isinstance(n, ast.ImportFrom) for a in n.names
+    }
+    assert ('core.auth_local', 'is_this_servers_page') in imported
+    assert ('core.serve', 'local_server_names') not in imported
+    assert not any(mod in ('urllib.parse', 'urllib') for mod, _ in imported)
 
 
 def test_the_boot_app_does_not_hand_out_the_clipboard(seen):
