@@ -9,13 +9,14 @@ validate always transcribed through Whisper, whatever the row.  So installing
 IndicConformer, which nothing on this computer can run, ended "Downloaded +
 validated" with nothing on disk and was announced.
 
-What runs a speech row today: whisper_tool's two id maps, the faster-whisper
-sizes and the sherpa-onnx models.  The live speech path picks and loads by those
-two maps only (select_whisper_model, the engine chain), so a row in neither map
-has no runner.  Sherpa rows keep their fetch on first use (review2).  The
-no-runner refusal comes before the check's soft pass for a missing voice, so
-that soft pass only ever reaches a row that runs here (tests/
-test_model_orchestrator.py pins it).
+What runs a speech row today: an engine whisper_tool drives.  The row says
+which in its backend, as whisper_tool writes it ('faster_whisper' or
+'sherpa_onnx', names in whisper_tool.STT_ENGINE_IMPORTS), and STTLoader reads
+the row, not whisper_tool's id maps (owner 2026-12-08: "whisper is not the only
+STT").  hub/install writes 'torch', so its row has no runner.  Sherpa rows keep
+their fetch on first use (review2).  The no-runner refusal comes before the
+check's soft pass for a missing voice, so that soft pass only ever reaches a
+row that runs here (tests/test_model_orchestrator.py pins it).
 
 Nothing here loads a model, downloads, or speaks: the voice and the ear are
 fakes, and every installer STTLoader.download can start is a recording stand-in.
@@ -227,6 +228,45 @@ def test_a_row_nothing_here_runs_is_not_validated_and_nothing_is_spoken():
     assert ok is False, reason
     assert 'no runner' in reason
     assert voice.said == [] and ear.heard == []
+
+
+def _whisper_id_named_torch(catalog):
+    """WHISPER_ROW as whisper_tool writes it, but naming the runtime family
+    'torch' instead of its engine: the row's backend decides, not its id."""
+    from integrations.service_tools.model_catalog import ModelEntry
+    return ModelEntry.from_dict({**catalog.get(WHISPER_ROW).to_dict(), 'backend': 'torch'})
+
+
+def test_a_whisper_id_on_a_row_naming_no_engine_here_is_not_downloaded(catalog):
+    with _installers() as installs:
+        assert STTLoader().download(_whisper_id_named_torch(catalog)) is False
+    installs.torch.assert_not_called()
+    installs.pip.assert_not_called()
+    installs.fetch.assert_not_called()
+
+
+def test_a_whisper_id_on_a_row_naming_no_engine_here_is_not_validated(catalog):
+    with _voice_and_ear() as (voice, ear):
+        ok, reason = STTLoader().validate(_whisper_id_named_torch(catalog))
+    assert ok is False, reason
+    assert 'no runner' in reason
+    assert voice.said == [] and ear.heard == []
+
+
+def test_a_hand_written_row_naming_an_engine_with_an_unknown_id_is_not_downloaded():
+    """POST /api/admin/models can write any backend.  A row that names an
+    engine whisper_tool runs but whose id is neither a faster-whisper size nor
+    a sherpa model has nothing to fetch, and is not downloaded, as before the
+    backend check.  It is refused before anything is installed, as the check
+    by id refused it: no CUDA torch, no pip, for a row that then fetches
+    nothing."""
+    from integrations.service_tools.model_catalog import ModelEntry
+    row = ModelEntry.from_dict({**_hub_row().to_dict(), 'backend': 'faster_whisper'})
+    with _installers() as installs:
+        assert STTLoader().download(row) is False
+    installs.torch.assert_not_called()
+    installs.pip.assert_not_called()
+    installs.fetch.assert_not_called()
 
 
 # ── 3. Whisper and sherpa rows behave as before ────────────────────────────

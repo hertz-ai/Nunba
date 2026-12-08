@@ -1439,13 +1439,15 @@ class TestSTTLoaderDownload(unittest.TestCase):
         from models.catalog import ModelEntry, ModelType
         from models.orchestrator import STTLoader
         self.loader = STTLoader()
-        # A faster-whisper size: 'stt-whisper-base' is in neither of
-        # whisper_tool's id maps, so nothing is installed for it (design
+        # A faster-whisper row as whisper_tool writes it: its backend names
+        # the engine.  A row whose backend names no engine here (ModelEntry's
+        # default 'torch') has nothing installed for it (design
         # hf_any_model_1208 step B).  Its weights' fetch is a stand-in.
         self.entry = ModelEntry(
             id='stt-faster-whisper-base',
             name='Whisper Base',
             model_type=ModelType.STT,
+            backend='faster_whisper',
         )
         fetch = patch('integrations.service_tools.whisper_tool.fetch_faster_whisper',
                       return_value=True)

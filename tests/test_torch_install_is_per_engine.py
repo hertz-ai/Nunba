@@ -31,8 +31,11 @@ THE DATA WAS ALREADY RIGHT — only the predicate was wrong. `ModelEntry.backend
 exists (`model_catalog.py:124`), `BACKENDS` already lists `'onnx'` distinctly,
 and `whisper_tool.py:774` already sets `backend='onnx' if 'sherpa' in mid else
 'torch'`. Nothing needed inventing; the deciding field was sitting there unread.
+(Since 2026-12-08 the speech rows name their engine instead, 'sherpa_onnx' and
+'faster_whisper', the names in whisper_tool.STT_ENGINE_IMPORTS, and
+TORCHLESS_BACKENDS lists 'sherpa_onnx'.)
 
-WHY `test_sherpa_rows_declare_onnx_backend` EXISTS — the emptiness guard.
+WHY `test_sherpa_rows_declare_a_torchless_backend` EXISTS — the emptiness guard.
 `ModelEntry.backend` DEFAULTS to `'torch'`, and only a handful of catalog rows
 declare it at all. So a predicate that reads `entry.backend` is silently VACUOUS
 for any row that never set one: it would keep installing torch and look correct.
@@ -51,9 +54,6 @@ import pathlib
 import pytest
 
 NUNBA = pathlib.Path(__file__).resolve().parent.parent
-HARTOS = NUNBA.parent / 'HARTOS'
-CATALOG = HARTOS / 'integrations' / 'service_tools' / 'model_catalog.py'
-WHISPER_TOOL = HARTOS / 'integrations' / 'service_tools' / 'whisper_tool.py'
 BOOTSTRAP = NUNBA / 'models' / 'language_bootstrap.py'
 ORCHESTRATOR = NUNBA / 'models' / 'orchestrator.py'
 
@@ -67,8 +67,10 @@ def test_backend_requires_torch_exists_and_is_canonical():
 
 
 @pytest.mark.parametrize('backend,expected', [
-    ('torch', True),          # HuggingFace / faster-whisper — genuinely needs it
-    ('onnx', False),          # sherpa-onnx: ONNX Runtime, never imports torch
+    ('torch', True),          # HuggingFace PyTorch — genuinely needs it
+    ('faster_whisper', True), # speech rows: CUDA torch as when they said 'torch'
+    ('onnx', False),          # ONNX Runtime, never imports torch
+    ('sherpa_onnx', False),   # sherpa-onnx speech rows: ONNX Runtime (R1)
     ('piper', False),         # Piper TTS is ONNX/CPU
     ('llama.cpp', False),     # GGUF server, its own runtime
     ('api', False),           # remote endpoint, nothing local to install
@@ -92,14 +94,31 @@ def test_unknown_or_missing_backend_conservatively_requires_torch(backend):
 
 # ── the emptiness guard (see module docstring) ─────────────────────────
 
-def test_sherpa_rows_declare_onnx_backend():
-    """Without this, a backend-keyed predicate is vacuous and silently useless."""
-    src = WHISPER_TOOL.read_text(encoding='utf-8', errors='replace')
-    assert "backend='onnx' if 'sherpa' in mid else 'torch'" in src, (
-        "whisper_tool no longer declares backend='onnx' for the sherpa-onnx STT "
-        "rows. ModelEntry.backend DEFAULTS to 'torch', so the per-engine torch "
-        'gate becomes vacuous: Moonshine would again drag in a multi-GB CUDA '
-        'torch install it never uses, and the predicate would still look right.')
+def test_sherpa_rows_declare_a_torchless_backend(tmp_path):
+    """Without this, a backend-keyed predicate is vacuous and silently useless.
+    Read off the rows whisper_tool writes, not its source text."""
+    from integrations.service_tools.model_catalog import (
+        ModelCatalog,
+        backend_requires_torch,
+    )
+    from integrations.service_tools.whisper_tool import (
+        _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
+        _CATALOG_ID_TO_SHERPA,
+        populate_stt_catalog,
+    )
+    catalog = ModelCatalog(catalog_path=str(tmp_path / 'catalog.json'))
+    populate_stt_catalog(catalog)
+    needs_torch = {row_id: backend_requires_torch(catalog.get(row_id).backend)
+                   for row_id in {**_CATALOG_ID_TO_SHERPA,
+                                  **_CATALOG_ID_TO_FASTER_WHISPER_SIZE}}
+    assert needs_torch == {
+        **dict.fromkeys(_CATALOG_ID_TO_SHERPA, False),
+        **dict.fromkeys(_CATALOG_ID_TO_FASTER_WHISPER_SIZE, True)}, (
+        "A sherpa-onnx STT row asks for CUDA torch, or a faster-whisper row no "
+        "longer does. ModelEntry.backend DEFAULTS to 'torch', so the per-engine "
+        'torch gate becomes vacuous: Moonshine would again drag in a multi-GB '
+        'CUDA torch install it never uses, and the predicate would still look '
+        'right.')
 
 
 # ── both coupling sites must consult it ────────────────────────────────

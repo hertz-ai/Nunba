@@ -536,20 +536,39 @@ class STTLoader(ModelLoader):
     def download(self, entry: ModelEntry) -> bool:
         """Install faster-whisper + CUDA torch if needed, then fetch the
         model's weights.  True only when the weights are on disk.  A row
-        nothing here runs (whisper_tool.stt_row_runs_here) answers False and
-        installs nothing."""
+        whose backend is no engine whisper_tool runs
+        (whisper_tool.STT_ENGINE_IMPORTS), or that names an engine but none
+        of its models, answers False and installs nothing."""
         try:
-            from integrations.service_tools.whisper_tool import stt_row_runs_here
+            from integrations.service_tools.whisper_tool import (
+                _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
+                _CATALOG_ID_TO_SHERPA,
+                STT_ENGINE_IMPORTS,
+                fetch_faster_whisper,
+            )
 
             # This answered True for every row that is not a Whisper size, so
             # a Hugging Face repo installed from Model Management read as
             # downloaded with nothing of it on disk (design hf_any_model_1208
-            # step B, review MUST 7).  Sherpa rows still answer True below.
-            if not stt_row_runs_here(entry.id):
+            # step B, review MUST 7).  The row's backend names the engine
+            # that runs it (owner 2026-12-08: "whisper is not the only STT");
+            # hub/install writes 'torch'.  Sherpa rows still answer True below.
+            if entry.backend not in STT_ENGINE_IMPORTS:
                 logger.warning(
-                    "STT download: %s has no runner here (not a faster-whisper "
-                    "size or a sherpa-onnx model); nothing is installed or "
-                    "fetched", entry.id)
+                    "STT download: %s (backend %r) has no runner here (not a "
+                    "faster-whisper size or a sherpa-onnx model); nothing is "
+                    "installed or fetched", entry.id, entry.backend)
+                return False
+            # A row that names an engine but no model of it (one written by
+            # hand through POST /api/admin/models) has nothing to fetch: it
+            # is refused here, before anything is installed, as the check by
+            # id refused it before the backend check.
+            size = _CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            if size is None and entry.id not in _CATALOG_ID_TO_SHERPA:
+                logger.warning(
+                    "STT download: %s (backend %r) is not a faster-whisper "
+                    "size or a sherpa-onnx model; nothing is installed or "
+                    "fetched", entry.id, entry.backend)
                 return False
             from integrations.service_tools.model_catalog import backend_requires_torch
 
@@ -590,14 +609,8 @@ class STTLoader(ModelLoader):
             # (measured 2026-11-29, stt-faster-whisper-large, five seconds,
             # only 'base' and 'small' on disk).  HARTOS's one fetch of a
             # faster-whisper repo answers from the cache, so "complete"
-            # means the weights are on disk.  The only other row that gets
-            # here, a sherpa-onnx model, is fetched by HARTOS on first use,
-            # as before.
-            from integrations.service_tools.whisper_tool import (
-                _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
-                fetch_faster_whisper,
-            )
-            size = _CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            # means the weights are on disk.  A sherpa-onnx model is fetched by
+            # HARTOS on first use, as before.
             if size is None:
                 return True
             if not fetch_faster_whisper(size):
@@ -733,9 +746,10 @@ class STTLoader(ModelLoader):
         check, its phrase comes from the voice handshake's picker,
         tts_handshake._pick_greeting, not a copy here.)
 
-        The row's own runner: only a faster-whisper size or a sherpa-onnx
-        model has one (whisper_tool.stt_row_runs_here), and both run through
-        ``whisper_transcribe``.  Any other row answers (False, 'no runner:
+        The row's own runner: only a row whose backend is an engine
+        whisper_tool runs (whisper_tool.STT_ENGINE_IMPORTS: faster-whisper or
+        sherpa-onnx) has one, and both run through ``whisper_transcribe``.
+        Any other row answers (False, 'no runner:
         ...') before anything is spoken.  Every row used to be transcribed
         through Whisper here, so a Hugging Face repo nothing on this
         computer runs was "validated" and announced (design
@@ -787,10 +801,10 @@ class STTLoader(ModelLoader):
         # transcribe.  A row with none is not validated by Whisper.
         try:
             from integrations.service_tools.whisper_tool import (
-                stt_row_runs_here,
+                STT_ENGINE_IMPORTS,
                 whisper_transcribe,
             )
-            runs_here = stt_row_runs_here(entry.id)
+            runs_here = entry.backend in STT_ENGINE_IMPORTS
         except ImportError as e:
             return (False, f'whisper_transcribe import failed: {e}')
         if not runs_here:
