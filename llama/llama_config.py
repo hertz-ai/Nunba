@@ -4746,6 +4746,42 @@ class LlamaConfig:
             return None
 
 
+def adopt_existing_llm(installer, config=None, on_scan=None):
+    """What already serves an LLM on this machine: ``(binary, endpoint)``.
+
+    The one order for "is there an LLM here already", shared by
+    initialize_llama_on_first_run (every boot while first_run is true) and
+    desktop.ai_installer.AIInstaller.install_all (--install-ai):
+
+      1. ``installer.find_llama_server()`` finds a local llama-server binary:
+         ``(binary, None)``, and no scan.  The scan could then only find
+         Nunba's OWN server, and adopting that as "external"
+         (use_external_llm=True) suppresses the local install.
+      2. Else the native endpoint scan, then the OpenAI-compatible ports;
+         ``on_scan()`` runs just before.
+      3. An endpoint found is adopted: saved in ``config`` (a fresh
+         LlamaConfig() when none is given) as external_llm_endpoint with
+         use_external_llm=True.  first_run is NOT cleared: detection answers
+         "can we serve?", not "has this installation been onboarded?"
+         (initialize_llama_on_first_run).  ``(None, endpoint)``.
+
+    ``(None, None)`` when nothing serves one; nothing is saved then.
+    """
+    binary = installer.find_llama_server()
+    if binary:
+        return binary, None
+    if on_scan is not None:
+        on_scan()
+    endpoint = scan_existing_llm_endpoints() or scan_openai_compatible_ports()
+    if endpoint:
+        if config is None:
+            config = LlamaConfig()
+        config.config["external_llm_endpoint"] = endpoint
+        config.config["use_external_llm"] = True
+        config._save_config()
+    return None, endpoint
+
+
 def initialize_llama_on_first_run(progress_callback=None, force_install=False) -> bool:
     """
     Check AI configuration at runtime.
@@ -4776,9 +4812,17 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
         logger.info("External LLM endpoint configured")
         return True
 
-    # Check if local llama is already installed
+    # A local llama is already installed, else an endpoint is scanned for and
+    # adopted (no downloads at runtime without consent): adopt_existing_llm.
     installer = LlamaInstaller()
-    _existing_binary = installer.find_llama_server()
+
+    def _scanning():
+        logger.info("First run - scanning for AI services...")
+        if progress_callback:
+            progress_callback("Scanning for AI services...")
+
+    _existing_binary, existing_endpoint = adopt_existing_llm(
+        installer, config, on_scan=_scanning)
     if _existing_binary:
         # Nothing to download — but deliberately DO NOT mark_first_run_complete()
         # here.  Finding a binary means "no install needed"; it does not mean the
@@ -4804,22 +4848,13 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
                     "is recorded when a model or endpoint is actually chosen)")
         return True
 
-    logger.info("First run - scanning for AI services...")
-
-    if progress_callback:
-        progress_callback("Scanning for AI services...")
-
-    # Scan for existing LLM endpoints (no downloads at runtime without consent)
-    existing_endpoint = scan_existing_llm_endpoints()
-    if not existing_endpoint:
-        existing_endpoint = scan_openai_compatible_ports()
-
     if existing_endpoint:
         logger.info(f"Found existing LLM endpoint: {existing_endpoint['name']}")
         if progress_callback:
             progress_callback(f"Found: {existing_endpoint['name']}")
 
-        # Auto-configure the found endpoint so the LLM is usable / autostarts.
+        # adopt_existing_llm saved the found endpoint, so the LLM is usable /
+        # autostarts.
         # Deliberately NOT mark_first_run_complete(): detection answers "can we
         # serve?", first_run answers "has this installation been onboarded?".
         # Fusing them let a boot-time probe silently overwrite an explicit
@@ -4828,15 +4863,11 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
         # "the endpoint is probably our own llama-server anyway" does not hold
         # for THIS branch: it sets use_external_llm=True, i.e. it exists
         # precisely for servers Nunba did NOT start (Ollama, LM Studio, a stray
-        # :8080). _save_config() below still persists the endpoint, so the
-        # capability is configured either way — only the onboarding flag is
+        # :8080). adopt_existing_llm's _save_config() persists the endpoint, so
+        # the capability is configured either way — only the onboarding flag is
         # left to its rightful owners: auto_setup() (llama_config.py:1127, via
         # the POST route main.py:1929) and the wizard (app.py:3888), both of
         # which represent a real user action.
-        config.config["external_llm_endpoint"] = existing_endpoint
-        config.config["use_external_llm"] = True
-        config._save_config()
-
         logger.info(f"Auto-configured external LLM: {existing_endpoint['base_url']}")
         return True
 

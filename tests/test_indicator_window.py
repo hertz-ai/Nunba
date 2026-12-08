@@ -145,3 +145,63 @@ class TestModuleFunctions:
         # May fail due to mocked Tk — the important thing is it returns bool
         result = initialize_indicator(server_port=9090)
         assert isinstance(result, bool)
+
+
+# ── the ribbon is not built just to be hidden, and never off the main thread on macOS ──
+#
+# CI, macOS (tests/test_flask_routes.py::TestIndicatorStop): GET /indicator/stop
+# calls toggle_indicator(False); with no ribbon yet that built one on a
+# background thread (initialize_indicator -> create_window -> Tk), and macOS Tk
+# off the main thread aborts the whole process ("Fatal Python error: Aborted",
+# create_ribbon_tab in the stack).  initialize_indicator refuses macOS itself,
+# for every caller; app.py and main.py keep no copy of that rule.
+
+class TestRibbonBuild:
+    def test_a_hide_request_builds_no_window(self):
+        import desktop.indicator_window as iw
+        with patch.object(iw, '_indicator_window', None), \
+                patch.object(iw, 'indicator_active', False), \
+                patch.object(iw, 'initialize_indicator') as init:
+            assert iw.toggle_indicator(False) is False
+        init.assert_not_called()
+
+    def test_a_show_request_still_builds_it(self):
+        import desktop.indicator_window as iw
+        ribbon = MagicMock()
+
+        def _built(*_a, **_k):
+            iw._indicator_window = ribbon
+            return True
+
+        with patch.object(iw, '_indicator_window', None), \
+                patch.object(iw, 'indicator_active', False), \
+                patch.object(iw, 'initialize_indicator', side_effect=_built) as init:
+            iw.toggle_indicator(True)
+        init.assert_called_once()
+        ribbon.show.assert_called_once()
+
+    def test_macos_never_builds_the_ribbon_on_a_background_thread(self):
+        import desktop.indicator_window as iw
+        with patch.object(iw.sys, 'platform', 'darwin'), \
+                patch.object(iw, '_window_thread', None), \
+                patch.object(iw.threading, 'Thread') as thread:
+            assert iw.initialize_indicator() is False
+        thread.assert_not_called()
+
+    @pytest.mark.parametrize('path,func', [
+        ('app.py', 'initialize_indicator'),
+        ('app.py', '_load_indicator'),
+        ('main.py', 'initialize_indicator_window'),
+    ])
+    def test_source_guard_callers_keep_no_macos_copy(self, path, func):
+        """The macOS refusal lives in indicator_window.initialize_indicator
+        only; a caller-side copy drifts from it (review of #86)."""
+        import ast
+        with open(os.path.join(PROJECT_ROOT, path), encoding='utf-8') as fh:
+            tree = ast.parse(fh.read())
+        found = [n for n in tree.body
+                 if isinstance(n, ast.FunctionDef) and n.name == func]
+        assert found, f'{path} has no top-level {func}'
+        consts = [c.value for c in ast.walk(found[0])
+                  if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+        assert 'darwin' not in consts

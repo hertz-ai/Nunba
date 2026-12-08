@@ -147,11 +147,7 @@ try:
     from desktop.indicator_window import get_status, initialize_indicator, toggle_indicator
 except ImportError:
     logging.warning("Failed to import indicator_window (likely missing tkinter). UI features disabled.")
-    def initialize_indicator(server_port=5000):
-        import sys
-        if sys.platform == "darwin":
-            return False  # NSWindow must be on main thread
-        return False
+    def initialize_indicator(server_port=5000): return False
     def toggle_indicator(show=True, server_port=5000): return False
     def get_status(): return {"active": False, "start_time": 0}
 
@@ -561,8 +557,8 @@ logging.info(f"Using device ID file: {args.device_id_file}")
 logging.info(f"Using Stop API URL: {args.stop_api_url}")
 
 def initialize_indicator_window():
-    import sys
-    if sys.platform == "darwin": return  # NSWindow must be on main thread
+    # On macOS desktop.indicator_window.initialize_indicator itself builds
+    # nothing: Tk must run on the main thread there.
     try:
         # Start in a separate thread to avoid blocking Flask startup
         def init_indicator_thread():
@@ -1955,7 +1951,13 @@ def execute_command():
         try:
             from integrations.vlm.safety import computer_control_block
             owner_prompt_id = data.get('prompt_id') or os.environ.get('HEVOLVE_OWNER_USER_ID')
-            consent_refusal = computer_control_block(owner_prompt_id)
+            # wait=False: an HTTP request cannot be held for the owner's
+            # answer (the gate's own docstring), and this one holds
+            # computer_control_lock, so a 90 s wait stalled every other
+            # /execute too.  The owner is still asked; the refusal says so.
+            # The VLM loop already waited at its own gate before its first
+            # action.  tests/test_execute_consent_does_not_wait.py.
+            consent_refusal = computer_control_block(owner_prompt_id, wait=False)
             if consent_refusal:
                 logging.warning(f"/execute refused consent: {consent_refusal}")
                 return jsonify({
@@ -4974,6 +4976,19 @@ def _sse_replay(user_id, since):
 # heartbeat write raises on a closed socket, which unwinds the generator
 # and runs its finally.  That converts a half-open connection into a
 # real close event, which is the one authority.
+#
+# Except where the write does NOT raise.  Under Hypercorn this WSGI stream
+# runs on the NUNBA_WORKER_THREADS executor (128) and a write to a closed
+# peer is swallowed, so a page that leaves keeps its thread for good.
+# Measured 2026-11-06: 10 streams opened and closed on a local server were
+# still registered 75 s later; CI shard 2 of 5fc11e2 climbed to 128 clients
+# and stayed there while every page load timed out.  So a stream also ENDS
+# itself after _SSE_STREAM_MAX_S.  That is still the stream's own lifecycle
+# (the same finally runs), not the old silent eviction: the client sees the
+# close, EventSource reconnects with ?since= and the replay window returns
+# what it missed (tests/test_sse_client_registry.py
+# TestAStreamEndsWithinItsMaxAge).
+_SSE_STREAM_MAX_S = 300
 
 
 def broadcast_sse_event(event_type, data, user_id=None):
@@ -5244,10 +5259,15 @@ def sse_event_stream():
             # replayed id, not past frames it never got.
             yield ("data: " + json.dumps({"type": "connected", "resume": head})
                    + "\n\n")
+            started = time.monotonic()
             while True:
                 # A frame was dropped on this full queue: end the stream so
                 # the client resumes from its last id via the replay window.
                 if client_queue in _sse_lagged:
+                    return
+                # Max age reached (see _SSE_STREAM_MAX_S): end, so a peer
+                # this server never saw leave gives its thread back.
+                if time.monotonic() - started >= _SSE_STREAM_MAX_S:
                     return
                 try:
                     msg = client_queue.get(timeout=30)

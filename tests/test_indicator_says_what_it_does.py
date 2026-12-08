@@ -134,3 +134,18 @@ def test_source_guard_indicator_routes_are_loopback_or_token_only():
         decorators = [getattr(d, 'id', None) for d in fn.decorator_list]
         assert rule in decorators, (
             f'{name} does not carry {rule}: reachable by a LAN peer or a web page')
+
+
+@pytest.mark.parametrize('name', ['show_indicator_endpoint',
+                                  'hide_indicator_endpoint'])
+def test_source_guard_show_and_hide_report_what_the_ribbon_did(name):
+    """show and hide answer with toggle_indicator's own result, never a fixed
+    success: True.  On macOS no ribbon is built, and HARTOS's demonstration
+    recorder (integrations.vlm.activity_stream._ribbon) reads success as "the
+    owner can see the AI is in control" before it captures any input."""
+    fn = _route_handler(name)
+    fixed = [d for d in ast.walk(fn) if isinstance(d, ast.Dict)
+             for k, v in zip(d.keys, d.values)
+             if isinstance(k, ast.Constant) and k.value == 'success'
+             and isinstance(v, ast.Constant) and v.value is True]
+    assert not fixed, f'{name} reports success: True whatever the ribbon did'
