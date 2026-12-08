@@ -459,24 +459,27 @@ describe('Every game is driven to completion', () => {
           }
           const at = (r, c) => cellEls[r * size + c];
 
-          // The words on offer are whatever the panel lists; fall back to
-          // scanning for the known local set if the list cannot be read.
-          // Read the word list from the PAGE, and with a regex that can match.
+          // The words on offer, read from the game's own "Words to Find"
+          // panel. WordSearchEngine renders it inside engine-word_search: a
+          // heading, then one line per word. These are exactly the words the
+          // game counts, so the sweep ends on the last of them.
           //
-          // Two faults, both mine. The pattern held literal BACKSPACE bytes
-          // where \b word boundaries were meant, so it could never match
-          // anything; and the "Words to find" panel sits outside the engine
-          // element, where every letter is its own line and a run of three or
-          // more never appears anyway. The solver got an empty word list, swept
-          // nothing, and reported "0 / 8 words found" in 12 seconds while the
-          // grid it had read was perfectly correct.
-          //
-          // Words picked up from the surrounding page are harmless: the
-          // findWordCells filter keeps only ones actually present in the grid.
-          const listed = (root.ownerDocument.body.innerText || '')
-            .toUpperCase().match(/[A-Z]{3,}/g) || [];
-          const candidates = Array.from(new Set(listed))
-            .filter((w) => findWordCells(grid, w));
+          // This used to read every run of three or more capitals in the
+          // whole page's text. A random grid often spells a word from the
+          // instructions caption below the list -- its AND ("Click and drag")
+          // or CAN ("Words can"); measured on 40 local grids, 7 did -- and
+          // that word was swept after the game had ended (CI run
+          // 47278634665: "never found engine-word_search").
+          const heading = Array.from(root.querySelectorAll('*'))
+            .find((d) => d.children.length === 0
+              && /^words to find$/i.test((d.innerText || '').trim()));
+          const listEl = heading && heading.nextElementSibling;
+          const listed = listEl
+            ? Array.from(listEl.children)
+              .map((d) => (d.innerText || '').trim().toUpperCase())
+            : [];
+          expect(listed.length, 'words read from the Words to Find panel').to.be.greaterThan(0);
+          const candidates = listed.filter((w) => findWordCells(grid, w));
 
           // Sweep each word with a REAL pointer drag.
           //
@@ -547,33 +550,22 @@ describe('Every game is driven to completion', () => {
           // they were. That is a mechanical input-timing artefact, not the
           // game, and verifying each word turns it into a retry instead of a
           // lost word.
-          //
-          // The engine is read without asserting it exists, and a step is
-          // skipped once it is gone. One second after the last word registers
-          // the engine calls onComplete and the scoreboard replaces it, but
-          // the candidate list can run on past that word: the instructions
-          // caption comes after the word list, and a random grid often spells
-          // its AND ("Click and drag") or CAN ("Words can"). Measured on 40
-          // local grids, 7 had such a word after the last real one. Asserting
-          // the engine then failed a finished game with "never found
-          // engine-word_search", as on CI run 47278634665.
-          const withEngine = (fn) => cy.get('body', { log: false }).then(($body) => {
-            const el = $body[0].querySelector('[data-testid="engine-word_search"]');
-            if (el) fn(el);
-          });
           candidates.forEach((word) => {
             const cells = findWordCells(grid, word);
             if (!cells) return;
-            withEngine((a) => {
-              const before = foundCount(a);
-              sweep(cells);
-              withEngine((b) => {
-                if (foundCount(b) <= before) sweep(cells);
+            cy.get('[data-testid="engine-word_search"]', { log: false })
+              .then(($a) => {
+                const before = foundCount($a[0]);
+                sweep(cells);
+                cy.get('[data-testid="engine-word_search"]', { log: false })
+                  .then(($b) => {
+                    if (foundCount($b[0]) <= before) sweep(cells);
+                  });
+                cy.get('[data-testid="engine-word_search"]', { log: false })
+                  .then(($c) => {
+                    if (foundCount($c[0]) <= before) sweep(cells);
+                  });
               });
-              withEngine((c) => {
-                if (foundCount(c) <= before) sweep(cells);
-              });
-            });
           });
         });
         }));
