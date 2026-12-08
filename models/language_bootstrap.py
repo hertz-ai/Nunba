@@ -350,9 +350,13 @@ def start_bootstrap(language: str = 'en') -> dict:
     # none of the three, and had NEVER once run: it used os/json without
     # importing them, and the bare except swallowed the NameError on
     # every bootstrap start (#727).
+    # The language comes from the page's saved language (localStorage
+    # hart_language, posted on every desktop page load), the client's, so it
+    # only fills a device with no language and speech is not heard in it
+    # (from_client; owner 2026-12-08, "browser language isn't a speech pref").
     try:
         from core.user_lang import set_preferred_lang
-        set_preferred_lang(language)
+        set_preferred_lang(language, from_client=True)
     except Exception:
         logger.warning(
             "bootstrap: language persist failed — bootstrap continues, "

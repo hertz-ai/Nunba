@@ -263,3 +263,44 @@ class TestStartBootstrap:
         # Reset
         with _lock:
             _state.phase = 'idle'
+
+    # Owner 2026-12-08 ~20:05 IST, "browser language isn't a speech pref" (review
+    # rv_langc B1): the desktop page POSTs its saved language (localStorage
+    # hart_language) to /api/ai/bootstrap on every load.  It is the client's, so
+    # it only fills an empty device file, and speech is not heard in it.
+
+    @staticmethod
+    def _device(monkeypatch, tmp_path):
+        """core.user_lang on a device file in tmp_path, nothing else set."""
+        from core import user_lang
+        monkeypatch.setattr(user_lang, '_HART_LANG_PATH', str(tmp_path / 'hart_language.json'))
+        monkeypatch.setattr(user_lang, '_legacy_checked', True)
+        monkeypatch.setitem(user_lang._cache, 'value', None)
+        monkeypatch.setitem(user_lang._cache, 'mtime', 0)
+        monkeypatch.delenv('HART_USER_LANGUAGE', raising=False)
+        monkeypatch.setattr(user_lang, '_load_from_node_identity', lambda: None)
+        monkeypatch.setattr(user_lang, '_fire_listeners', lambda old, new: None)
+        return user_lang
+
+    @staticmethod
+    def _start(language):
+        import models.language_bootstrap as lb
+        with lb._lock:
+            lb._state.phase = 'idle'
+        with patch('models.language_bootstrap.threading.Thread') as mock_thread:
+            mock_thread.return_value = MagicMock()
+            lb.start_bootstrap(language)
+        with lb._lock:  # start_bootstrap put a new state in place
+            lb._state.phase = 'idle'
+
+    def test_the_pages_language_never_replaces_a_device_language(self, monkeypatch, tmp_path):
+        user_lang = self._device(monkeypatch, tmp_path)
+        user_lang.set_preferred_lang('ta')
+        self._start('hi')
+        assert user_lang.get_preferred_lang() == 'ta'
+
+    def test_the_pages_language_fills_an_empty_device_but_is_not_heard(self, monkeypatch, tmp_path):
+        user_lang = self._device(monkeypatch, tmp_path)
+        self._start('hi')
+        assert user_lang.get_preferred_lang() == 'hi'
+        assert user_lang.stt_languages('u1', None) == ['en']
