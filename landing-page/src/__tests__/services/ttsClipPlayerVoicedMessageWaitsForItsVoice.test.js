@@ -356,3 +356,44 @@ describe('a voiced message types at its own pace from its first clip (#194)', ()
     expect(desktop.voice.spoken).toEqual([]);
   });
 });
+
+// #383, live 2026-12-08 19:53: a send past the turn's speech bound went out
+// with no `voiced` mark, so the page said it in its own voice and the turn's
+// end said it again in another.  HARTOS now marks such a send voiced 'at_end'
+// (crossbar_publish._send_voice): the turn's end says what still fits.  The
+// page shows it and never says it, and does not wait for a clip of it, which
+// never comes under its id (rv_383 B2).
+describe("a send left to the turn's end ('at_end') is shown, never said here (#383)", () => {
+  test('the page says nothing of it, even when the push connection drops', () => {
+    rememberOwnTurn('ae-turn-1');
+    const el = audioElement();
+    const desktop = page({currentTurn: 'ae-turn-1', element: el});
+    desktop.receive('ae-turn-1-intermediate-2', 'And her age?', {voiced: 'at_end'});
+    jest.advanceTimersByTime(30000);
+    expect(desktop.voice.spoken).toEqual([]);
+    clipPlayer.clipsUnreachable(el);
+    expect(desktop.voice.spoken).toEqual([]);
+  });
+
+  test('it types at its own pace when it comes', () => {
+    rememberOwnTurn('ae-turn-2');
+    const durations = [];
+    const desktop = page({currentTurn: 'ae-turn-2', element: audioElement(),
+      setDuration: (v) => durations.push(v)});
+    desktop.receive('ae-turn-2-intermediate-1', 'And her age?', {voiced: 'at_end'});
+    expect(durations).toEqual([2]);
+    jest.advanceTimersByTime(5001);
+    expect(durations).toEqual([2]);
+  });
+
+  test("the turn's end clip still plays, once", () => {
+    rememberOwnTurn('ae-turn-3');
+    const el = audioElement();
+    const desktop = page({currentTurn: 'ae-turn-3', element: el});
+    desktop.receive('ae-turn-3-intermediate-2', 'And her age?', {voiced: 'at_end'});
+    expect(clipPlayer.playTtsClip(el, '/tts/audio/end.wav', {requestId: 'ae-turn-3'}))
+      .toBe('played');
+    expect(el.played).toEqual(['/tts/audio/end.wav']);
+    expect(desktop.voice.spoken).toEqual([]);
+  });
+});
