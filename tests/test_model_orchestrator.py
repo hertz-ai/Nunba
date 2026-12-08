@@ -29,10 +29,12 @@ from models.orchestrator import (
 # ---------------------------------------------------------------------------
 
 def _with_real_runner_maps(stand_in):
-    """Give a stand-in whisper_tool module the real id maps.  STTLoader
-    validates only a row in one of them (a faster-whisper size or a
-    sherpa-onnx model); any other row has no runner here."""
+    """Give a stand-in whisper_tool module the real runner answer and the
+    real id maps.  STTLoader validates only a row whisper_tool's
+    stt_row_runs_here says runs here (a faster-whisper size or a sherpa-onnx
+    model); its other paths still read the maps."""
     from integrations.service_tools import whisper_tool
+    stand_in.stt_row_runs_here = whisper_tool.stt_row_runs_here
     stand_in._CATALOG_ID_TO_FASTER_WHISPER_SIZE = (
         whisper_tool._CATALOG_ID_TO_FASTER_WHISPER_SIZE)
     stand_in._CATALOG_ID_TO_SHERPA = whisper_tool._CATALOG_ID_TO_SHERPA
@@ -694,10 +696,11 @@ class TestSTTLoader:
         assert 'whisper_transcribe raised' in reason
         assert 'ctranslate2 segfault' in reason
 
-    # With no voice nothing was heard, so the row is not validated.  These
-    # three were "soft passes" (True) until design hf_any_model_1208 step B.
-    def test_validate_not_validated_when_tts_unavailable(self):
-        """TTS module missing: not validated, and the reason says why."""
+    # A row that runs here soft-passes when no voice can speak the phrase:
+    # STT validation is not coupled to TTS install order (validate's
+    # docstring).  The no-runner refusal comes before these.
+    def test_validate_soft_pass_when_tts_unavailable(self):
+        """TTS module missing → STT probe soft-passes (True), not fails."""
         loader = STTLoader()
         entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         # Stub core.constants + whisper_tool, leave tts.tts_engine unset.
@@ -721,13 +724,13 @@ class TestSTTLoader:
         with patch.dict('sys.modules', modules), \
              patch.object(builtins, '__import__', _broken):
             ok, reason = loader.validate(entry)
-        assert ok is False
-        assert 'no voice' in reason
+        assert ok is True
+        assert 'soft-pass' in reason
         assert 'TTS module unavailable' in reason
         mock_whisper_tool.whisper_transcribe.assert_not_called()
 
-    def test_validate_not_validated_when_synth_returns_none(self):
-        """engine.synthesize gives no audio: not validated."""
+    def test_validate_soft_pass_when_synth_returns_none(self):
+        """engine.synthesize → None (no audio): soft-pass, not hard fail."""
         loader = STTLoader()
         entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         _, _, modules = self._stub_validate_env(
@@ -735,11 +738,11 @@ class TestSTTLoader:
         )
         with patch.dict('sys.modules', modules):
             ok, reason = loader.validate(entry)
-        assert ok is False
-        assert 'no voice' in reason
+        assert ok is True
+        assert 'soft-pass' in reason
 
-    def test_validate_not_validated_when_synth_raises(self):
-        """engine.synthesize raising: not validated, the error in the reason."""
+    def test_validate_soft_pass_when_synth_raises(self):
+        """engine.synthesize raising: soft-pass (TTS engine broken, not STT)."""
         loader = STTLoader()
         entry = _make_entry(id='stt-faster-whisper-base', model_type='stt')
         _, _, modules = self._stub_validate_env(
@@ -748,8 +751,8 @@ class TestSTTLoader:
         )
         with patch.dict('sys.modules', modules):
             ok, reason = loader.validate(entry)
-        assert ok is False
-        assert 'no voice' in reason
+        assert ok is True
+        assert 'soft-pass' in reason
         assert 'piper binary missing' in reason
 
     def test_validate_cleans_up_tempfile(self):

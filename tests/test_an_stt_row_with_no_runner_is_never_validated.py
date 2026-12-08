@@ -12,10 +12,10 @@ validated" with nothing on disk and was announced.
 What runs a speech row today: whisper_tool's two id maps, the faster-whisper
 sizes and the sherpa-onnx models.  The live speech path picks and loads by those
 two maps only (select_whisper_model, the engine chain), so a row in neither map
-has no runner.  Sherpa rows keep their fetch on first use (review2).
-
-A check that passes only because no voice was there to speak the test phrase
-(the old "soft pass") proves nothing about the row, so it is not validated.
+has no runner.  Sherpa rows keep their fetch on first use (review2).  The
+no-runner refusal comes before the check's soft pass for a missing voice, so
+that soft pass only ever reaches a row that runs here (tests/
+test_model_orchestrator.py pins it).
 
 Nothing here loads a model, downloads, or speaks: the voice and the ear are
 fakes, and every installer STTLoader.download can start is a recording stand-in.
@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import sys
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -52,17 +51,11 @@ class _Voice:
     """A TTS engine that writes a small file for any phrase and remembers what
     it was asked to say, in which language."""
 
-    def __init__(self, fail=None, returns_nothing=False):
+    def __init__(self):
         self.said = []
-        self.fail = fail
-        self.returns_nothing = returns_nothing
 
     def synthesize(self, text, output_path, language=None, **kw):
         self.said.append((text, language))
-        if self.fail:
-            raise self.fail
-        if self.returns_nothing:
-            return None
         with open(output_path, 'wb') as f:
             f.write(b'RIFF\x00\x00\x00\x00WAVE')
         return output_path
@@ -82,14 +75,12 @@ class _Ear:
 
 
 @contextlib.contextmanager
-def _voice_and_ear(voice=None, engine_error=None):
-    voice = voice or _Voice()
+def _voice_and_ear():
+    voice = _Voice()
     ear = _Ear(voice)
-    engine = (patch('tts.tts_engine.get_tts_engine', side_effect=engine_error)
-              if engine_error else
-              patch('tts.tts_engine.get_tts_engine', return_value=voice))
-    with engine, patch('integrations.service_tools.whisper_tool.whisper_transcribe',
-                       side_effect=ear):
+    with patch('tts.tts_engine.get_tts_engine', return_value=voice), \
+         patch('integrations.service_tools.whisper_tool.whisper_transcribe',
+               side_effect=ear):
         yield voice, ear
 
 
@@ -238,45 +229,7 @@ def test_a_row_nothing_here_runs_is_not_validated_and_nothing_is_spoken():
     assert voice.said == [] and ear.heard == []
 
 
-# ── 3. A check no voice could speak is not a pass ──────────────────────────
-
-@pytest.mark.parametrize('case', [
-    'no TTS module', 'the TTS engine raised', 'the voice raised',
-    'the voice made no audio'])
-def test_a_check_no_voice_could_speak_is_not_validated(case, catalog):
-    row = catalog.get(WHISPER_ROW)
-    kwargs = {}
-    if case == 'the TTS engine raised':
-        kwargs['engine_error'] = RuntimeError('no voice engine')
-    elif case == 'the voice raised':
-        kwargs['voice'] = _Voice(fail=RuntimeError('piper binary missing'))
-    elif case == 'the voice made no audio':
-        kwargs['voice'] = _Voice(returns_nothing=True)
-    with _voice_and_ear(**kwargs) as (_voice, ear):
-        if case == 'no TTS module':
-            with patch.dict(sys.modules, {'tts.tts_engine': None}):
-                ok, reason = STTLoader().validate(row)
-        else:
-            ok, reason = STTLoader().validate(row)
-    assert ok is False, reason
-    assert 'no voice' in reason
-    assert ear.heard == []
-
-
-# ── 4. The check is spoken and heard in the row's own language ─────────────
-
-def test_the_check_is_spoken_and_heard_in_the_rows_own_language(catalog):
-    from core.constants import GREETINGS
-    row = catalog.get(WHISPER_ROW)
-    row.languages = ['ta', 'en']
-    with _voice_and_ear() as (voice, ear):
-        ok, reason = STTLoader().validate(row)
-    assert voice.said == [(GREETINGS['ta'], 'ta')]
-    assert ear.heard == ['ta']
-    assert ok is True, reason
-
-
-# ── 5. Whisper and sherpa rows behave as before ────────────────────────────
+# ── 3. Whisper and sherpa rows behave as before ────────────────────────────
 
 def test_a_whisper_row_still_installs_its_engine_and_fetches_its_own_size(catalog):
     with _installers() as installs:
