@@ -4234,8 +4234,8 @@ def admin_providers_remove_key(provider_id):
         p = reg.get(provider_id)
         if not p or not p.env_key:
             return jsonify({'error': 'Provider not found'}), 404
-        from routes.chatbot_routes import remove_tool_key
-        remove_tool_key(p.env_key)
+        from desktop.ai_key_vault import AIKeyVault
+        AIKeyVault.get_instance().delete_tool_key(p.env_key)
         return jsonify({'success': True})
     except Exception as e:
         logging.warning(f"admin_providers_remove_key runtime error: {e}")

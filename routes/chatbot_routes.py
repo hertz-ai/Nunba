@@ -4753,8 +4753,9 @@ def store_tool_key(key_name, value):
     # next restart).  Only for a name the process reads from its
     # environment (reads_from_env: never PATH or NUNBA_CI, review of
     # 670aed3f), and only while the process value is unset or still the one
-    # this vault put there, the rule remove_tool_key uses: a value the
-    # process was launched with, or that something else set, stays.
+    # this vault put there, the rule AIKeyVault.delete_tool_key uses: a
+    # value the process was launched with, or that something else set,
+    # stays.
     if reads_from_env(key_name) and os.environ.get(key_name) in (None, _prev):
         os.environ[key_name] = value
 
@@ -4787,26 +4788,6 @@ def store_tool_key(key_name, value):
         announce_credential_stored(key_name)
 
     return {'success': True, 'key_name': key_name, 'stored': True}, 200
-
-
-def remove_tool_key(key_name):
-    """store_tool_key's pair (the Providers page's DELETE): the desktop
-    vault forgets the key, the environment loses it only while it still
-    holds the value this vault put there, and HARTOS drops its held copy
-    (release_credential, which tells on_credential_removed listeners), so
-    nothing reads the key any more, with no restart."""
-    from desktop.ai_key_vault import AIKeyVault
-
-    vault = AIKeyVault.get_instance()
-    stored = vault.get_tool_key(key_name)
-    vault.delete_tool_key(key_name)
-    if stored and os.environ.get(key_name) == stored:
-        os.environ.pop(key_name, None)
-    try:
-        from hartos.ai_key_vault import get_ai_key_vault
-    except ImportError:
-        return
-    get_ai_key_vault().release_credential(key_name)
 
 
 def vault_store():

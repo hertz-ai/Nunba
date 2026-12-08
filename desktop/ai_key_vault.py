@@ -145,6 +145,20 @@ def hold_in_hartos(key_name: str, value: str) -> bool:
         return False
 
 
+def release_from_hartos(key_name: str) -> bool:
+    """hold_in_hartos's pair: HARTOS's vault drops its held copy
+    (release_credential, which tells on_credential_removed listeners).
+    False (logged) when HARTOS is not reachable."""
+    try:
+        from hartos.ai_key_vault import get_ai_key_vault
+        get_ai_key_vault().release_credential(key_name)
+        return True
+    except Exception:
+        logger.warning("HARTOS vault unavailable; %s may still be held for "
+                       "agents", key_name, exc_info=True)
+        return False
+
+
 def _get_machine_identity() -> str:
     """Derive a machine-unique string from hardware identifiers."""
     parts = [str(uuid.getnode())]  # MAC address
@@ -297,10 +311,16 @@ class AIKeyVault:
         return self._cache.get('_tool_keys', {}).get(key_name)
 
     def delete_tool_key(self, key_name: str):
-        """Remove a tool key from the vault."""
-        tool_keys = self._cache.get('_tool_keys', {})
-        tool_keys.pop(key_name, None)
+        """Forget a tool key and undo what this vault handed out, so nothing
+        reads it any more, with no restart: the environment loses it only
+        while it still holds the value this vault put there (a value the
+        process was launched with, or that something else set, stays), and
+        HARTOS drops its held copy."""
+        stored = self._cache.get('_tool_keys', {}).pop(key_name, None)
         self._save()
+        if stored and os.environ.get(key_name) == stored:
+            os.environ.pop(key_name, None)
+        release_from_hartos(key_name)
 
     # ------------------------------------------------------------------
     # Channel secrets (Discord tokens, Slack webhooks, etc.)

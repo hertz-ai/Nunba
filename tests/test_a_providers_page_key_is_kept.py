@@ -58,15 +58,6 @@ class _PlainFernet:
         return token[4:]
 
 
-def _reset_optional_import_registry():
-    try:
-        from core.optional_import import _DEGRADED, _LOADED
-        _LOADED.clear()
-        _DEGRADED.clear()
-    except ImportError:
-        pass
-
-
 class _Page:
     """The Providers page against the real route, and a restart."""
 
@@ -113,7 +104,7 @@ class _Page:
 
 
 @pytest.fixture
-def page(tmp_path, monkeypatch):
+def page(tmp_path, monkeypatch, fresh_optional_imports):
     # Each name starts unset and is put back as it was afterwards (the
     # setenv records the value to restore; the delenv clears it).
     for name in _names_a_key_can_set():
@@ -146,12 +137,10 @@ def page(tmp_path, monkeypatch):
     monkeypatch.setattr(registry_mod, '_registry', registry_mod.ProviderRegistry(
         registry_path=str(registry_path)))
 
-    _reset_optional_import_registry()
     from main import app
     app.config['TESTING'] = True
     with app.test_client() as client:
         yield _Page(client, registry_mod, registry_path, told)
-    _reset_optional_import_registry()
 
 
 def test_a_hugging_face_key_typed_on_the_page_is_the_token_after_a_restart(page):
@@ -205,6 +194,23 @@ def test_a_removed_key_is_gone_at_once(page, provider_id):
     assert not page.restart().get(provider_id).has_api_key()
 
 
+def test_a_key_deleted_through_the_vault_is_gone_everywhere_at_once(page):
+    """The vault undoes its own delivery, whoever deletes the key (the
+    page's DELETE, a later vault page, a channel cleanup): the environment
+    loses the value it put there and HARTOS drops its held copy, with no
+    restart.  That half lived in a route module, so any other caller left
+    the key live until a restart (rv_prov F3)."""
+    from desktop.ai_key_vault import AIKeyVault
+    assert page.set_key('groq', DUMMY).status_code == 200
+    assert os.environ.get('GROQ_API_KEY') == DUMMY
+
+    AIKeyVault.get_instance().delete_tool_key('GROQ_API_KEY')
+
+    assert 'GROQ_API_KEY' not in os.environ
+    assert page.told['removed'] == ['GROQ_API_KEY']
+    assert not page.registry().get('groq').has_api_key()
+
+
 @pytest.mark.parametrize('name', ['GROQ_API_KEY', 'OPENROUTER_API_KEY'])
 def test_a_key_some_code_reads_from_the_environment_reaches_it(page, name):
     """The provider keys a consumer reads from os.environ: GROQ_API_KEY
@@ -251,17 +257,11 @@ def test_a_remove_leaves_an_environment_value_it_did_not_put_there(page):
 # machine or the local API token, and no browser request from another
 # origin) and read a JSON body only.  /api/vault/store, the writer's other
 # door, still has require_local_or_token only (task #272).  Shaped like
-# tests/test_inprocess_dispatch_reachable.py's EVIL-origin and LAN tests.
+# tests/test_inprocess_dispatch_reachable.py's EVIL-origin and LAN tests;
+# both take tests/conftest.py clean_auth_env.
 
 EVIL = 'https://evil.example'
 LAN = {'REMOTE_ADDR': '192.168.1.77'}
-
-
-def _clean_auth_env(monkeypatch):
-    import routes.auth as auth
-    monkeypatch.setattr(auth, 'API_TOKEN', '')
-    for var in ('NUNBA_CI', 'TRUSTED_PROXY', 'HARTOS_TRUSTED_ORIGINS'):
-        monkeypatch.delenv(var, raising=False)
 
 
 def _stored(name):
@@ -269,11 +269,10 @@ def _stored(name):
     return AIKeyVault.get_instance().get_tool_key(name)
 
 
-def test_a_cross_origin_page_cannot_replace_a_key(page, monkeypatch):
+def test_a_cross_origin_page_cannot_replace_a_key(page, clean_auth_env):
     """A web page posts from 127.0.0.1 and may send text/plain with no
     preflight.  get_json(force=True) read that as JSON, so the page replaced
     the owner's stored key and the key in use."""
-    _clean_auth_env(monkeypatch)
     assert page.set_key('openrouter', DUMMY).status_code == 200
     resp = page.client.post(
         '/api/admin/providers/openrouter/api-key',
@@ -285,13 +284,12 @@ def test_a_cross_origin_page_cannot_replace_a_key(page, monkeypatch):
 
 
 @pytest.mark.parametrize('method', ['delete', 'post'])
-def test_a_lan_device_with_a_guest_token_cannot_change_a_key(page, monkeypatch, method):
+def test_a_lan_device_with_a_guest_token_cannot_change_a_key(page, clean_auth_env, method):
     """Any LAN device gets a guest JWT from /api/social/auth/guest-register,
     and HARTOS's gate admits it; with no guard on the route it removed the
     owner's Hugging Face token for good."""
     social_auth = pytest.importorskip('integrations.social.auth')
     from hartos.ai_key_vault import HF_TOKEN_KEY, hf_token
-    _clean_auth_env(monkeypatch)
     assert page.set_key('huggingface', DUMMY).status_code == 200
     token = social_auth.generate_jwt('visitor-1', 'visitor-1')
     url = '/api/admin/providers/huggingface/api-key'
@@ -321,13 +319,12 @@ LOOKALIKE = 'http://localhost.evil.example'
 
 
 @pytest.mark.parametrize('method', ['post', 'delete'])
-def test_a_page_on_a_lookalike_origin_cannot_change_a_key(page, monkeypatch, method):
+def test_a_page_on_a_lookalike_origin_cannot_change_a_key(page, clean_auth_env, method):
     """The app's CORS reflects any origin containing 'localhost' (task #272),
     so a page on http://localhost.evil.example passes the preflight and its
     JSON request reaches the route from 127.0.0.1, where the local check
     alone admits it.  The Origin check (require_local_or_token_csrf_safe)
     refuses it."""
-    _clean_auth_env(monkeypatch)
     assert page.set_key('openrouter', DUMMY).status_code == 200
     kwargs = {'headers': {'Origin': LOOKALIKE}}
     if method == 'post':
@@ -341,10 +338,9 @@ def test_a_page_on_a_lookalike_origin_cannot_change_a_key(page, monkeypatch, met
 
 @pytest.mark.parametrize('headers', [{'Origin': 'http://localhost:5000'}, {}],
                          ids=['same-origin', 'no-origin'])
-def test_the_owners_page_still_sets_and_removes_a_key(page, monkeypatch, headers):
+def test_the_owners_page_still_sets_and_removes_a_key(page, clean_auth_env, headers):
     """What ProviderManagementPage.js sends: same origin, from this machine,
     a JSON body.  A caller with no Origin (not a browser) passes as well."""
-    _clean_auth_env(monkeypatch)
     resp = page.client.post('/api/admin/providers/together/api-key',
                             json={'api_key': DUMMY}, headers=headers)
     assert resp.status_code == 200, resp.get_json()
