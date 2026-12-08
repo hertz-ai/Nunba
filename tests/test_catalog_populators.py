@@ -522,12 +522,16 @@ class TestPopulateMediaGenNoDirectMutation(unittest.TestCase):
     """
 
     def _get_function_ast(self):
+        """populate_media_gen and the helper that amends HARTOS's row
+        (_apply_acestep_surface), as one module: the amendment lives in
+        the helper, so the guard reads both."""
         import ast
         import inspect
 
         from models import catalog as _mc
-        src = inspect.getsource(_mc.populate_media_gen)
-        return ast.parse(src).body[0]
+        src = (inspect.getsource(_mc.populate_media_gen) + '\n'
+               + inspect.getsource(_mc._apply_acestep_surface))
+        return ast.parse(src)
 
     def test_no_direct_attribute_assignment_on_existing_entry(self):
         import ast
@@ -576,6 +580,21 @@ class TestPopulateMediaGenNoDirectMutation(unittest.TestCase):
             msg=("populate_media_gen is expected to call catalog.override() "
                  "for the HARTOS-registered audio_gen-acestep amendment"),
         )
+
+    def test_source_guard_the_rules_amend_without_rerunning_a_populator(self):
+        """The post-populate rules amend HARTOS's row through
+        _apply_acestep_surface; they never run populate_media_gen again
+        (a populator run outside populate_from_subsystems: review of #86,
+        8 Dec)."""
+        import ast
+        import inspect
+
+        from models import catalog as _mc
+        fn = ast.parse(inspect.getsource(_mc._enforce_nunba_business_rules))
+        called = {getattr(n.func, 'id', getattr(n.func, 'attr', None))
+                  for n in ast.walk(fn) if isinstance(n, ast.Call)}
+        self.assertIn('_apply_acestep_surface', called)
+        self.assertNotIn('populate_media_gen', called)
 
 
 class TestPopulateMediaGenOverrideBehavior(unittest.TestCase):
