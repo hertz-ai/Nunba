@@ -26,6 +26,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
@@ -1437,15 +1438,27 @@ class SentencePipeline:
     audio_per_char_s seconds of audio per char.
       * The first clip takes the next sentence while that delays the first
         audio by no more than one call's own cost (per_char_s * the chars
-        added <= per_call_s), never more than the call it saves.
-      * A later clip takes sentences while making it takes no longer than
-        the audio made before it plays, so nobody waits between clips.
+        added <= per_call_s), never more than the call it saves.  #198,
+        owner 2026-12-08: "if it's a big paragraph the agent is reading
+        then atleast first 2 sentences TTS first": a reply of three
+        sentences or more starts with its first two, and the rule counts
+        from them.  A reply of one or two sentences goes as before.
+      * The sentences after the first clip are held, and each later clip
+        is planned when the clip before it is made, so there are as few
+        clips as can be with no wait between them ("the more segments we
+        have the more unnatural it will be"): a clip takes sentences while
+        making it ends before the audio already made has played.  It is
+        planned by the clock, the audio the clips made really gave, and
+        the pace this reply's clips were made at when that is slower than
+        setup's.  #198: setup's speed planned an 851-char Piper clip at
+        7.0 s, it took 9.36 s, and the face waited.
       * A sentence of a voice with nothing on file, or one another voice or
         language says (a sung part, a marked language), is a clip of its
         own, and so is each sentence after a clip that could not be planned.
-    A clip goes for synthesis when the next sentence does not fit it, at
-    flush() or at wait().  A sentence is never cut.  With nothing on file
-    every sentence goes as it ends, as before.
+    The first clip goes when the next sentence does not fit it, or at
+    flush() or wait(); the held ones are planned at wait().  A sentence is
+    never cut.  With nothing on file every sentence goes as it ends, as
+    before.
     """
 
     # Sentence boundary characters
@@ -1475,6 +1488,13 @@ class SentencePipeline:
         self._free_at = 0.0
         self._plays_until = 0.0
         self._planned = True
+        # #198: the sentences after the first clip, held to be planned at
+        # wait() (None until the first clip goes), the clock reading the
+        # first clip went at, and how much slower than setup's figures this
+        # reply's clips were made (never below 1).
+        self._held = None
+        self._t0 = 0.0
+        self._pace = 1.0
 
     def feed(self, token):
         """Feed a token from the LLM stream."""
@@ -1504,37 +1524,53 @@ class SentencePipeline:
         self._buffer = ""
         if len(remaining.strip()) > 2:
             self._take(remaining)
-        self._close()
+        self._close(end=True)
 
     def _take(self, sentence):
         """One whole sentence as fed (with the space after it): into the
         clip being filled when it fits, else that clip goes and this
-        sentence starts the next one."""
+        sentence starts the next one.  Held once the first clip went."""
         self._sentence_num += 1
-        cost = _speech_cost_of(sentence.strip())
-        if self._open and cost is not None and self._fits(sentence, cost):
-            self._open.append(sentence)
-            return
-        self._close()
-        if cost is None:
+        if self._held is None:
+            cost = _speech_cost_of(sentence.strip())
+            if self._open and cost is not None and self._fits(sentence, cost):
+                self._open.append(sentence)
+                return
+            self._close()
+        if self._held is not None:
+            self._held.append(sentence)
+        elif cost is None:
             self._submit(sentence.strip(), None)
         else:
             self._open, self._open_cost = [sentence], cost
 
-    def _fits(self, sentence, cost):
+    def _fits(self, sentence, cost, ending=False):
         """Whether ``sentence`` joins the clip being filled (the class
-        docstring's rule)."""
+        docstring's rule); ``ending``: no sentence comes after it."""
         if cost.get('voice') != self._open_cost.get('voice'):
             return False
         chars = len((''.join(self._open) + sentence).strip())
         per_call, per_char = cost['per_call_s'], cost['per_char_s']
         if not self._clips:
-            return per_char * (chars - len(self._open[0].strip())) <= per_call
-        return self._planned and (per_call + per_char * chars
+            if len(self._open) == 1 and not ending:
+                return True  # the second sentence (#198); see _close
+            first = len(''.join(self._open[:2]).strip())
+            return per_char * (chars - first) <= per_call
+        return self._planned and (self._pace * (per_call + per_char * chars)
                                   <= self._plays_until - self._free_at)
 
-    def _close(self):
-        """Send the clip being filled, if any."""
+    def _close(self, end=False):
+        """Send the clip being filled, if any.  At the reply's ``end`` a
+        first clip of just two sentences goes as before #198: the second
+        joins the first only by the first clip's rule."""
+        if end and not self._clips and len(self._open) == 2:
+            second = self._open.pop()
+            if self._fits(second, self._open_cost, ending=True):
+                self._open.append(second)
+            else:
+                cost = self._open_cost
+                self._close()
+                self._open, self._open_cost = [second], cost
         if self._open:
             text = ''.join(self._open).strip()
             cost = self._open_cost
@@ -1552,29 +1588,73 @@ class SentencePipeline:
             self._plays_until = (max(ready, self._plays_until)
                                  + cost['audio_per_char_s'] * chars)
             self._free_at = ready
+            if not self._clips:  # #198: the sentences after it are held
+                self._held, self._t0 = [], time.monotonic()
         self._clips += 1
         num = self._clips
+        setup_s = (cost['per_call_s'] + cost['per_char_s'] * len(text)
+                   if cost is not None else None)
 
         def _do():
+            """Make the clip; for a planned one, what making it took and
+            the audio it gave (#198, read by _plan_held)."""
             try:
                 import tempfile
                 with tempfile.NamedTemporaryFile(suffix='.wav', delete=False,
                                                   prefix=f'tts_s{num}_') as f:
                     out_path = f.name
+                began = time.monotonic()
                 result = self._synth_fn(text, out_path)
+                done = time.monotonic()
                 if result and self._on_ready:
                     self._on_ready(result, text)
+                audio = 0.0
+                if result and setup_s is not None:
+                    try:  # read as setup read it (tts_handshake)
+                        from tts import tts_handshake
+                        audio = tts_handshake.measure_duration(
+                            result, os.path.getsize(result))
+                    except (OSError, TypeError):
+                        audio = cost['audio_per_char_s'] * len(text)
             except Exception as e:
                 logger.debug(f"Sentence pipeline TTS failed: {e}")
+                return None
+            if setup_s is None:
+                return None
+            return setup_s, done - began, done - self._t0, audio
 
         fut = self._pool.submit(_do)
         self._futures.append(fut)
 
-    def wait(self):
-        """Send the clip being filled and wait for all pending synthesis to
-        complete."""
+    def _plan_held(self):
+        """#198: the held sentences into clips, each clip planned when the
+        clip before it is made: the voice is free from now, the audio made
+        plays from when each clip was made, and clips are made at this
+        reply's pace, how much slower than setup's figures the made ones
+        were (never faster)."""
         from concurrent.futures import wait as cf_wait
+        held, self._held = self._held, None
+        for sentence in held or ():
+            if self._open:
+                cf_wait(self._futures)
+                plays = setup_s = took_s = 0.0
+                for fut in self._futures:
+                    made = fut.result()
+                    if made:
+                        setup_s, took_s = setup_s + made[0], took_s + made[1]
+                        plays = max(made[2], plays) + made[3]
+                self._free_at = time.monotonic() - self._t0
+                self._plays_until = plays
+                self._pace = max(1.0, took_s / setup_s) if setup_s else 1.0
+            self._take(sentence)
         self._close()
+
+    def wait(self):
+        """Send the clip being filled, plan the held sentences into clips,
+        and wait for all pending synthesis to complete."""
+        from concurrent.futures import wait as cf_wait
+        self._close(end=True)
+        self._plan_held()
         if self._futures:
             cf_wait(self._futures)
             self._futures.clear()
@@ -4752,7 +4832,8 @@ class TTSEngine:
         self._ensure_initialized()
 
         # Check pre-synth cache
-        cached = self._presynth.get(text, voice or 'default')
+        # A line cached in the default voice is not a gendered avatar's (#123).
+        cached = self._presynth.get(text, voice or kwargs.get('voice_gender') or 'default')
         if cached:
             logger.debug(f"Pre-synth cache hit: '{text[:30]}...'")
             if output_path:
@@ -5543,6 +5624,13 @@ class _SubprocessTTSBackend:
         )
         if 'speed' in kwargs:
             fn_kwargs['speed'] = kwargs['speed']
+        # The avatar's gender (#123), only to a tool that takes it (kokoro_synthesize),
+        # read from its signature as _InProcessTTSBackend does, so the retry below never
+        # drops speed for it.
+        if kwargs.get('voice_gender'):
+            import inspect
+            if 'voice_gender' in inspect.signature(self._synthesize_fn).parameters:
+                fn_kwargs['voice_gender'] = kwargs['voice_gender']
 
         try:
             raw = self._synthesize_fn(**fn_kwargs)
@@ -5780,9 +5868,17 @@ def synthesize_text(text: str,
                     voice: str | None = None,
                     speed: float = 1.0,
                     output_path: str | None = None,
-                    language: str | None = None) -> str | None:
-    """Convenience function. Auto-routes to best backend for language."""
+                    language: str | None = None,
+                    voice_gender: str | None = None) -> str | None:
+    """Convenience function. Auto-routes to best backend for language.
+
+    ``voice_gender``: the avatar's gender (HARTOS lookup_avatar, #123).  It rides the
+    line's kwargs to whichever engine speaks it.  Only kokoro picks a preset for it today;
+    Piper and MMS have none and ignore it."""
     engine = get_tts_engine()
+    if voice_gender:
+        return engine.synthesize(text, output_path, voice, speed, language=language,
+                                 voice_gender=voice_gender)
     return engine.synthesize(text, output_path, voice, speed, language=language)
 
 

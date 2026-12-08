@@ -27,15 +27,18 @@ THE RULE
     test_the_first_reply_in_an_agents_language_finds_its_voice_warm.py).
   * SentencePipeline reads them.  The first clip takes the next whole
     sentence while that delays the first audio by no more than one call's
-    own cost; each later clip takes sentences while making it takes no
-    longer than the audio already made ahead of it plays.  No values for the
-    voice: one clip per sentence, as before.  A sentence is never cut, and a
-    sentence in another language or with a sung part is its own clip.
+    own cost; a reply of three sentences or more starts with its first two
+    (#198).  Each later clip is planned when the clip before it is made and
+    takes sentences while making it, at this reply's own pace when that is
+    slower than setup's, ends before the audio already made has played.
+    No values for the voice: one clip per sentence, as before.  A sentence
+    is never cut, and a sentence in another language or with a sung part is
+    its own clip.
 
 Real: SentencePipeline, TTSEngine's record, lookup and tts_state.json,
 run_handshake and verify_backend_synth, speech_runs, the segmenter.
 Faked: the voices (a line takes per_call + per_char * chars on a clock and
-makes per-char audio), the clock the handshake reads.
+makes per-char audio), the clocks the handshake and the pipeline read.
 """
 import json
 import os
@@ -43,7 +46,11 @@ import types
 import wave
 
 import pytest
-from integrations.channels.media.tts_text_normalizer import speech_runs
+from integrations.channels.media.tts_text_normalizer import (
+    CHAT_REPLY_SOURCE,
+    speech_runs,
+    strip_for_speech,
+)
 
 from tts import tts_engine, tts_handshake
 from tts.language_segmenter import segment
@@ -156,13 +163,26 @@ def _speaking(monkeypatch, voice, lang, device):
     return eng
 
 
-def _clips(text):
+def _clips(text, monkeypatch=None, cost=None):
     """The clips the real pipeline hands its voice, fed the way HARTOS's
-    _speak_by_sentence feeds it (speech_runs, flush, wait)."""
-    clips = []
+    _speak_by_sentence feeds it (speech_runs, flush, wait).  With ``cost``
+    the voice takes per_call + per_char * chars on the pipeline's clock to
+    make a clip and gives per-char audio, as a real voice does: the clips
+    after the first are planned by what the ones before really took (#198).
+    Without it the voice gives nothing, at once."""
+    clips, made = [], []
+    clock = _Clock()
+    if cost is not None:
+        monkeypatch.setattr(tts_engine, 'time',
+                            types.SimpleNamespace(monotonic=clock.monotonic),
+                            raising=False)
 
     def synth(chunk, scratch):
         clips.append(chunk)
+        if cost is not None:
+            clock.now += cost['per_call_s'] + cost['per_char_s'] * len(chunk)
+            made.append(scratch)
+            return _wav(scratch, cost['audio_per_char_s'] * len(chunk))
         try:
             os.unlink(scratch)
         except OSError:
@@ -177,6 +197,11 @@ def _clips(text):
         pipe.wait()
     finally:
         pipe.shutdown()
+        for path in made:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
     return clips
 
 
@@ -278,7 +303,7 @@ def test_a_long_reply_starts_sooner_than_one_call_and_never_waits(monkeypatch, c
     assert len(per_sentence) == 9
     _set_up(monkeypatch, voice, device, {'en': cost})
     _speaking(monkeypatch, voice, 'en', device)
-    clips = _clips(EINSTEIN)
+    clips = _clips(EINSTEIN, monkeypatch, cost)
     assert ' '.join(clips).split() == EINSTEIN.split()
     first, longest_wait = _heard(clips, cost)
     whole, _ = _heard([EINSTEIN], cost)
@@ -290,12 +315,12 @@ def test_a_long_reply_starts_sooner_than_one_call_and_never_waits(monkeypatch, c
 
 def test_a_long_reply_on_a_fast_voice_is_cut_once(monkeypatch):
     """Warm mms_tts makes 9 s of audio in about 1.3 s: after a first clip
-    that costs at most one call more than the first sentence alone, the
+    that costs at most one call more than the first two sentences, the
     rest is made, as one clip, long before the first one stops playing."""
     voice = tts_engine.BACKEND_MMS_TTS
     _set_up(monkeypatch, voice, 'cpu', {'en': MMS})
     _speaking(monkeypatch, voice, 'en', 'cpu')
-    clips = _clips(EINSTEIN)
+    clips = _clips(EINSTEIN, monkeypatch, MMS)
     assert len(clips) == 2, [len(c) for c in clips]
 
 
@@ -350,3 +375,85 @@ def test_a_sung_part_and_a_marked_language_stay_whole_and_apart(monkeypatch):
     # A sentence holding a part another voice says is a clip of its own.
     tagged = [s for s in sentences if '<sing>' in s or '<lang' in s]
     assert tagged and all(s in clips for s in tagged), (tagged, clips)
+
+
+# ── A reply read out: two sentences first, then the fewest clips (#198) ─
+# Owner 12-08: "audio is glitching while playback", then "if it's a big
+# paragraph the agent is reading then atleast first 2 sentences TTS first
+# followed by the remaining in that time window".  Installed build, Quick
+# Lesson (server.log, msg_1796730641433_f1p0l2): Piper on the CPU, set up at
+# PIPER below, made the third clip, 851 chars, in 9.36 s (setup: 7.0 s) with
+# 49.25 s of audio, and the face waited ~4 s for it: the plan trusted
+# setup's speed.
+
+PIPER = dict(per_call_s=0.101, per_char_s=0.00812, audio_per_char_s=0.0754)
+PIPER_LIVE = dict(per_call_s=0.101, per_char_s=(9.359 - 0.101) / 851,
+                  audio_per_char_s=49.25 / 851)
+PIPER_HALF = dict(PIPER, per_call_s=2 * PIPER['per_call_s'],
+                  per_char_s=2 * PIPER['per_char_s'])
+
+
+def _fewest(clips, cost):
+    """Whether no two neighbouring clips after the first could have been one
+    without a wait between clips, for a voice at ``cost``."""
+    return all(_heard(clips[:k] + [clips[k] + ' ' + clips[k + 1]] + clips[k + 2:],
+                      cost)[1] > 1e-3
+               for k in range(1, len(clips) - 1))
+
+# The reply as stored (hevolve_database.db conversation_entries).
+QUICK_LESSON = (
+    "Here's your quick lesson!\n\n**Why is the sky blue?**\n\nThe sky appears "
+    "blue because of a phenomenon called Rayleigh scattering. When sunlight "
+    "enters Earth's atmosphere, it collides with gas molecules, which scatter "
+    "shorter wavelengths (blue light) more than longer wavelengths (red "
+    "light). This scattered blue light reaches our eyes from all directions, "
+    "making the sky look blue.\n\n**Three easy points:**\n- Sunlight contains "
+    "all colors of the rainbow, but our eyes are most sensitive to blue and "
+    "green\n- Blue light has shorter wavelengths that scatter more easily when "
+    "hitting air molecules\n- This scattering happens all around us, so we see "
+    "blue from every direction in the sky\n\n**Everyday example:**\nTry "
+    "looking at a clear, sunny day at noon - the bright blue overhead is the "
+    "same blue light being scattered millions of times by air molecules "
+    "before reaching your eyes\n\n**One fact to remember:**\nIf Earth had no "
+    "atmosphere, the sky would appear black even during the day, just like on "
+    "the Moon")
+
+
+def test_the_quick_lesson_starts_with_two_sentences_and_is_never_waited_for(monkeypatch):
+    voice = tts_engine.BACKEND_PIPER
+    _set_up(monkeypatch, voice, 'cpu', {'en': PIPER})
+    _speaking(monkeypatch, voice, 'en', 'cpu')
+    spoken = strip_for_speech(QUICK_LESSON, CHAT_REPLY_SOURCE)
+    clips = _clips(spoken, monkeypatch, PIPER_LIVE)
+    assert ' '.join(clips).split() == spoken.split()
+    assert clips[0] == "Here's your quick lesson! Why is the sky blue?", clips[0]
+    _first, longest_wait = _heard(clips, PIPER_LIVE)
+    assert longest_wait <= 1e-3, (longest_wait, [len(c) for c in clips])
+    assert _fewest(clips, PIPER_LIVE), [len(c) for c in clips]
+
+
+@pytest.mark.parametrize('pace', [PIPER_LIVE, PIPER_HALF], ids=['live', 'half'])
+def test_einstein_on_piper_starts_with_two_sentences_and_is_never_waited_for(
+        monkeypatch, pace):
+    voice = tts_engine.BACKEND_PIPER
+    _set_up(monkeypatch, voice, 'cpu', {'en': PIPER})
+    _speaking(monkeypatch, voice, 'en', 'cpu')
+    clips = _clips(EINSTEIN, monkeypatch, pace)
+    assert ' '.join(clips).split() == EINSTEIN.split()
+    assert clips[0] == EINSTEIN[:EINSTEIN.index('mother.') + 7], clips[0]
+    _first, longest_wait = _heard(clips, pace)
+    assert longest_wait <= 1e-3, (longest_wait, [len(c) for c in clips])
+    assert _fewest(clips, pace), [len(c) for c in clips]
+
+
+def test_a_reply_of_two_sentences_starts_as_before(monkeypatch):
+    """Only a longer reply waits for its second sentence: a reply of two
+    goes as it did before #198, its first sentence alone first."""
+    voice = tts_engine.BACKEND_PIPER
+    _set_up(monkeypatch, voice, 'cpu', {'en': PIPER})
+    _speaking(monkeypatch, voice, 'en', 'cpu')
+    text = ('Yes, I can help you with that today. '
+            'Let me find the right page for your question.')
+    assert _clips(text, monkeypatch, PIPER) == [
+        'Yes, I can help you with that today.',
+        'Let me find the right page for your question.']
