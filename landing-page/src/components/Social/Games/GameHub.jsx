@@ -1,6 +1,7 @@
 import GameCard from './GameCard';
 
 import useGameCatalog from '../../../hooks/useGameCatalog';
+import {gameListFrom, gameSessionFrom} from '../../../services/gameApiBody';
 import {gamesApi} from '../../../services/socialApi';
 import {RADIUS, socialTokens} from '../../../theme/socialTokens';
 import {animFadeInUp, animFadeInScale} from '../../../utils/animations';
@@ -103,11 +104,10 @@ export default function GameHub() {
   const fetchLobbies = useCallback(async () => {
     try {
       setLobbiesLoading(true);
-      // gamesApi resolves to the response BODY ({success, data: [...]},
-      // services/axiosFactory); `res.data?.data` was `.data` of the lobby
-      // array, so no lobby ever showed (__tests__/GameHub.lobbies.test.js).
+      // __tests__/GameHub.lobbies.test.js: no lobby showed while this read
+      // the payload's own `.data`.
       const res = await gamesApi.list({status: 'waiting'});
-      setLobbies(Array.isArray(res?.data) ? res.data : []);
+      setLobbies(gameListFrom(res));
     } catch {
       // silent — non-critical
     } finally {
@@ -133,8 +133,8 @@ export default function GameHub() {
     async (cat) => {
       setQuickLoading(cat.key);
       try {
-        const session = await gamesApi.quickMatch({game_type: cat.default});
-        const sessionId = session.data?.data?.id;
+        const res = await gamesApi.quickMatch({game_type: cat.default});
+        const sessionId = gameSessionFrom(res)?.id;
         if (sessionId) {
           navigate(`/social/games/${sessionId}`);
         }

@@ -1173,6 +1173,8 @@ export const gamesApi = {
     socialApi.post(`/games/from-encounter/${encounterId}`, data),
 };
 
+// What its answers hold: services/gameApiBody (gameSessionFrom, gameListFrom).
+
 // ─── Compute Lending ───
 export const computeApi = {
   optIn: () => socialApi.post('/compute/opt-in'),

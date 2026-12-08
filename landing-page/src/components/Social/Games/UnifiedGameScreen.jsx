@@ -9,6 +9,7 @@ import WordScrambleEngine from './engines/WordScrambleEngine';
 import WordSearchEngine from './engines/WordSearchEngine';
 
 import {LOCAL_CATALOG} from '../../../hooks/useGameCatalog';
+import {gameSessionFrom} from '../../../services/gameApiBody';
 import {gamesApi} from '../../../services/socialApi';
 import {RADIUS} from '../../../theme/socialTokens';
 import {animFadeInUp} from '../../../utils/animations';
@@ -120,7 +121,7 @@ export default function UnifiedGameScreen() {
         if (UUID_RE.test(gameId)) {
           // It looks like a session UUID — fetch the session directly
           const sessionRes = await gamesApi.get(gameId);
-          const session = sessionRes?.data?.data || sessionRes?.data;
+          const session = gameSessionFrom(sessionRes);
           if (!session) throw new Error('Session not found');
 
           // The session should carry catalog metadata (engine, title, etc.)
@@ -136,7 +137,7 @@ export default function UnifiedGameScreen() {
           let resolved = null;
           try {
             const catRes = await gamesApi.catalog({id: gameId});
-            const entry = catRes?.data?.data || catRes?.data;
+            const entry = gameSessionFrom(catRes);
             if (entry) {
               resolved = Array.isArray(entry)
                 ? entry.find((e) => e.id === gameId || e.slug === gameId) ||
