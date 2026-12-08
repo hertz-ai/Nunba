@@ -86,13 +86,18 @@ export function createCeremonySession({
   };
 }
 
-/** The name a reveal step answered with, or null if it is not a reveal. */
+/**
+ * The name a reveal step answered with, or null if it is not a reveal.
+ * `candidates` are the backup names for a 409 at the seal, as the session
+ * sends them: HARTOS's _do_reveal already leaves out the revealed name and
+ * the one turned down with 'try another', so they are passed through as is.
+ */
 export function nameFromReveal(resp) {
   if (!resp || resp.phase !== 'reveal' || !resp.hart_name) return null;
   return {
     name: resp.hart_name,
     hartTag: resp.hart_tag || '',
     emojiCombo: resp.emoji_combo || '',
-    candidates: (resp.candidates || []).filter((c) => c !== resp.hart_name),
+    candidates: resp.candidates || [],
   };
 }

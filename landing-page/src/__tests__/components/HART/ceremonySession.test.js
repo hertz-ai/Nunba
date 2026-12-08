@@ -66,10 +66,13 @@ test('a failed or offline step answers null', async () => {
 });
 
 test('nameFromReveal reads a reveal and nothing else', () => {
+  // The backup names arrive as the session sends them (HARTOS _do_reveal
+  // already leaves out the revealed name) and pass through unchanged.
   expect(nameFromReveal({
     phase: 'reveal', hart_name: 'kazeran', hart_tag: '@kazeran',
-    emoji_combo: 'x', candidates: ['kazeran', 'zephyr'],
-  })).toEqual({ name: 'kazeran', hartTag: '@kazeran', emojiCombo: 'x', candidates: ['zephyr'] });
+    emoji_combo: 'x', candidates: ['zephyr', 'orivane'],
+  })).toEqual({ name: 'kazeran', hartTag: '@kazeran', emojiCombo: 'x', candidates: ['zephyr', 'orivane'] });
+  expect(nameFromReveal({ phase: 'reveal', hart_name: 'kazeran' }).candidates).toEqual([]);
   expect(nameFromReveal({ phase: 'pre_reveal' })).toBeNull();
   expect(nameFromReveal({ phase: 'reveal' })).toBeNull();
   expect(nameFromReveal(null)).toBeNull();
