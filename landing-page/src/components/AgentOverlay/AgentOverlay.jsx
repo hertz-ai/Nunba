@@ -1643,10 +1643,13 @@ function consentCardFor(data) {
       declineLabel: canDecline(type)
         ? declineLabel(type, data.agent_id, data.agent_name, data.agent_asker)
         : null,
-      // A camera or screen ask an agent's task filed: its plain no is for
-      // that request, and this choice turns the type off for the agent
-      // (owner 2026-12-08).  null on every other card.
-      neverAskLabel: canDecline(type) ? neverAskAgainLabel(type, data.agent_id) : null,
+      // HARTOS says on the card whether its plain no is for the asking
+      // request only (no_is_for_this_request: a camera or screen ask an
+      // agent's task filed); then this choice turns the type off for the
+      // agent (owner 2026-12-08).  The page keeps no copy of that rule
+      // (rv_cam2 N1).  null on every other card.
+      noIsForThisRequest: data.no_is_for_this_request === true,
+      neverAskLabel: canDecline(type) ? neverAskAgainLabel(data.no_is_for_this_request) : null,
     };
   }
   const platform = data.platform || data.scope || 'platform';
@@ -1896,7 +1899,7 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
       {error && <AnswerError text={error} />}
       {card.declineLabel && (
         <Typography variant="caption" sx={{display: 'block', opacity: 0.6, mb: 1}}>
-          {declineNote(card.consentType, card.declineLabel, card.agentId)}
+          {declineNote(card.consentType, card.declineLabel, card.noIsForThisRequest)}
         </Typography>
       )}
       <Box sx={{display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end'}}>

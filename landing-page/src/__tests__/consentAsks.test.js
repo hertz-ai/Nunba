@@ -11,7 +11,7 @@
 import {
   CONSENT_ASKS, FINGERPRINT_CAPTION, NEVER_ASK_AGAIN_LABEL, PRIVACY_CARD_TYPES, askTitle, askerName,
   askerOf, canDecline, declineLabel, declineNote, deviceFingerprint, grantLabel, isPerRequester,
-  neverAskAgainLabel, noIsForOneRequest,
+  neverAskAgainLabel,
 } from '../constants/consentAsks';
 
 const KEY = '3f9a1c0277deb4e1' + 'c'.repeat(48);
@@ -106,33 +106,31 @@ describe('declineNote: only a credential promises "Allow asking again"', () => {
   });
 });
 
-describe('a camera or screen no on an agent\'s card is for that request (owner 2026-12-08)', () => {
-  // HARTOS ConsentService.decline: a plain no to a camera or screen ask an
-  // agent's task filed is for that request only; "Never ask again for this
-  // agent" (never_ask_again) is the standing no.  The card's note said the
-  // plain no "lasts until you allow it again in Privacy settings" (rv_cam F5).
-  test('the note says the plain no is for this request and the agent asks again', () => {
-    for (const type of ['camera_capture', 'screen_capture']) {
-      const note = declineNote(type, "Don't allow Agent Vijai", '54');
-      expect(note).toMatch(/"Don't allow Agent Vijai" is for this request/);
-      expect(note).toMatch(/asks again the next time it needs it/);
-      expect(note).not.toMatch(/"Don't allow Agent Vijai" lasts until/);
-      expect(note).toMatch(new RegExp(`"${NEVER_ASK_AGAIN_LABEL}" lasts until you allow it again in Privacy settings`));
-    }
+describe('the card says whether its plain no is for one request (owner 2026-12-08, rv_cam2 N1)', () => {
+  // HARTOS ConsentService.decline decides whether a plain no is for the
+  // asking request only, and request_consent puts that answer on the card
+  // (no_is_for_this_request).  The page words the card from the field and
+  // keeps no copy of the rule: its copy went untrue once (rv_cam F5).
+  test('a card that says so: the plain no is for this request', () => {
+    const note = declineNote('camera_capture', "Don't allow Agent Vijai", true);
+    expect(note).toMatch(/"Don't allow Agent Vijai" is for this request/);
+    expect(note).toMatch(/asks again the next time it needs it/);
+    expect(note).not.toMatch(/"Don't allow Agent Vijai" lasts until/);
+    expect(note).toMatch(new RegExp(`"${NEVER_ASK_AGAIN_LABEL}" lasts until you allow it again in Privacy settings`));
+    expect(neverAskAgainLabel(true)).toBe('Never ask again for this agent');
   });
 
-  test('only a camera or screen ask that names its agent has the choice', () => {
-    expect(neverAskAgainLabel('camera_capture', '54')).toBe('Never ask again for this agent');
-    expect(neverAskAgainLabel('screen_capture', '54')).toBe(NEVER_ASK_AGAIN_LABEL);
-    // The screen loop's ask names no agent: its no stands, as before.
-    expect(neverAskAgainLabel('screen_capture', null)).toBeNull();
-    expect(declineNote('screen_capture', "Don't allow", null))
+  test('the field decides, not the type', () => {
+    // A camera card without the field (an older HARTOS, or a no that
+    // stands): the no lasts, and there is no choice to add.
+    expect(declineNote('camera_capture', "Don't allow Agent Vijai", false))
+      .toMatch(/"Don't allow Agent Vijai" lasts until you allow it again in Privacy settings/);
+    expect(declineNote('screen_capture', "Don't allow"))
       .toMatch(/"Don't allow" lasts until you allow it again in Privacy settings/);
-    // A polling gate's card keeps its standing no.
-    expect(neverAskAgainLabel('computer_control', '54')).toBeNull();
-    expect(noIsForOneRequest('computer_control', '54')).toBe(false);
-    expect(noIsForOneRequest('credential', '54')).toBe(false);
-    expect(noIsForOneRequest('camera_capture', '54')).toBe(true);
+    expect(neverAskAgainLabel(false)).toBeNull();
+    expect(neverAskAgainLabel(undefined)).toBeNull();
+    // Any card HARTOS says it of reads the same way.
+    expect(declineNote('computer_control', 'No', true)).toMatch(/"No" is for this request/);
   });
 });
 

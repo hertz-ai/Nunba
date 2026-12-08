@@ -32,12 +32,14 @@
  * the type again on the privacy page (hartos-3e ruling (a)), so an ask card
  * offers it for a type that has a card there: an on/off card for an
  * agent type, the per-phone rows (Allow / Block / Don't allow, one scope
- * each) for device_access.  Except a camera or screen ask an agent's task
- * filed (perTask): its plain no is for that request only, and the agent's
- * next request that needs it asks again (owner 2026-12-08); that card also
- * offers "Never ask again for this agent" (NEVER_ASK_AGAIN_LABEL), which
- * sends never_ask_again and is the standing no for that agent, the same
- * write as Admin's Off.  A credential ask (declinable) offers it too:
+ * each) for device_access.  Except a card HARTOS marks
+ * no_is_for_this_request (ConsentService.request_consent: a camera or
+ * screen ask an agent's task filed): its plain no is for that request
+ * only, and the agent's next request that needs it asks again (owner
+ * 2026-12-08); that card also offers "Never ask again for this agent"
+ * (NEVER_ASK_AGAIN_LABEL), which sends never_ask_again and is the standing
+ * no for that agent, the same write as Admin's Off.  The page reads the
+ * card's field and keeps no copy of that rule (rv_cam2 N1).  A credential ask (declinable) offers it too:
  * the no covers that one credential for that agent, HARTOS answers the
  * agent "the owner said no" and does not show the card for it again until
  * the owner picks "Allow asking again" on the privacy page (its declined-
@@ -67,20 +69,15 @@
 //                (requester_name + requester_fingerprint, agent_id null),
 //                and the grant is the ask's exact scope: that one phone,
 //                never a blanket over every agent.
-//   perTask      an agent's task asks for it (HARTOS consent_service
-//                ask_owner): a plain no on an ask that names the agent is
-//                for that request only (HARTOS ConsentService.decline, the
-//                feeds of _CONSENT_FEED), and the card offers "Never ask
-//                again for this agent" beside it.
 export const CONSENT_ASKS = Object.freeze({
   computer_control: {asks: 'control this computer', privacyCard: true},
-  screen_capture: {asks: 'see this screen', privacyCard: true, perTask: true},
+  screen_capture: {asks: 'see this screen', privacyCard: true},
   // The camera's half of the pair.  screen_capture has existed since #701;
   // the camera had no consent type at all, so Request_Camera_Access could
   // only push a LiquidUI 'approval' component that this file's whole
   // vocabulary never saw -- unrecorded, unrevocable, and invisible on the
   // floating companion (#863).  HARTOS files it as camera_capture now.
-  camera_capture: {asks: 'see through your camera', privacyCard: true, perTask: true},
+  camera_capture: {asks: 'see through your camera', privacyCard: true},
   data_access: {asks: 'use your data', privacyCard: false},
   // An agent's stuck step handed to the expert, when the expert is the
   // owner's Claude Code subscription and the copilot switch is off.  The
@@ -319,24 +316,17 @@ export function canDecline(consentType) {
 // that Admin's Off writes too.
 export const NEVER_ASK_AGAIN_LABEL = 'Never ask again for this agent';
 
-// Whether a plain no on this ask is for the asking request only: a perTask
-// type, on an ask that names its agent (HARTOS ConsentService.decline).  An
-// ask with no agent (the screen loop's) keeps a standing no.
-export function noIsForOneRequest(consentType, agentId) {
-  return Boolean(agentId && CONSENT_ASKS[consentType] && CONSENT_ASKS[consentType].perTask);
-}
-
-// The never-ask-again button's label for this ask, or null when the card
-// has none (its plain no already stands).
-export function neverAskAgainLabel(consentType, agentId) {
-  return noIsForOneRequest(consentType, agentId) ? NEVER_ASK_AGAIN_LABEL : null;
+// The never-ask-again button's label, or null when the card has none.
+// ``noIsForThisRequest``: the card's own no_is_for_this_request (HARTOS
+// says whether its plain no is for one request; without it the no stands).
+export function neverAskAgainLabel(noIsForThisRequest) {
+  return noIsForThisRequest === true ? NEVER_ASK_AGAIN_LABEL : null;
 }
 
 // Under the buttons when a decline is offered: how long the no lasts.
-// ``agentId``: the ask's agent, which decides whether a plain no is for one
-// request (noIsForOneRequest).
-export function declineNote(consentType, label, agentId = null) {
-  if (noIsForOneRequest(consentType, agentId)) {
+// ``noIsForThisRequest``: the card's no_is_for_this_request, as above.
+export function declineNote(consentType, label, noIsForThisRequest = false) {
+  if (noIsForThisRequest === true) {
     return `"${label}" is for this request: the agent asks again the next time it needs it. "${NEVER_ASK_AGAIN_LABEL}" lasts until you allow it again in Privacy settings; "Not now" leaves the ask open.`;
   }
   if (PRIVACY_CARD_TYPES.includes(consentType)) {
