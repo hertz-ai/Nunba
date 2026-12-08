@@ -85,6 +85,7 @@ import {
 //    Returns true in steady-state and on health-endpoint failure (optimistic),
 //    so existing send behavior is unchanged when there is no boot to wait on.
 import {useLocalEngineReady} from '../hooks/useLocalEngineReady';
+import {useScrollDirection} from '../hooks/useAnimations';
 
 // #161 — spaced backoff for re-sending a message the backend bounced with
 // loading:true (model warming). scheduleLoadingRetry is the single, unit-tested
@@ -3770,6 +3771,28 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   };
 
+  // The chat's header row (persona label, voice pill, bell, GPU badge) is
+  // pinned below the orb or video pane and steps out of the way while the
+  // person scrolls down; a scroll up brings it back (owner 2026-12-09: "it shd
+  // intelligently hide show only when we scroll up pinned below the voice viz
+  // or video container").  useScrollDirection owns which way the person is
+  // scrolling; the row only gets an attribute, never state, so scrolling
+  // re-renders nothing (owner: "no regression and no latency").  The row's own
+  // height is the move that flips it, measured from the turning point.
+  const chatColumnRef = useRef(null);
+  const headerRowRef = useRef(null);
+  const flipHeaderRow = useCallback((direction) => {
+    const row = headerRowRef.current;
+    if (!row) return;
+    if (direction === 'down') row.setAttribute('data-hidden', '');
+    else row.removeAttribute('data-hidden');
+  }, []);
+  useScrollDirection({
+    target: chatColumnRef,
+    onFlip: flipHeaderRow,
+    threshold: () => (headerRowRef.current ? headerRowRef.current.offsetHeight : 0),
+  });
+
   // Where the reader was before the newest change: at the end of the chat or
   // scrolled up.  Read on every scroll of the chat's box, so a row that has
   // just grown the chat does not count as the reader scrolling up.
@@ -6398,7 +6421,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 width, so the media pane is md:h-full (NOT h-screen) and never
                 overflows down into the composer band. */}
             <div
-              className="flex-1 w-full min-h-0 overflow-x-clip overflow-y-auto pt-2 md:pt-0"
+              ref={chatColumnRef}
+              className="flex-1 w-full min-h-0 flex flex-col overflow-x-clip overflow-y-auto pt-2 md:pt-0"
             >
               {/* Chat header bar — GPU tier badge surfaces the speculation-capability
                   boundary (see components/chat/GpuTierBadge.jsx for the product-owner +
@@ -6408,8 +6432,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   style global top-right placement. Same component the AdminLayout uses
                   (commit 8ffa635e); reads /api/social/notifications.
                   On its left, "<agent name> · <persona>" once the open agent's
-                  reply names a persona (design_1125 B, AgentPersonaLabel). */}
-              <div className="flex justify-end items-center gap-2 px-3 pt-2">
+                  reply names a persona (design_1125 B, AgentPersonaLabel).
+                  Pinned under the orb or video pane; it slides out while the
+                  person scrolls down and back on a scroll up, and stays while
+                  it has keyboard focus (#385, flipHeaderRow). */}
+              <div
+                ref={headerRowRef}
+                className="sticky top-0 z-10 shrink-0 bg-black flex justify-end items-center gap-2 px-3 pt-2 transition-transform duration-200 motion-reduce:transition-none [&[data-hidden]:not(:focus-within)]:-translate-y-full"
+              >
                 <AgentPersonaLabel name={currentAgent?.name} promptId={currentAgent?.prompt_id}
                   messages={messages} />
                 <button
@@ -6508,8 +6538,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                       </div>
                     </div>
                   )}
-                  <div className="fixed inset-0 flex items-center justify-center pointer-events-none" style={{zIndex: 1}}>
-                   <div className="pointer-events-auto">
+                  {/* In the chat column, below the header row, never over it
+                      (#385, owner 2026-12-09: the header "overlaps with start
+                      a thought experiment").  25dabb63 had centred this on the
+                      whole window; below 768 px the column starts under the
+                      orb pane, so a window-centred starter crossed the row. */}
+                  <div className="flex-1 flex items-center justify-center py-4">
                     {speechConsent === null ? (
                       <ProactiveConciergeCard
                         onConsent={handleSpeechConsentDecision}
@@ -6650,7 +6684,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                       )}
                     </div>
                     )}
-                   </div>
                   </div>
                 </>
               ) : (
