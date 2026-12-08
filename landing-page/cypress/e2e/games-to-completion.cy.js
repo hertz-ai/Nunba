@@ -269,60 +269,18 @@ function occupantOf(cell, win) {
   return 'empty';
 }
 
-/** One character per square: r, b or . — enough to tell if the board moved. */
-function occupancySig(cell, win) {
-  return { red: 'r', black: 'b', empty: '.' }[occupantOf(cell, win)];
-}
-
 /**
- * Pick a legal Checkers move for Red, reading the board off the screen.
+ * Whether a Checkers square shows the game's legal-move dot.
  *
- * Clicking a source and then its diagonals cannot finish this game. Random
- * play loses Red down to one piece within five rounds, and from there the odds
- * of blindly hitting that piece's single legal from/to pair are tiny: measured,
- * the board sat at one red against eight black, on Red's turn, unchanged for
- * 1,190 rounds.
- *
- * The board is readable without any hooks into the game: a piece's background
- * says whose it is (occupantOf reads it). Red is rgb(229,57,53) and Black
- * rgb(51,51,51). Red men move up the board (dr -1)
- * and kings move both ways, so both directions are tried; a king is not
- * distinguishable by colour, and offering an illegal backward move costs
- * nothing because the engine rejects it.
- *
- * Captures are forced in this game -- movePiece returns INVALID_MOVE for a
- * quiet move while any capture exists -- so captures are returned first, and
- * the quiet moves after them, never instead of them. A man captures forward
- * only, and the reader cannot tell a man from a king, so a red man with a
- * black piece diagonally behind it reads as a capture the game refuses.
- * Returning only the captures then hid every legal move: on CI (run
- * 47068212498) the board sat at Red 6, Black 4, on Red's turn, with one
- * candidate, unchanged for 573 rounds until the 600 s budget ran out.
+ * Selecting one of the player's pieces makes CheckersBoard draw a 16 px dot,
+ * rgba(108, 99, 255, 0.5), on every square that piece may move to
+ * (validMovesForSelected in Checkers.js: forced captures only while one
+ * exists, both directions for a king). Reading the dots lets the game decide
+ * what is legal, so the driver needs no rules of its own.
  */
-function chooseCheckersMove(rc, win) {
-  const at = (r, c) => rc.find((x) => x.row === r && x.col === c);
-  // Off the board is neither a piece nor a square to land on.
-  const occupant = (cell) => (cell ? occupantOf(cell, win) : 'off');
-
-  const captures = [];
-  const quiet = [];
-  rc.forEach((cell) => {
-    if (occupant(cell) !== 'red') return;
-    [-1, 1].forEach((dr) => {
-      [-1, 1].forEach((dc) => {
-        const step = at(cell.row + dr, cell.col + dc);
-        const land = at(cell.row + 2 * dr, cell.col + 2 * dc);
-        if (occupant(step) === 'black' && occupant(land) === 'empty') {
-          captures.push([cell, land]);
-        } else if (occupant(step) === 'empty') {
-          // Forward first: a man can only go that way, and a king can do both.
-          if (dr === -1) quiet.unshift([cell, step]);
-          else quiet.push([cell, step]);
-        }
-      });
-    });
-  });
-  return captures.concat(quiet);
+function isMoveMarker(cell, win) {
+  return Array.from(cell.el.children).some(
+    (kid) => win.getComputedStyle(kid).backgroundColor === 'rgba(108, 99, 255, 0.5)');
 }
 
 const results = {};
@@ -345,9 +303,7 @@ describe('Every game is driven to completion', () => {
     // Endless Runner are simply the slowest arcade games to reach a death.
     const budgetMs = g.id === 'match3' ? 200000
       // Checkers is a long game: 12 pieces a side, and once kings appear it
-      // can run much further. Time alone did not finish it, though: the
-      // chooser also had to offer the quiet moves behind an illegal "capture"
-      // (see chooseCheckersMove).
+      // can run much further.
       : g.id === 'checkers' ? 600000
       : g.kind === 'board' ? 200000
       : g.kind === 'word' ? 150000
@@ -644,10 +600,10 @@ describe('Every game is driven to completion', () => {
         // all that was left to read was the sidebar.
         let sawEngine = false;
         const progress = [];
-        // Board fingerprint, so the driver can tell "thinking" from "stuck".
-        let lastBoardSig = '';
+        // Checkers: rounds in a row with no legal move played, and how many
+        // red pieces the last round read, for the progress trail.
         let stuckRounds = 0;
-        let lastMoveCount = -1;
+        let lastRedCount = -1;
 
         const round = (n) => {
           return cy.document({ log: false }).then((doc) => {
@@ -665,10 +621,11 @@ describe('Every game is driven to completion', () => {
               // "Opponent's turn" means the bot never answered. Opposite fixes.
               const turn = /opponent's turn/i.test(txt) ? 'opp'
                 : /your turn/i.test(txt) ? 'you' : '?';
-              // moves offered and stuck-count too: a stall where the chooser
-              // offers nothing is a reading problem, one where it offers
-              // plenty is a clicking problem. Opposite fixes again.
-              if (m) progress.push(`${n}:${m[1]}v${m[2]}:${turn}:m${lastMoveCount}:s${stuckRounds}`);
+              // Red pieces read and rounds without a move too: a stall with
+              // no red read is a reading problem, one with pieces read but no
+              // move made is the game marking nothing (not Red's turn, or the
+              // clicks missing). Opposite fixes again.
+              if (m) progress.push(`${n}:${m[1]}v${m[2]}:${turn}:m${lastRedCount}:s${stuckRounds}`);
             } else if (sawEngine) {
               return true;
             }
@@ -780,56 +737,39 @@ describe('Every game is driven to completion', () => {
                   const cellAt = (row, col) =>
                     rc.find((x) => x.row === row && x.col === col);
 
-                  // Checkers is played properly rather than swept: read the
-                  // board, pick a legal move, click its two squares. Sweeping a
-                  // source cell and its diagonals reduced Red to one piece in
-                  // five rounds and then could not find that piece's single
-                  // legal from/to pair, which is the whole reason this game
-                  // never finished.
+                  // Checkers is played rather than swept: select one of Red's
+                  // pieces, read the squares the game marks as legal for it
+                  // (isMoveMarker), click one. A piece with no marks costs one
+                  // click and the next piece is tried, a different one first
+                  // each round. Sweeping a source and its diagonals reduced
+                  // Red to one piece in five rounds and then could not find
+                  // that piece's single legal move; a reader of the board
+                  // that guessed the rules (forced captures, kings) left won
+                  // positions untouched for hundreds of rounds.
                   if (g.id === 'checkers') {
-                    const moves = chooseCheckersMove(rc, doc.defaultView);
-                    lastMoveCount = moves.length;
-                    if (!moves.length) {
-                      return chain.then(() => cy.wait(700, { log: false }))
-                        .then(() => false);
-                    }
-                    // Try several candidates per round, not one.
-                    //
-                    // Some of what the chooser offers is not legal: it cannot
-                    // tell a man from a king, so a man is offered a backward
-                    // step or a backward "capture", and quiet moves are listed
-                    // even while a capture is forced. Playing exactly one
-                    // candidate a round means an unlucky pick stalls the game
-                    // — measured, a won position of seven against three sat
-                    // unchanged for 1,190 rounds. A rejected move costs two
-                    // clicks and changes nothing, so it is cheap to keep
-                    // trying.
-                    //
-                    // If the position has not moved for a few rounds, stop
-                    // sampling and play EVERY candidate: in the endgame there
-                    // may be exactly one legal move on the board, and
-                    // sampling four a round left won positions (seven against
-                    // three, five against five) untouched for over a thousand
-                    // rounds.
-                    const sig = rc.map((c) => occupancySig(c, doc.defaultView)).join('');
-                    if (sig === lastBoardSig) {
-                      stuckRounds += 1;
-                    } else {
-                      stuckRounds = 0;
-                      lastBoardSig = sig;
-                    }
-                    const batch = [];
-                    const take = stuckRounds >= 3 ? moves.length : Math.min(4, moves.length);
-                    for (let i = 0; i < take; i++) {
-                      batch.push(moves[(n * 4 + i) % moves.length]);
-                    }
-                    batch.forEach(([from, to]) => {
-                      [from, to].forEach((t) => {
-                        chain = chain.then(() => clickApp(map,
-                          t.r.left + t.r.width / 2, t.r.top + t.r.height / 2));
-                      });
+                    const win = doc.defaultView;
+                    const centreOf = (c) => [c.r.left + c.r.width / 2, c.r.top + c.r.height / 2];
+                    const reds = rc.filter((c) => occupantOf(c, win) === 'red');
+                    lastRedCount = reds.length;
+                    let moved = false;
+                    reds.forEach((_, i) => {
+                      const piece = reds[(n + i) % reds.length];
+                      chain = chain
+                        .then(() => (moved ? null : clickApp(map, ...centreOf(piece))))
+                        .then(() => (moved ? null : cy.wait(150, { log: false })))
+                        .then(() => {
+                          if (moved) return null;
+                          const marked = rc.filter((c) => isMoveMarker(c, win));
+                          if (!marked.length) return null;
+                          moved = true;
+                          return clickApp(map, ...centreOf(marked[n % marked.length]));
+                        });
                     });
-                    return chain.then(() => cy.wait(700, { log: false }))
+                    return chain
+                      .then(() => {
+                        stuckRounds = moved ? 0 : stuckRounds + 1;
+                      })
+                      .then(() => cy.wait(700, { log: false }))
                       .then(() => false);
                   }
 
