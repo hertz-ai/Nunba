@@ -288,7 +288,7 @@ GUEST_CLAIMS = {'user_id': '99999', 'username': 'guest_lan_abc123',
                 'role': 'guest', 'type': 'access', 'scope': 'local'}
 
 
-def _as_caller(phone=None, guest=False):
+def _as_caller(phone=None, guest=False, origin=None):
     """One request's context, marked the way HARTOS's API gate marks it
     (security.middleware):
 
@@ -300,16 +300,21 @@ def _as_caller(phone=None, guest=False):
         g.jwt_payload;
       - ``guest``: a LAN device with a guest JWT from the exempt
         /api/social/auth/guest-register, which the bundled gate lets
-        through as g.auth_source 'jwt' (review rv_aedb, measured).
+        through as g.auth_source 'jwt' (review rv_aedb, measured);
+      - ``origin``: the Origin header a browser page sends with its post,
+        such as the hevolve.ai page's sign-in post (from this machine too:
+        the browser runs here).
 
-    The routes read the marks and the address through routes.auth, the real
-    one."""
+    The routes read the marks, the address and the headers through
+    routes.auth, the real one."""
     import contextlib
 
     from flask import Flask, g
 
     remote = LAN_DEVICE if (phone is not None or guest) else LOOPBACK
     headers = {'Authorization': f'Bearer {GUEST_JWT}'} if guest else {}
+    if origin is not None:
+        headers['Origin'] = origin
 
     @contextlib.contextmanager
     def context():
@@ -357,20 +362,20 @@ def _route_body(name, json_module=json):
     return ns
 
 
-def _set_storage_handler(json_module=json, phone=None, guest=False):
+def _set_storage_handler(json_module=json, phone=None, guest=False, origin=None):
     """app.py's own set_storage body, as a function of one post."""
     from types import SimpleNamespace
     ns = _route_body('set_storage', json_module)
 
     def post(posted):
-        with _as_caller(phone, guest):
+        with _as_caller(phone, guest, origin):
             ns['request'] = SimpleNamespace(method='POST', json=posted)
             return ns['set_storage']()
     return post
 
 
-def _post_to_set_storage(posted, phone=None, guest=False):
-    return _set_storage_handler(phone=phone, guest=guest)(posted)
+def _post_to_set_storage(posted, phone=None, guest=False, origin=None):
+    return _set_storage_handler(phone=phone, guest=guest, origin=origin)(posted)
 
 
 def _get_storage(key, phone=None, guest=False):
@@ -759,21 +764,143 @@ def test_the_desktops_own_page_still_signs_in_reads_and_signs_out(
     assert login_of('10202') is None
 
 
-# ── a sign-in that replaces the account drops the replaced one's login ────
-# Signing in as C while A was signed in, with no sign-out between, left A's
-# row holding A's Hevolve login, so a phone allowed as A kept spending on it
-# (review rv_6546, minor).  The switch drops it as sign-out does.
+# ── a sign-in as another account keeps the first account's login ──────────
+# Until 12-07 the switch dropped A's stored login as sign-out does (review
+# rv_6546).  Owner 12-07 (relayed verbatim by avatar-lowvram): "it shd not
+# restrict multiple user logins as well".  C signing in makes C the desktop
+# owner and A stays signed in; only A's own sign-out drops A's login.
 
-def test_signing_in_as_another_account_drops_the_replaced_accounts_login(
+def test_signing_in_as_another_account_keeps_the_first_accounts_login(
         fake_home, gi, clean_owner_env, users_table):
     _owner_a_signed_in(fake_home, users_table)
     _store, login_of = users_table
     _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
                           'email': 'c@example.com', 'agentname': 'Nunba'})
-    assert login_of('10202') is None, "the replaced account kept its login"
+    assert login_of('10202') == LOGIN_A, "a second sign-in signed the first account out"
     assert login_of('30404') == LOGIN_C
     record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
     assert record['user_id'] == '30404'
+
+
+# ── a post with no login never replaces the signed-in account (#360) ──────
+# Live 12-07 10:29, 13:24 and 13:42 IST: a hevolve.ai tab holding another
+# account and no token posted {agentname, email, user_id}, which is the
+# owner's first-use SSO (owner 12-07).  The desktop owner switched to that
+# account and the signed-in account's login was dropped, so the desktop page
+# was refused and asked to log in again.  A post naming another account than
+# the signed-in one (an id and a login on file) is a sign-in only when it
+# carries a login; otherwise the whole post is refused and nothing changes.
+
+_NO_TOKEN = object()
+
+
+@pytest.mark.parametrize('token', [_NO_TOKEN, None, ''], ids=['absent', 'null', 'empty'])
+def test_a_post_with_no_login_never_replaces_the_signed_in_account(
+        fake_home, gi, clean_owner_env, users_table, token):
+    _owner_a_signed_in(fake_home, users_table)
+    gi.sync_owner_identity_env()
+    before = _record(fake_home).read_text(encoding='utf-8')
+    posted = {'user_id': '10170', 'email': 'b@example.com', 'agentname': 'Hevolve'}
+    if token is not _NO_TOKEN:
+        posted['access_token'] = token
+    reply = _post_to_set_storage(posted)
+    assert reply['success'] is False
+    # Any origin can read this reply (CORS *), so it names no account.
+    assert '10170' not in json.dumps(reply) and '10202' not in json.dumps(reply)
+    assert _record(fake_home).read_text(encoding='utf-8') == before
+    _store, login_of = users_table
+    assert login_of('10202') == LOGIN_A, "the signed-in account's login was dropped"
+    assert os.environ[OWNER_ENV] == '10202'
+
+
+def test_first_use_takes_the_posted_account_with_no_login(
+        fake_home, gi, clean_owner_env, users_table):
+    """The owner's first-use SSO (12-07): nobody is signed in on this desktop
+    yet, so the site's tokenless post names who uses it."""
+    reply = _post_to_set_storage({'user_id': '10170', 'email': 'b@example.com',
+                                  'agentname': 'Hevolve'})
+    assert reply['success'] is True
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert record['user_id'] == '10170'
+    assert os.environ[OWNER_ENV] == '10170'
+
+
+# ── the site's sign-in never changes a signed-in desktop (#360, 12-08) ────
+# Live 12-08 22:14:45 IST on build #37, before the app's window had loaded:
+# a post with exactly the hevolve.ai page's keys (agentname, email,
+# access_token, user_id; the app's page always adds hart_*) switched the
+# desktop from 10202 to 10077 and dropped 10202's stored login, so the
+# app's page was refused (unknown_token) and showed "Please login to talk".
+# The site's post now carries its own login (since the 12-07 sign-in fix),
+# so the test above, on the login alone, does not catch it.  Owner 12-07:
+# the site signs in a desktop with no account (first use); over a signed-in
+# desktop "no it shd not unless the user wants to", token or not.  The
+# person who wants another account signs in from the desktop's own page.
+# Even the same account's post must change nothing: the site's login is its
+# own session's, and binding it to the account's row leaves the desktop
+# page's login unknown, which is the same refusal.
+
+SITE = 'https://hevolve.ai'            # hevolve src/pages/Demopage.js
+OWN_PAGE = 'http://localhost:5000'     # landing-page apiBase.js
+
+
+@pytest.mark.parametrize('posted', [
+    {'user_id': '10077', 'access_token': LOGIN_B, 'email': 'b@example.com',
+     'agentname': 'Hevolve'},                                   # the measured post
+    {'user_id': '10077', 'email': 'b@example.com', 'agentname': 'Hevolve'},
+    {'user_id': '10202', 'access_token': LOGIN_C, 'email': 'a@example.com',
+     'agentname': 'Hevolve'},                                   # same account
+    {'agentname': 'Hevolve'},                                   # agent change only
+], ids=['other-account-with-login', 'other-account-no-login',
+        'same-account-site-login', 'agent-only'])
+def test_the_site_never_changes_a_signed_in_desktop(
+        fake_home, gi, clean_owner_env, users_table, posted):
+    _owner_a_signed_in(fake_home, users_table)
+    gi.sync_owner_identity_env()
+    before = _record(fake_home).read_text(encoding='utf-8')
+    reply = _post_to_set_storage(posted, origin=SITE)
+    assert reply['success'] is False
+    # Any web page can read this reply, so it names no account.
+    assert '10077' not in json.dumps(reply) and '10202' not in json.dumps(reply)
+    assert _record(fake_home).read_text(encoding='utf-8') == before
+    _store, login_of = users_table
+    assert login_of('10202') == LOGIN_A, "the signed-in account's login changed"
+    assert login_of('10077') == 'NO ROW'
+    assert os.environ[OWNER_ENV] == '10202'
+
+
+@pytest.mark.parametrize('with_login', [True, False], ids=['with-login', 'no-login'])
+def test_the_site_still_signs_in_a_desktop_with_no_account(
+        fake_home, gi, clean_owner_env, users_table, with_login):
+    """The owner's first-use SSO (12-07), from the site's own origin."""
+    posted = {'user_id': '10077', 'email': 'b@example.com', 'agentname': 'Hevolve'}
+    if with_login:
+        posted['access_token'] = LOGIN_B
+    reply = _post_to_set_storage(posted, origin=SITE)
+    assert reply['success'] is True
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert record['user_id'] == '10077'
+    assert os.environ[OWNER_ENV] == '10077'
+    _store, login_of = users_table
+    assert login_of('10077') == (LOGIN_B if with_login else 'NO ROW')
+
+
+def test_the_desktops_own_page_switches_and_the_first_account_keeps_its_login(
+        fake_home, gi, clean_owner_env, users_table):
+    """The person's own choice: a sign-in as another account from the
+    desktop's page, whose posts carry its own Origin.  The owner switches;
+    the first account stays signed in (owner 12-07, multiple logins)."""
+    _owner_a_signed_in(fake_home, users_table)
+    reply = _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
+                                  'email': 'c@example.com', 'agentname': 'Nunba'},
+                                 origin=OWN_PAGE)
+    assert reply['success'] is True
+    _store, login_of = users_table
+    assert login_of('30404') == LOGIN_C
+    assert login_of('10202') == LOGIN_A, "a second sign-in signed the first account out"
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert record['user_id'] == '30404'
+    assert os.environ[OWNER_ENV] == '30404'
 
 
 @pytest.mark.parametrize('posted_id', ['10202', 10202])

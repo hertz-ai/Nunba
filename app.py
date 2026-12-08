@@ -6039,6 +6039,9 @@ def start_flask():
         # read and rewrote it (review rv_aedb), and a phone the owner allowed
         # is told why it is refused (review rv_6546).
         from routes.auth import (
+            is_cross_site_browser_request as _from_another_site,
+        )
+        from routes.auth import (
             require_local_or_token_for_sign_in as _local_or_token_sign_in,
         )
 
@@ -6139,17 +6142,58 @@ def start_flask():
                         user_data.pop('user_id')
                         set_keys.remove('user_id')
 
+                    # The account signed in here, if any (a cloud id on
+                    # file), and whether this post names another one.
+                    _on_file = str(stored.get('user_id') or '')
+                    _account_on_file = _on_file.isascii() and _on_file.isdigit()
+                    _replaced = ('user_id' in user_data and _account_on_file
+                                 and str(user_data['user_id']) != _on_file)
+
+                    # A web page from another site (the hevolve.ai page's
+                    # sign-in post) signs in only a desktop with no account:
+                    # over a signed-in one it changes nothing, with or
+                    # without a login (owner 12-07: "no it shd not unless
+                    # the user wants to"; the person switches from this
+                    # desktop's own page).  Live 12-08 22:14:45 on #37, its
+                    # post switched 10202 to 10077 and stranded 10202's
+                    # login.  Any site can read this answer, so it names no
+                    # account.
+                    if _account_on_file and _from_another_site():
+                        logger.info(
+                            "user_data.json kept: a sign-in post from another "
+                            "site does not change the desktop signed in as "
+                            f"{_on_file}")
+                        return jsonify({
+                            'success': False,
+                            'error': ("This desktop is already signed in. To "
+                                      "use another account, sign in from "
+                                      "Nunba on this desktop."),
+                        })
+
+                    # A post naming another account replaces a signed-in one
+                    # (an account and its login on file) only when it brings
+                    # that account's login (#360, owner 12-07 SSO ruling):
+                    # the whole post is refused, nothing changes.
+                    if (_replaced and stored.get('access_token')
+                            and 'access_token' not in user_data):
+                        logger.info(
+                            "user_data.json kept: a post naming another "
+                            "account without its login does not replace "
+                            f"{_on_file}")
+                        return jsonify({
+                            'success': False,
+                            'error': ("A sign-in as another account needs "
+                                      "that account's login."),
+                        })
+
                     # Who leaves this desktop's sign-in, and the login they
                     # leave, read before the clear and the update below
-                    # replace them: a sign-out (it clears access_token), or a
-                    # sign-in as another account over a cloud account with
-                    # no sign-out between (A replaced by C).
-                    _on_file = str(stored.get('user_id') or '')
-                    _replaced = ('user_id' in user_data
-                                 and _on_file.isascii() and _on_file.isdigit()
-                                 and str(user_data['user_id']) != _on_file)
+                    # replace them: only a sign-out (it clears access_token).
+                    # A sign-in as another account keeps the first account's
+                    # login (owner 12-07: "it shd not restrict multiple user
+                    # logins"); until then the switch dropped it (rv_6546).
                     _signed_out = ((stored.get('user_id'), stored.get('access_token'))
-                                   if 'access_token' in clear_keys or _replaced
+                                   if 'access_token' in clear_keys
                                    else (None, None))
                     _cleared = []
                     for key in clear_keys:
@@ -6186,12 +6230,12 @@ def start_flask():
                     except Exception as _own_err:
                         logger.warning(f"desktop owner re-export failed: {_own_err}")
 
-                # Sign-out, and a sign-in that replaces the account, also drop
-                # the Hevolve login this desktop stored for the account that
-                # left, in the users row the sign-in wrote (the upsert below):
-                # HARTOS's central_login_for reads that api_token for a phone's
-                # cloud-agent turn and for recipe sync, so a signed-out or
-                # replaced account's login kept being used (review rv_6546).
+                # Sign-out also drops the Hevolve login this desktop stored
+                # for the account that left, in the users row the sign-in
+                # wrote (the upsert below): HARTOS's central_login_for reads
+                # that api_token for a phone's cloud-agent turn and for recipe
+                # sync, so a signed-out account's login kept being used
+                # (review rv_6546).  A switch to another account keeps it.
                 # The row is the one holding the login the record had, or the
                 # account's own cloud-id row; another account's row is never
                 # touched.  Ids only in the log, never a token.

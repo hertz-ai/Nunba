@@ -11,7 +11,7 @@
 import ApiErrorBanner from '../../../components/shared/ApiErrorBanner';
 
 import {ThemeProvider, createTheme} from '@mui/material/styles';
-import {render, screen, act, cleanup} from '@testing-library/react';
+import {render, screen, act, cleanup, waitFor} from '@testing-library/react';
 import React from 'react';
 
 
@@ -89,5 +89,55 @@ describe('ApiErrorBanner', () => {
     // We assert the latest message wins.
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent("Something's off on our end");
+  });
+});
+
+// #360, live 12-08 on build #37: a 401 at 22:14:53 raised "Session expired"
+// and the banner was still up after the person signed in with the OTP at
+// 22:15:52 (MUI pauses the auto-hide while the window has no focus).  A
+// sign-in answers that banner.  The sign-in event is the existing
+// 'nunba:auth_changed'; it names the account (user_id) when the page now
+// holds one (useAuthSession setAuthFromOtp / setGuestIdentity,
+// useStorageSync backfill) and names none on sign-out or a token refresh.
+describe('ApiErrorBanner after a sign-in', () => {
+  const authChanged = (detail) => {
+    act(() => {
+      window.dispatchEvent(new CustomEvent('nunba:auth_changed', {detail}));
+    });
+  };
+  // Longer than the Snackbar's exit transition: a closed banner is gone by then.
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 600)));
+
+  test('a sign-in closes the session-expired banner', async () => {
+    renderBanner();
+    emit({status: 401, path: '/api/social/consent', method: 'GET'});
+    expect(screen.getByRole('alert')).toHaveTextContent(/Session expired/i);
+    authChanged({source: 'otp_login', user_id: '10202'});
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  test('a change that names no account leaves it up', async () => {
+    renderBanner();
+    emit({status: 401, path: '/api/social/consent', method: 'GET'});
+    authChanged({source: 'logout'});
+    await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Session expired/i);
+  });
+
+  test('a sign-in leaves a banner that is not about the session', async () => {
+    renderBanner();
+    emit({status: 403, path: '/api/social/posts', method: 'GET'});
+    authChanged({source: 'otp_login', user_id: '10202'});
+    await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(/permission/i);
+  });
+
+  test('the same refusal after the sign-in is shown, not taken as a repeat', async () => {
+    renderBanner();
+    emit({status: 401, path: '/api/social/consent', method: 'GET'});
+    authChanged({source: 'otp_login', user_id: '10202'});
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    emit({status: 401, path: '/api/social/consent', method: 'GET'});
+    expect(screen.getByRole('alert')).toHaveTextContent(/Session expired/i);
   });
 });

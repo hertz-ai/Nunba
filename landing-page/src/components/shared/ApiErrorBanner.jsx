@@ -3,7 +3,8 @@
  *
  * Subscribes to window 'hevolve:api-error' CustomEvents (emitted by
  * services/socialApi.js axios interceptor on non-2xx responses) and
- * surfaces a dismissible MUI Snackbar at top-right.
+ * surfaces a dismissible MUI Snackbar at top-right.  A sign-in
+ * ('nunba:auth_changed' naming an account) closes a "Session expired" one.
  *
  * Mirrors the Hevolve RN ApiErrorBanner (DeviceEventEmitter 'ApiError')
  * + iOS Swift Notification.Name("ApiError").  Same dedup window (5 s),
@@ -35,6 +36,9 @@ export default function ApiErrorBanner() {
   const [message, setMessage] = useState('');
   const [severity, setSeverity] = useState('error');
   const dedupRef = useRef(new Map());
+  // The status the banner on screen is for: a sign-in answers only 401's
+  // "Session expired", not a 403 or a server error.
+  const statusRef = useRef(0);
 
   const handleClose = useCallback((_e, reason) => {
     // Allow click-away dismiss; ignore the "timeout" / "escapeKeyDown"
@@ -59,12 +63,27 @@ export default function ApiErrorBanner() {
           if (now - ts > DEDUP_WINDOW_MS) dedupRef.current.delete(k);
         }
       }
+      statusRef.current = status;
       setMessage(messageFor(status));
       setSeverity(status >= 500 ? 'error' : status === 401 || status === 403 ? 'warning' : 'info');
       setOpen(true);
     };
+    // A sign-in (the page now holds an account: useAuthSession's OTP and
+    // guest sign-ins, useStorageSync's restore) answers "Session expired",
+    // so that banner closes.  It also starts a new session, so a 401 after
+    // it is shown, not swallowed as a repeat of the old one.  Sign-out and
+    // a token refresh name no account and change nothing here.
+    const onAuthChanged = ev => {
+      if (!ev?.detail?.user_id) return;
+      dedupRef.current.clear();
+      if (statusRef.current === 401) setOpen(false);
+    };
     window.addEventListener(EVENT_NAME, onError);
-    return () => window.removeEventListener(EVENT_NAME, onError);
+    window.addEventListener('nunba:auth_changed', onAuthChanged);
+    return () => {
+      window.removeEventListener(EVENT_NAME, onError);
+      window.removeEventListener('nunba:auth_changed', onAuthChanged);
+    };
   }, []);
 
   return (
