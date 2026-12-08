@@ -2266,8 +2266,8 @@ def _load_indicator():
     if indicator_module is not None:
         return
     try:
-        if sys.platform == 'darwin':
-            return  # macOS: NSWindow must be on main thread
+        # On macOS the module loads but builds no ribbon:
+        # desktop.indicator_window.initialize_indicator refuses there.
         indicator_module = importlib.import_module('desktop.indicator_window')
         INDICATOR_AVAILABLE = True
     except ImportError:
@@ -4964,10 +4964,9 @@ def check_existing_user_data():
         return "https://hevolve.hertzai.com/agents/Instructable-Agent?companion=true"
 
 def initialize_indicator(server_port=5000):
-    """Initialize the indicator window if available"""
-    import sys
-    if sys.platform == "darwin":
-        return  # NSWindow must be on main thread
+    """Initialize the indicator window if available.  On macOS
+    desktop.indicator_window.initialize_indicator itself builds nothing:
+    Tk must run on the main thread there."""
     if not INDICATOR_AVAILABLE:
         return False
 
@@ -5898,8 +5897,13 @@ def start_flask():
             if INDICATOR_AVAILABLE:
                 try:
                     text = (request.args.get('text') or '').strip()
-                    indicator_module.toggle_indicator(True, text=text or None)
-                    return jsonify({"success": True, "status": "showing"})
+                    # toggle_indicator answers whether the ribbon is up; on
+                    # macOS it builds none, and HARTOS's demonstration recorder
+                    # (integrations.vlm.activity_stream._ribbon) reads success
+                    # as "the owner can see the AI is in control".
+                    shown = indicator_module.toggle_indicator(True, text=text or None)
+                    return jsonify({"success": bool(shown),
+                                    "status": "showing" if shown else "not shown"})
                 except Exception as e:
                     return jsonify({"success": False, "error": str(e)})
             else:
@@ -5915,8 +5919,9 @@ def start_flask():
             _load_indicator()
             if INDICATOR_AVAILABLE:
                 try:
-                    indicator_module.toggle_indicator(False)
-                    return jsonify({"success": True, "status": "hidden"})
+                    still_up = indicator_module.toggle_indicator(False)
+                    return jsonify({"success": not still_up,
+                                    "status": "showing" if still_up else "hidden"})
                 except Exception as e:
                     return jsonify({"success": False, "error": str(e)})
             else:

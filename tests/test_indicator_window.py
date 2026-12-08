@@ -153,8 +153,8 @@ class TestModuleFunctions:
 # calls toggle_indicator(False); with no ribbon yet that built one on a
 # background thread (initialize_indicator -> create_window -> Tk), and macOS Tk
 # off the main thread aborts the whole process ("Fatal Python error: Aborted",
-# create_ribbon_tab in the stack).  main.py's initialize_indicator_window already
-# returns on darwin because "NSWindow must be on main thread".
+# create_ribbon_tab in the stack).  initialize_indicator refuses macOS itself,
+# for every caller; app.py and main.py keep no copy of that rule.
 
 class TestRibbonBuild:
     def test_a_hide_request_builds_no_window(self):
@@ -187,3 +187,21 @@ class TestRibbonBuild:
                 patch.object(iw.threading, 'Thread') as thread:
             assert iw.initialize_indicator() is False
         thread.assert_not_called()
+
+    @pytest.mark.parametrize('path,func', [
+        ('app.py', 'initialize_indicator'),
+        ('app.py', '_load_indicator'),
+        ('main.py', 'initialize_indicator_window'),
+    ])
+    def test_source_guard_callers_keep_no_macos_copy(self, path, func):
+        """The macOS refusal lives in indicator_window.initialize_indicator
+        only; a caller-side copy drifts from it (review of #86)."""
+        import ast
+        with open(os.path.join(PROJECT_ROOT, path), encoding='utf-8') as fh:
+            tree = ast.parse(fh.read())
+        found = [n for n in tree.body
+                 if isinstance(n, ast.FunctionDef) and n.name == func]
+        assert found, f'{path} has no top-level {func}'
+        consts = [c.value for c in ast.walk(found[0])
+                  if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+        assert 'darwin' not in consts

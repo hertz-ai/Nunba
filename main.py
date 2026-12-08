@@ -147,11 +147,7 @@ try:
     from desktop.indicator_window import get_status, initialize_indicator, toggle_indicator
 except ImportError:
     logging.warning("Failed to import indicator_window (likely missing tkinter). UI features disabled.")
-    def initialize_indicator(server_port=5000):
-        import sys
-        if sys.platform == "darwin":
-            return False  # NSWindow must be on main thread
-        return False
+    def initialize_indicator(server_port=5000): return False
     def toggle_indicator(show=True, server_port=5000): return False
     def get_status(): return {"active": False, "start_time": 0}
 
@@ -561,8 +557,8 @@ logging.info(f"Using device ID file: {args.device_id_file}")
 logging.info(f"Using Stop API URL: {args.stop_api_url}")
 
 def initialize_indicator_window():
-    import sys
-    if sys.platform == "darwin": return  # NSWindow must be on main thread
+    # On macOS desktop.indicator_window.initialize_indicator itself builds
+    # nothing: Tk must run on the main thread there.
     try:
         # Start in a separate thread to avoid blocking Flask startup
         def init_indicator_thread():
