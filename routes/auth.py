@@ -261,8 +261,10 @@ def _browser_origin_allowed():
     has one implementation.  A request with neither header is not from a
     browser (the scheduler, call_stop_api) and passes without HARTOS being
     importable.  If HARTOS's check cannot be loaded, anything a browser sent
-    is refused, Nunba's own loopback page included: none of the routes behind
-    this guard has a browser caller.
+    is refused, Nunba's own loopback page included.  Its browser callers (the
+    Providers page, and the SPA's card answers and uploads through the
+    in-process HARTOS door) all need HARTOS to do their work, so refusing
+    them while HARTOS cannot be loaded loses nothing.
     """
     global _origin_check_unavailable_logged
     if not (request.headers.get('Origin') or request.headers.get('Referer')):

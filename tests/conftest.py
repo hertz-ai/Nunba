@@ -96,6 +96,41 @@ def _private_desktop_vault(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Fixtures a test asks for by name (none is autouse).
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fresh_optional_imports():
+    """HARTOS core.optional_import.reset_for_tests before and after the test,
+    so a module the test puts into sys.modules, or takes out, is looked up
+    rather than served from another test's cache (a registry one test
+    resolved stayed cached, and a later test that injected a fake got the
+    real one: rv_stepA finding 4).  Yields the same reset for a test that
+    changes sys.modules part-way.  With no HARTOS on the path there is no
+    registry to clear."""
+    try:
+        from core.optional_import import reset_for_tests
+    except ImportError:
+        def reset_for_tests():
+            return None
+    reset_for_tests()
+    yield reset_for_tests
+    reset_for_tests()
+
+
+@pytest.fixture
+def clean_auth_env(monkeypatch):
+    """routes.auth as a fresh desktop has it: no local API token and none
+    of the variables that let a request past the guard (NUNBA_CI,
+    TRUSTED_PROXY, HARTOS_TRUSTED_ORIGINS), for a test of who a route lets
+    in."""
+    import routes.auth as auth
+    monkeypatch.setattr(auth, 'API_TOKEN', '')
+    for var in ('NUNBA_CI', 'TRUSTED_PROXY', 'HARTOS_TRUSTED_ORIGINS'):
+        monkeypatch.delenv(var, raising=False)
+
+
+# ---------------------------------------------------------------------------
 # The owner's real Hugging Face cache is never a test's to read or clean.
 # ---------------------------------------------------------------------------
 

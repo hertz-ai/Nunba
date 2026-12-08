@@ -75,17 +75,10 @@ def _nunba_client():
     return app.test_client()
 
 
-def _clean_auth_env(monkeypatch):
-    monkeypatch.setattr(auth, 'API_TOKEN', '')
-    for var in ('NUNBA_CI', 'TRUSTED_PROXY', 'HARTOS_TRUSTED_ORIGINS'):
-        monkeypatch.delenv(var, raising=False)
-
-
 @pytest.fixture
-def nunba(monkeypatch, hartos_app):
+def nunba(monkeypatch, hartos_app, clean_auth_env):
     monkeypatch.setattr(adapter, '_hevolve_app', hartos_app)
     monkeypatch.setattr(adapter, '_hartos_backend_available', True)
-    _clean_auth_env(monkeypatch)
     return _nunba_client()
 
 
@@ -134,7 +127,7 @@ def test_the_consent_card_decision_reaches_hartos(nunba, received, decision):
 
 
 @pytest.mark.parametrize('path', PATHS)
-def test_the_callers_credential_reaches_hartos_on_json_rows(monkeypatch, path):
+def test_the_callers_credential_reaches_hartos_on_json_rows(monkeypatch, clean_auth_env, path):
     """A JSON row lost the caller's Authorization at this door, so HARTOS
     named nobody: every game-sound and commerce card answered on the desktop
     got 401 'sign in to answer this' (hartos-c3's review of HARTOS c48e90601,
@@ -148,7 +141,6 @@ def test_the_callers_credential_reaches_hartos_on_json_rows(monkeypatch, path):
     fake.add_url_rule(path, endpoint='h', view_func=handler, methods=['POST'])
     monkeypatch.setattr(adapter, '_hevolve_app', fake)
     monkeypatch.setattr(adapter, '_hartos_backend_available', True)
-    _clean_auth_env(monkeypatch)
     client = _nunba_client()
     assert client.post(path, json={'user_id': 'u1'},
                        headers={'Authorization': 'Bearer signed-in'}).status_code == 200
@@ -156,7 +148,7 @@ def test_the_callers_credential_reaches_hartos_on_json_rows(monkeypatch, path):
     assert seen == ['Bearer signed-in', None]
 
 
-def test_a_signed_in_card_answer_names_its_person_on_the_hartos_side(monkeypatch):
+def test_a_signed_in_card_answer_names_its_person_on_the_hartos_side(monkeypatch, clean_auth_env):
     """The whole hop for a card: the SPA's JSON answer with the person's
     token goes through this door, and HARTOS's own approver rule
     (integrations.commerce.approvals.approver_from_request, the one the
@@ -173,7 +165,6 @@ def test_a_signed_in_card_answer_names_its_person_on_the_hartos_side(monkeypatch
 
     monkeypatch.setattr(adapter, '_hevolve_app', fake)
     monkeypatch.setattr(adapter, '_hartos_backend_available', True)
-    _clean_auth_env(monkeypatch)
     token = social_auth.generate_jwt('visitor-1', 'visitor-1')
     resp = _nunba_client().post(
         '/api/agent/approval',
@@ -185,7 +176,7 @@ def test_a_signed_in_card_answer_names_its_person_on_the_hartos_side(monkeypatch
     assert named == ['visitor-1']
 
 
-def test_hartos_answer_is_returned_unchanged(monkeypatch):
+def test_hartos_answer_is_returned_unchanged(monkeypatch, clean_auth_env):
     """HARTOS's agent_approval refuses 'later' with 400; the door must pass
     HARTOS's status and body through, not turn them into a success."""
     fake = Flask('fake_hartos_400')
@@ -196,7 +187,6 @@ def test_hartos_answer_is_returned_unchanged(monkeypatch):
 
     monkeypatch.setattr(adapter, '_hevolve_app', fake)
     monkeypatch.setattr(adapter, '_hartos_backend_available', True)
-    _clean_auth_env(monkeypatch)
     resp = _nunba_client().post('/api/agent/approval', json={'decision': 'later'})
     assert resp.status_code == 400
     assert resp.get_json() == {'status': 'error', 'reason': 'invalid decision'}
@@ -359,11 +349,10 @@ def test_a_non_json_body_reaches_hartos_as_empty_json(nunba, received):
 
 
 @pytest.mark.parametrize('path', PATHS)
-def test_backend_not_loaded_yet_is_503_not_500(monkeypatch, path):
+def test_backend_not_loaded_yet_is_503_not_500(monkeypatch, clean_auth_env, path):
     """HARTOS imports in a background thread; early callers get a clean 503."""
     monkeypatch.setattr(adapter, '_hevolve_app', None)
     monkeypatch.setattr(adapter, '_hartos_backend_available', False)
-    _clean_auth_env(monkeypatch)
     resp = _nunba_client().post(path, json={})
     assert resp.status_code == 503
     assert resp.get_json()['status'] == 'backend_unavailable'
@@ -431,7 +420,7 @@ WAV = b'RIFF\x24\x00\x00\x00WAVEfmt ' + b'\x00' * 24
 
 
 @pytest.fixture
-def hartos_stt(monkeypatch):
+def hartos_stt(monkeypatch, clean_auth_env):
     """HARTOS's voice_transcribe stand-in: records the upload it was given."""
     got = []
     fake = Flask('fake_hartos_stt')
@@ -447,7 +436,6 @@ def hartos_stt(monkeypatch):
 
     monkeypatch.setattr(adapter, '_hevolve_app', fake)
     monkeypatch.setattr(adapter, '_hartos_backend_available', True)
-    _clean_auth_env(monkeypatch)
     return got
 
 

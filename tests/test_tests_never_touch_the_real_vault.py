@@ -55,25 +55,6 @@ def test_held_keys_2_the_next_test_does_not_see_it(monkeypatch):
     assert get_ai_key_vault().get_tool_key('TOGETHER_API_KEY') == ''
 
 
-def _reset_optional_import_registry():
-    try:
-        from core.optional_import import _DEGRADED, _LOADED
-        _LOADED.clear()
-        _DEGRADED.clear()
-    except ImportError:
-        pass
-
-
-@pytest.fixture
-def fresh_optional_imports():
-    """Cleared before and after: the real registry module this test resolves
-    stayed cached, and a later test that injects a fake one got the real one
-    (rv_stepA finding 4)."""
-    _reset_optional_import_registry()
-    yield
-    _reset_optional_import_registry()
-
-
 def test_a_key_typed_on_the_providers_page_never_reaches_the_home_vault(
         monkeypatch, fresh_optional_imports):
     monkeypatch.setenv('TOGETHER_API_KEY', 'unset-by-the-test')
