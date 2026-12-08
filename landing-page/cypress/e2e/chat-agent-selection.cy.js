@@ -115,14 +115,8 @@ describe('Chat Agent Selection', () => {
     cy.intercept('GET', '**/getprompt_all/**', { statusCode: 200, body: [] }).as('cloudPublic');
     cy.intercept('GET', '**/getprompt/**', { statusCode: 200, body: [] }).as('cloudUser');
 
-    // Stub LLM status so setup card doesn't appear.  The trailing * also
-    // matches Demopage's one-shot /api/llm/status?full=1 setup check; without
-    // it that request reached the runner's real (model-less) backend and a
-    // 'Local LLM Setup' card replaced the empty-chat block.
-    cy.intercept('GET', '**/api/llm/status*', {
-      statusCode: 200,
-      body: { available: true, model_name: 'qwen-2.5', setup_needed: false },
-    }).as('llmStatus');
+    // /api/llm/status (and its ?full=1 setup check) is answered by
+    // cy.openLocalChat, which every test here opens the chat with.
 
     // Stub bootstrap status
     cy.intercept('GET', '**/api/ai/bootstrap/status', {
@@ -142,21 +136,6 @@ describe('Chat Agent Selection', () => {
       body: { agents: [] },
     }).as('agentsSync');
     // The live event stream is closed for every spec by cypress/support/e2e.js.
-  }
-
-  /**
-   * A returning guest on this device: a sealed HART (no onboarding), guest
-   * mode, and the speech-consent question answered.  Unanswered, Demopage
-   * shows the ProactiveConciergeCard where the empty-chat block, and the
-   * active agent's name in its heading, would be.
-   */
-  function seedReturningGuest() {
-    localStorage.removeItem('active_agent_id');
-    localStorage.setItem('hart_sealed', 'true');
-    localStorage.setItem('hart_name', 'CypressTest');
-    localStorage.setItem('guest_mode', 'true');
-    localStorage.setItem('guest_user_id', 'cypress_user_001');
-    localStorage.setItem('nunba_speech_consent', 'text_only');
   }
 
   /** The active agent's name: the empty-chat heading (Demopage.js). */
@@ -180,11 +159,10 @@ describe('Chat Agent Selection', () => {
   describe('1. Default Agent on Fresh Load', () => {
     beforeEach(() => {
       stubApis();
-      seedReturningGuest();
     });
 
     it('1.1 selects local_assistant as default when no saved preference', () => {
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
@@ -194,7 +172,7 @@ describe('Chat Agent Selection', () => {
     });
 
     it('1.2 does not auto-select a user-created agent on fresh load', () => {
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
@@ -209,7 +187,7 @@ describe('Chat Agent Selection', () => {
     it('1.3 restores saved agent from localStorage if valid', () => {
       // Pre-set active_agent_id to the cloud agent
       localStorage.setItem('active_agent_id', '2');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
@@ -219,7 +197,7 @@ describe('Chat Agent Selection', () => {
     it('1.4 clears invalid active_agent_id and falls back to default', () => {
       // Set a non-numeric agent ID which Demopage treats as invalid
       localStorage.setItem('active_agent_id', 'garbage_value');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
@@ -239,8 +217,8 @@ describe('Chat Agent Selection', () => {
   describe('2. Switching Agents Updates Chat', () => {
     beforeEach(() => {
       stubApis();
-      seedReturningGuest();
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      // A returning guest's chat (support/e2e.js cy.openLocalChat).
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
     });
@@ -288,8 +266,8 @@ describe('Chat Agent Selection', () => {
   describe('3. Created Agents in Sidebar', () => {
     beforeEach(() => {
       stubApis();
-      seedReturningGuest();
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      // A returning guest's chat (support/e2e.js cy.openLocalChat).
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
     });
@@ -346,7 +324,7 @@ describe('Chat Agent Selection', () => {
         body: fixtureWithInactive,
       }).as('getPromptsInactive');
 
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      cy.openLocalChat();
       cy.wait('@getPromptsInactive', { timeout: 30000 });
       cy.wait(3000);
 
@@ -367,8 +345,8 @@ describe('Chat Agent Selection', () => {
   describe('4. Agent Capabilities', () => {
     beforeEach(() => {
       stubApis();
-      seedReturningGuest();
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+      // A returning guest's chat (support/e2e.js cy.openLocalChat).
+      cy.openLocalChat();
       cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
     });
