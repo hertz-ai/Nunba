@@ -283,10 +283,8 @@ class TestSocialAgentAPI:
 class TestAgentEngineAPI:
     # HARTOS integrations/agent_engine/api.py serves these behind
     # @require_auth (since HARTOS 41d99d64): a signed-in user's token.
-    @pytest.mark.xfail(raises=TypeError, strict=False, reason=(
-        "HARTOS bug: get_guardrail_status jsonifies COMPUTE_CAPS and "
-        "WORLD_MODEL_BOUNDS, MappingProxyType since HARTOS 3d468794, which "
-        "json cannot encode (a 500 for every signed-in caller)"))
+    # The guardrails route answers JSON since HARTOS b9ef7c06 (it raised
+    # TypeError on its read-only tables before), so a raise here is a failure.
     def test_guardrails(self, client, auth_header):
         resp = client.get('/api/agent-engine/guardrails', headers=auth_header)
         assert resp.status_code in (200, 404, 500)

@@ -350,10 +350,11 @@ class TestG_Hygiene:
         # The bypass window moved to HARTOS's bootstrap, which calls Nunba's
         # route hook inside it (main.py: "HARTOS calls this inside its
         # setup-lock-bypass window").
-        hartos = REPO.parent / 'HARTOS'
-        if not hartos.is_dir():
-            pytest.skip('HARTOS sibling missing')
-        src = (hartos / 'hartos' / 'hartos_bootstrap.py').read_text(encoding='utf-8')
+        from tests.hartos_root import hartos_root, searched
+        root = hartos_root()
+        if root is None:
+            pytest.skip(f'no HARTOS tree found ({searched()})')
+        src = (Path(root) / 'hartos' / 'hartos_bootstrap.py').read_text(encoding='utf-8')
         assert '_setup_lock_bypass = threading.local()' in src
         assert '_patched_check' in src
         assert '_setup_lock_bypass.active = True' in src
@@ -368,10 +369,11 @@ class TestG_Hygiene:
                'HF_HUB_OFFLINE=1 globally at boot' in src
 
     def test_g3_flat_mode_strips_seed_peers(self):
-        hartos = REPO.parent / 'HARTOS'
-        if not hartos.is_dir():
-            pytest.skip('HARTOS sibling missing')
-        src = (hartos / 'integrations' / 'social' /
+        from tests.hartos_root import hartos_root, searched
+        root = hartos_root()
+        if root is None:
+            pytest.skip(f'no HARTOS tree found ({searched()})')
+        src = (Path(root) / 'integrations' / 'social' /
                'peer_discovery.py').read_text(encoding='utf-8')
         fn_start = src.find('def _announce_to_all')
         fn_end = src.find('\n    def ', fn_start + 1)
@@ -424,10 +426,11 @@ class TestH_Cleanup:
 
 class TestJ_ProbeCorrectness:
     def test_j1_model_lifecycle_excludes_llm_from_swap(self):
-        hartos = REPO.parent / 'HARTOS'
-        if not hartos.is_dir():
-            pytest.skip('HARTOS sibling missing')
-        src = (hartos / 'integrations' / 'service_tools' /
+        from tests.hartos_root import hartos_root, searched
+        root = hartos_root()
+        if root is None:
+            pytest.skip(f'no HARTOS tree found ({searched()})')
+        src = (Path(root) / 'integrations' / 'service_tools' /
                'model_lifecycle.py').read_text(encoding='utf-8')
         fn_start = src.find('def request_swap')
         fn_end = src.find('\n    def ', fn_start + 1)
