@@ -176,7 +176,7 @@ class _Box:
         monkeypatch.setattr(lc, 'publish_setup_progress', self.card.append)
         monkeypatch.setattr(lc.subprocess, 'Popen', self._popen)
         monkeypatch.setattr(lc.requests, 'get', self._get)
-        monkeypatch.setattr('core.resource_governor._listen_rows', self._listen_rows)
+        monkeypatch.setattr('core.resource_governor.listen_rows', self._listen_rows)
         monkeypatch.setattr(urllib.request, 'urlopen', self._no_benchmark)
         monkeypatch.setattr(lc.time, 'sleep', lambda s: None)
         # What the URL readers read lives in this process's environment: restored after the test.
@@ -768,7 +768,7 @@ def test_our_own_start_is_kept_when_the_socket_table_cannot_be_read(box, monkeyp
 
     def unreadable(ports):
         raise PermissionError('AccessDenied: the socket table needs root here')
-    monkeypatch.setattr('core.resource_governor._listen_rows', unreadable)
+    monkeypatch.setattr('core.resource_governor.listen_rows', unreadable)
     assert box.cfg.start_server() is True
     assert box.spawned == [] and box.stopped == []
     assert not [m for m in _told(box) if 'Another program' in m]
@@ -776,7 +776,7 @@ def test_our_own_start_is_kept_when_the_socket_table_cannot_be_read(box, monkeyp
 
 def test_a_foreign_server_stays_foreign_when_the_socket_table_cannot_be_read(box, monkeypatch):
     box.foreign(REGISTRY_PORT, LEAKED)
-    monkeypatch.setattr('core.resource_governor._listen_rows',
+    monkeypatch.setattr('core.resource_governor.listen_rows',
                         lambda ports: (_ for _ in ()).throw(PermissionError('needs root')))
     assert box.cfg.start_server() is True
     assert box.spawn() == (box.main_port, MAIN_4B)

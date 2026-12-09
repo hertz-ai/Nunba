@@ -4389,12 +4389,12 @@ class LlamaConfig:
     @staticmethod
     def _port_listener_pids(port) -> list | None:
         """The PIDs listening on ``port``, from the OS socket table (HARTOS
-        core.resource_governor._listen_rows, the one reader of it), or None
+        core.resource_governor.listen_rows, the one reader of it), or None
         when the table cannot be read: "nobody listens" and "could not look"
         are different answers."""
         try:
-            from core.resource_governor import _listen_rows
-            return sorted({r.pid for r in _listen_rows((int(port),)) if r.pid})
+            from core.resource_governor import listen_rows
+            return sorted({r.pid for r in listen_rows((int(port),)) if r.pid})
         except Exception as e:
             logger.warning(f"Listeners on port {port} not read: the socket table "
                            f"could not be read ({e})")
@@ -4482,15 +4482,15 @@ class LlamaConfig:
         ``pid``: stop only that listener (the one Nunba started).
 
         Read from the OS socket table through HARTOS
-        core.resource_governor._listen_rows (the one reader of it, which
+        core.resource_governor.listen_rows (the one reader of it, which
         Qwen08BBackend._port_listener also uses), not from /health: a server
         that is still loading answers 503 and must be stopped all the same.
         Only a llama-server is stopped; anything else on the port is left and
         logged.  A table that cannot be read stops nothing."""
         try:
             import psutil
-            from core.resource_governor import _listen_rows
-            rows = _listen_rows((int(port),))
+            from core.resource_governor import listen_rows
+            rows = listen_rows((int(port),))
         except Exception as e:
             logger.warning(f"llama-server on port {port} not stopped: "
                            f"the socket table could not be read ({e})")

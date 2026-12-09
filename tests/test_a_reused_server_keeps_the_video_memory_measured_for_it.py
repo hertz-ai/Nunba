@@ -144,7 +144,7 @@ def _patched(cfg, served_id, ledger):
     return [
         patch.object(cfg, 'check_server_type', side_effect=alive),
         patch('requests.get', side_effect=get),
-        patch('core.resource_governor._listen_rows', return_value=[listener]),
+        patch('core.resource_governor.listen_rows', return_value=[listener]),
         patch.object(cfg, '_stop_caption_listener', return_value=[]),
         patch.object(LlamaConfig, '_propagate_llm_url'),
         patch.object(cfg, '_get_vram_manager', return_value=ledger),

@@ -98,7 +98,7 @@ def _reuse(tmp_config_dir, served_id, use_gpu=True, saved_index=None, ours=True,
 
     with patch.object(cfg, 'check_server_type', side_effect=alive), \
          patch('requests.get', side_effect=get), \
-         patch('core.resource_governor._listen_rows', return_value=listeners), \
+         patch('core.resource_governor.listen_rows', return_value=listeners), \
          patch.object(cfg, '_stop_caption_listener',
                       side_effect=lambda port, pid=None: stops.append((port, pid)) or []), \
          patch.object(LlamaConfig, '_propagate_llm_url'), \

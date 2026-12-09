@@ -69,7 +69,7 @@ def _ports(monkeypatch, tmp_path):
 
 def test_a_server_another_instance_started_is_stopped_on_its_port(tmp_path):
     server = _process('llama-server.exe')
-    with patch('core.resource_governor._listen_rows', return_value=[_listener(4242)]) as rows, \
+    with patch('core.resource_governor.listen_rows', return_value=[_listener(4242)]) as rows, \
             patch('psutil.Process', return_value=server) as proc:
         _cfg(tmp_path).stop_caption_server()
 
@@ -82,7 +82,7 @@ def test_a_server_another_instance_started_is_stopped_on_its_port(tmp_path):
 
 def test_something_else_on_the_port_is_left_running(tmp_path):
     other = _process('python.exe')
-    with patch('core.resource_governor._listen_rows', return_value=[_listener(5151)]), \
+    with patch('core.resource_governor.listen_rows', return_value=[_listener(5151)]), \
             patch('psutil.Process', return_value=other):
         _cfg(tmp_path).stop_caption_server()
 
@@ -91,7 +91,7 @@ def test_something_else_on_the_port_is_left_running(tmp_path):
 
 
 def test_the_main_models_port_is_never_stopped(tmp_path):
-    with patch('core.resource_governor._listen_rows') as rows, \
+    with patch('core.resource_governor.listen_rows') as rows, \
             patch('psutil.Process') as proc:
         _cfg(tmp_path).stop_caption_server(port=MAIN)
 
@@ -99,7 +99,7 @@ def test_the_main_models_port_is_never_stopped(tmp_path):
 
 
 def test_an_unreadable_socket_table_stops_nothing(tmp_path):
-    with patch('core.resource_governor._listen_rows', side_effect=RuntimeError('no psutil')), \
+    with patch('core.resource_governor.listen_rows', side_effect=RuntimeError('no psutil')), \
             patch('psutil.Process') as proc:
         _cfg(tmp_path).stop_caption_server()
 
@@ -110,7 +110,7 @@ def test_a_process_this_instance_spawned_is_still_stopped_directly(tmp_path):
     cfg = _cfg(tmp_path)
     own = MagicMock(pid=777)
     cfg._caption_process = own
-    with patch('core.resource_governor._listen_rows') as rows:
+    with patch('core.resource_governor.listen_rows') as rows:
         cfg.stop_caption_server()
 
     assert own.terminate.called
