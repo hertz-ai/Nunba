@@ -287,7 +287,11 @@ def detect_gpu() -> dict:
                     # negative) for >=4 GB cards, zeroing a real discrete GPU.
                     # Fall back to the 64-bit registry qwMemorySize so a
                     # >=4 GB card isn't forced to CPU by a wrapped reading (M2).
-                    if wmi_vram < 4.0:
+                    # At most 4.0, not below it: the wrapped reading itself
+                    # (4293918720 or 4294967295 bytes) rounds to exactly 4.0, so
+                    # "< 4.0" never asked for the cards this is for (#143: the
+                    # owner's 6 GB RTX 2060 read as 4.0 GB, chat model sized down).
+                    if wmi_vram <= 4.0:
                         reg_vram = _win_gpu_vram_gb_from_registry()
                         if reg_vram > wmi_vram:
                             wmi_vram = reg_vram
@@ -510,14 +514,28 @@ class AIInstaller:
             return True, f"Will download on first use ({e})"
 
     def _install_piper_voice(self, force_reinstall: bool = False) -> tuple[bool, str]:
-        """Pre-download default Piper voice (CPU fallback, ~20MB)."""
+        """Pre-download default Piper voice (CPU fallback, ~63 MB), and the voice of the
+        other gender in its language (#123): an agent of that gender with no voice sample
+        speaks in it (voice_for_lang(..., gender)), and its first line must not wait for
+        a download (12-06 realtime rule).  Only the default voice decides the step."""
         try:
-            from tts.piper_tts import DEFAULT_VOICE, PiperTTS
+            from tts.piper_tts import DEFAULT_VOICE, VOICE_PRESETS, PiperTTS, voice_for_lang
             tts = PiperTTS()
-            if tts.is_voice_installed(DEFAULT_VOICE) and not force_reinstall:
+            preset = VOICE_PRESETS.get(DEFAULT_VOICE, {})
+            other = {'female': 'male', 'male': 'female'}.get(preset.get('gender'))
+            twin = voice_for_lang(preset['language'], gender=other) if other else None
+            voices = [DEFAULT_VOICE] + ([twin] if twin and twin != DEFAULT_VOICE else [])
+            missing = [v for v in voices if force_reinstall or not tts.is_voice_installed(v)]
+            if not missing:
                 return True, "Already downloaded"
-            self._report_progress(f"Downloading Piper voice: {DEFAULT_VOICE}...", 86)
-            ok = tts.download_voice(DEFAULT_VOICE)
+            ok = True
+            for voice in missing:
+                self._report_progress(f"Downloading Piper voice: {voice}...", 86)
+                got = tts.download_voice(voice)
+                if voice == DEFAULT_VOICE:
+                    ok = got
+                elif not got:
+                    logger.warning(f"Piper voice {voice} not downloaded (will download on first use)")
             return ok, "Voice downloaded" if ok else "Download failed (will retry on first use)"
         except Exception as e:
             logger.warning(f"Piper voice pre-download failed: {e}")

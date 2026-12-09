@@ -845,6 +845,13 @@ def get_image_by_id(avatar_id):
     avatar = dict(row)
     for flag in ('in_use', 'is_cartoon', 'is_active'):
         avatar[flag] = bool(avatar[flag])
+    if avatar.get('gender') is None:
+        # Made before its face's gender was read (#182): learned after this answer.
+        try:
+            from routes.upload_routes import learn_an_older_avatars_gender
+            learn_an_older_avatars_gender(avatar_id, avatar.get('image_url'))
+        except Exception as e:
+            logger.debug(f"Avatar {avatar_id}: its gender is not learned on read ({e})")
     return jsonify(avatar)
 
 

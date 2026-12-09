@@ -571,6 +571,13 @@ class TestGetEngineCapabilities:
 # ===========================================================================
 
 class TestGetLangPreference:
+    @pytest.fixture(autouse=True)
+    def _no_gpu_reading(self):
+        """The catalog's order, not this PC's free VRAM: with no GPU reading the VRAM filter
+        keeps every rung (at 1.7 GB free it dropped Chatterbox Turbo and Indic Parler)."""
+        with patch('tts.tts_engine._free_vram_gb', return_value=None):
+            yield
+
     def test_english_fallback(self):
         result = _get_lang_preference('en')
         assert result[0] == BACKEND_CHATTERBOX_TURBO
@@ -893,7 +900,11 @@ class TestTTSEngineSelection:
         def can_run(backend):
             return backend == BACKEND_F5
 
-        with patch.object(engine, '_can_run_backend', side_effect=can_run):
+        # No GPU reading: the ladder is not weighed against this machine's
+        # free VRAM (F5 is weighed by its own 2.5 GB budget since #225, so
+        # a busy GPU here would leave it out).
+        with patch.object(engine, '_can_run_backend', side_effect=can_run), \
+                patch('tts.tts_engine._free_vram_gb', return_value=None):
             with patch.object(engine, '_ensure_hw_detected'):
                 result = engine._select_backend_for_language('en')
         assert result == BACKEND_F5

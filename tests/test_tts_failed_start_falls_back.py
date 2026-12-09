@@ -103,8 +103,9 @@ def engine(monkeypatch, tmp_path):
     if pkg:
         monkeypatch.setitem(mod.TTSEngine._import_check_cache, pkg, True)
     monkeypatch.setattr(mod.TTSEngine, '_vram_allows', lambda self, b: True)
-    monkeypatch.setattr(mod.TTSEngine, '_get_vram_tool_name',
-                        classmethod(lambda cls, b: None))
+    # The real budget lookup; no GPU reading, so no voice is weighed against
+    # this PC's free VRAM.
+    monkeypatch.setattr(mod, '_free_vram_gb', lambda: None)
     return mod, eng, spoken, built, str(tmp_path / 'line.wav')
 
 

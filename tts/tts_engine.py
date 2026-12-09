@@ -1089,8 +1089,9 @@ def _remember_vram_skips(prefs: list[str], kept: list[str], free_gb: float) -> N
         if be in kept:
             _VRAM_SKIPS.pop(be, None)
             continue
-        key = _BACKEND_TO_REGISTRY_KEY.get(be)
-        needed = _vram_needed_gb(f'tts_{key}') if key else None
+        # The voice's own vram_key (#225): 'tts_' + its registry id is
+        # 'tts_f5_tts' for F5, a row vram_manager never had ('tts_f5').
+        needed = _vram_needed_gb(TTSEngine._get_vram_tool_name(be))
         if needed is not None:
             _VRAM_SKIPS[be] = (float(free_gb), needed)
 
@@ -1135,7 +1136,8 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
             return True  # CPU backend (piper/espeak) — no GPU budget entry
         if _runs_on_cpu(be):
             return True  # runs on the CPU when the GPU has no room
-        budget = VRAM_BUDGETS.get(f'tts_{registry_key}')
+        # By the voice's own vram_key (#225), not 'tts_' + its registry id.
+        budget = VRAM_BUDGETS.get(TTSEngine._get_vram_tool_name(be) or '')
         if not budget:
             return True  # unknown to vram_manager → assume fits
         min_vram_gb, _model_size = budget
@@ -1158,8 +1160,7 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
         return not _runs_on_cpu(be) or _backend_fits_without_cpu(be)
 
     def _backend_fits_without_cpu(be: str) -> bool:
-        registry_key = _BACKEND_TO_REGISTRY_KEY.get(be)
-        budget = VRAM_BUDGETS.get(f'tts_{registry_key}') if registry_key else None
+        budget = VRAM_BUDGETS.get(TTSEngine._get_vram_tool_name(be) or '')
         return not budget or budget[0] <= free_gb
 
     kept = [be for be in prefs if _backend_fits(be)]
@@ -1402,6 +1403,26 @@ class PreSynthCache:
 # ════════════════════════════════════════════════════════════════════
 # STREAMING SENTENCE PIPELINE — chunk LLM output → TTS → audio
 # ════════════════════════════════════════════════════════════════════
+
+#: The pace of a word said on its own, as a share of the pace its line asks
+#: for (#203, owner 12-08: "for 1 words the TTS shd stress and speak slowly
+#: e.g. for language learning").
+ONE_WORD_PACE = 0.75
+
+#: Scripts written without spaces: a run of them is not one word.
+_UNSPACED_SCRIPTS = frozenset({'cjk', 'hiragana', 'katakana', 'thai', 'lao',
+                               'khmer', 'myanmar'})
+
+
+def _one_word(text) -> bool:
+    """True when ``text`` says one word: one run of letters or digits between
+    spaces ('Water.', 'தண்ணீர்'), in a script written with spaces."""
+    words = [w for w in str(text or '').split() if any(c.isalnum() for c in w)]
+    if len(words) != 1:
+        return False
+    from tts.language_segmenter import _get_script
+    return not any(_get_script(c) in _UNSPACED_SCRIPTS for c in words[0])
+
 
 def _speech_cost_of(text):
     """What saying ``text`` costs with the running engine's voice, as setup
@@ -2176,7 +2197,11 @@ class TTSEngine:
         asked as before."""
         try:
             need = vram_manager.get_effective_budget(tool_name)
-            held = getattr(vram_manager, 'llm_reserve_gb', lambda: 0.0)()
+            # The chat model's WHOLE room, not what of it measured free does
+            # not show yet (llm_reserve_gb shrinks as it loads, #215).
+            held = getattr(vram_manager, 'llm_whole_room_gb',
+                           getattr(vram_manager, 'llm_reserve_gb',
+                                   lambda: 0.0))()
             if not need or not held:
                 return True
             return vram_manager.get_total_vram() - held >= need[0]
@@ -4876,6 +4901,11 @@ class TTSEngine:
         failed on this line is not started again for another of its
         segments: the segment goes to the ladder at once.
         """
+        if _one_word(text):
+            # A word on its own (a taught word in its own language's part, a
+            # flashcard) is said slowly, by whichever voice says it (#203).
+            speed = (speed or 1.0) * ONE_WORD_PACE
+            kwargs['speed'] = speed
         if self._active_backend in (getattr(self._line, 'failed', None) or {}):
             return self._synthesize_with_fallback(
                 text, output_path, voice, language, **kwargs)
@@ -4906,7 +4936,16 @@ class TTSEngine:
             try:
                 from integrations.service_tools.vram_manager import vram_manager
                 already_on_cuda = getattr(inst, '_device', None) == 'cuda'
-                if already_on_cuda:
+                if _gpu_voice_on_cpu_torch(speaking):
+                    # Its venv holds the CPU torch build: it runs on the CPU
+                    # whatever the GPU has, so a load takes nothing from it.
+                    # Its running worker reads as 'cuda' all the same, and a
+                    # load that left under 0.4 GB sent its line to another
+                    # voice: Rumi's Indic Parler handed Tamil to the rest of the
+                    # ladder (#190, owner 12-08: no model load or unload
+                    # changes the realtime voice from the avatar's).
+                    vram_ok = True
+                elif already_on_cuda:
                     # Model loaded — only need inference headroom (~0.4GB)
                     free_gb = vram_manager.get_free_vram()
                     vram_ok = free_gb >= 0.4
@@ -5012,8 +5051,37 @@ class TTSEngine:
         # multiplier (and caller overrides) would be silently dropped.
         # A segment passes none, and the engine is then not given one.
         engine_kwargs = dict(kwargs) if speed is None else dict(kwargs, speed=speed)
+        import contextlib as _contextlib
         import time as _time
-        with self._synth_lock:
+        # A voice check's own line (its probe, or setup's speed measure) is work
+        # the voice does for itself.  A voice in its own worker process is
+        # served one request at a time by that worker (HARTOS gpu_worker
+        # GPUWorker.call), so such a line does not take the engine's lock and a
+        # reply in another voice never waits for it: 8 Dec 22:54 a reply's first
+        # English sentence waited 43 s on DviTTS-Nano's 191-character measure
+        # line (#224).  A reply's lines, and any voice inside this process,
+        # still take it.
+        check_line = bool(getattr(self._line, 'probe', None)
+                          or getattr(self._line, 'measure', False))
+        serial = (_contextlib.nullcontext()
+                  if check_line and isinstance(inst, _SubprocessTTSBackend)
+                  else self._synth_lock)
+        # The voice is held in use while it speaks: the model lifecycle's own
+        # in-use mark, which every swap, pressure response and idle sweep skips,
+        # so no model load or unload stops it in the middle of a line (#190,
+        # owner 12-08).  A check's line holds it without counting as a use.
+        hold = _contextlib.nullcontext()
+        try:
+            held_as = self._get_lifecycle_name(speaking)
+            if held_as:
+                from integrations.service_tools.model_lifecycle import (
+                    get_model_lifecycle_manager,
+                )
+                hold = get_model_lifecycle_manager().inference_guard(
+                    held_as, counts_as_use=not check_line)
+        except Exception as _hold_err:
+            logger.debug(f"TTS: {speaking} speaks without an in-use hold: {_hold_err}")
+        with serial, hold:
             # From the engine's start to its answer: a failed start's cost
             # goes into the log (_record_backend_failure).
             started = _time.monotonic()
@@ -5169,8 +5237,17 @@ class TTSEngine:
                 inst = self._backends.get(candidate)
                 if not inst:
                     continue
+                # The avatar's recorded sample goes on to a voice that clones,
+                # so the line keeps the avatar's voice (#190; owner 12-08: a
+                # cloning engine always speaks with the uploaded sample).  A
+                # voice that does not clone, or a preset name, is not given it.
+                takes_sample = bool(
+                    voice and os.path.isfile(str(voice))
+                    and _get_engine_capabilities(candidate).get('voice_cloning'))
                 result = inst.synthesize(text=text, output_path=output_path,
-                                         language=language, **kwargs)
+                                         language=language,
+                                         **(dict(kwargs, voice=voice) if takes_sample
+                                            else kwargs))
                 if result:
                     if transient:
                         logger.info(f"Transient fallback: {failed} -> {candidate} "
@@ -5778,13 +5855,19 @@ class _LazyPiper:
         # language via piper_tts.voice_for_lang.  This is what makes
         # Chinese / Arabic / Spanish / etc. speak in the right
         # phonemes instead of mumble-English.
+        # The language's own voice, kept when the avatar's gender picks
+        # another of that language that cannot be fetched (#123).
+        lang_voice = None
         if not voice:
             lang_hint = (kwargs.get('language')
                          or getattr(self, '_current_lang', None))
             if lang_hint:
                 try:
                     from tts.piper_tts import voice_for_lang
-                    voice = voice_for_lang(lang_hint)
+                    lang_voice = voice = voice_for_lang(lang_hint)
+                    if kwargs.get('voice_gender'):
+                        voice = voice_for_lang(lang_hint,
+                                               gender=kwargs['voice_gender'])
                 except Exception as _lang_err:
                     # voice_for_lang raises PiperLangUnavailable when no
                     # voice is registered for the requested language.
@@ -5800,6 +5883,20 @@ class _LazyPiper:
                         f"pick chatterbox_ml / indic_parler / etc."
                     )
                     raise
+        if (voice and lang_voice and voice != lang_voice
+                and not self._tts.is_voice_installed(voice)):
+            # The avatar's gender picked another voice of the language:
+            # fetch it, and keep the language's own when it cannot be had
+            # (#123) — a reply in the other gender's voice, never none.
+            try:
+                fetched = self._tts.download_voice(voice)
+            except Exception as _e:
+                logger.debug(f"Piper voice '{voice}' fetch raised: {_e}")
+                fetched = False
+            if not fetched:
+                logger.warning(f"Piper voice '{voice}' for the avatar's gender "
+                               f"could not be fetched; speaking in '{lang_voice}'")
+                voice = lang_voice
         if voice and not self._tts.is_voice_installed(voice):
             # Lazy download — blocks this synth call but only once per
             # language-per-machine.  Subsequent calls hit the local cache.

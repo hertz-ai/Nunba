@@ -554,6 +554,14 @@ class TestGetEngineCapabilitiesCatalogIntegration:
 class TestGetLangPreferenceCatalogIntegration:
     """Tests for _get_lang_preference() catalog shim and fallback."""
 
+    @pytest.fixture(autouse=True)
+    def _no_gpu_reading(self):
+        """The catalog's order, not this PC's free VRAM: with no GPU reading the VRAM filter
+        keeps every rung.  At 1.7 GB free it dropped Indic Parler, and F5 since #225 weighs
+        F5 by its own 2.5 GB ('tts_f5'), so these tests read the GPU, not the ladder."""
+        with patch('tts.tts_engine._free_vram_gb', return_value=None):
+            yield
+
     def test_ta_preference_starts_with_indic_parler(self):
         """Tamil (ta) prefers Indic Parler TTS first among the voices Nunba can
         build.  The catalog's ladder starts with omnivoice (HARTOS a54de2712),
@@ -641,6 +649,12 @@ class TestGetLangPreferenceCatalogIntegration:
 
 class TestCatalogToBackendMapping:
     """Verify _CATALOG_TO_BACKEND is applied at ALL catalog→backend boundaries."""
+
+    @pytest.fixture(autouse=True)
+    def _no_gpu_reading(self):
+        """The mapping, not this PC's free VRAM (see TestGetLangPreferenceCatalogIntegration)."""
+        with patch('tts.tts_engine._free_vram_gb', return_value=None):
+            yield
 
     def test_all_fallback_backends_have_reverse_mapping(self):
         """Every backend in _FALLBACK_ENGINE_CAPABILITIES has a _BACKEND_TO_CATALOG entry."""

@@ -189,9 +189,11 @@ def test_tamil_with_indic_parler_uses_indic_parler():
     # runs, which the ladder asks the venv layer before starting it.  The
     # class-wide import-check cache starts empty: a "parler_tts does not
     # import" left by an earlier test would drop Indic Parler before it is
-    # asked (Windows CI, run 47710153497).
+    # asked (Windows CI, run 47710153497).  "Fits" is the test's, not this
+    # PC's free VRAM: at 1.6 GB free the filter dropped Indic Parler.
     with patch.object(engine, '_create_backend', side_effect=_create), \
             patch('tts.backend_venv.is_venv_healthy', return_value=True), \
+            patch('tts.tts_engine._free_vram_gb', return_value=None), \
             patch.object(TTSEngine, '_import_check_cache', {}):
         result = engine._synthesize_with_fallback(
             text="வணக்கம்",
@@ -218,6 +220,7 @@ def test_hindi_with_indic_parler_uses_indic_parler():
 
     with patch.object(engine, '_create_backend', side_effect=_create), \
             patch('tts.backend_venv.is_venv_healthy', return_value=True), \
+            patch('tts.tts_engine._free_vram_gb', return_value=None), \
             patch.object(TTSEngine, '_import_check_cache', {}):
         result = engine._synthesize_with_fallback(
             text="नमस्ते",

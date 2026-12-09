@@ -131,6 +131,7 @@ def _learn_avatar_gender(path, avatar_id):
     stored on the row; anything else leaves it NULL, which every reader takes as no preference.  Then
     HARTOS's remembered lookup of the avatar is dropped, so the next reply reads it.  Runs on a
     background thread after the upload has answered; never raises."""
+    _GENDER_ASKED.add(avatar_id)
     try:
         answer = _describe_image_via_llm(str(path), AVATAR_GENDER_PROMPT, cache=False)
         if not answer:
@@ -146,6 +147,30 @@ def _learn_avatar_gender(path, avatar_id):
             logger.info(f"Avatar {avatar_id}: its face's gender is recorded")
     except Exception:
         logger.warning(f"Avatar {avatar_id}: its face's gender was not learned", exc_info=True)
+
+
+#: The avatars whose face was asked its gender in this run (#182): by their upload, or when a
+#: reply read one made before #128.  A face the model could not read is not asked again at every
+#: lookup (HARTOS reads an avatar again every LOOKUP_TTL_S).
+_GENDER_ASKED = set()
+
+
+def learn_an_older_avatars_gender(avatar_id, image_url):
+    """An avatar made before #128 has no gender on its row (#182): when it is read, its face is
+    asked the upload's one question, on the upload's background thread, once per run.  Only an
+    image stored on this node is asked (resolve_uploaded_image); central's avatars keep theirs.
+    Never raises."""
+    if avatar_id in _GENDER_ASKED:
+        return
+    _GENDER_ASKED.add(avatar_id)
+    try:
+        from integrations.vision.image_describe import resolve_uploaded_image
+        path = resolve_uploaded_image(image_url, UPLOAD_DIR)
+    except Exception as e:
+        logger.debug(f"Avatar {avatar_id}: no stored image to ask its gender of ({e})")
+        return
+    threading.Thread(target=_learn_avatar_gender, args=(path, avatar_id),
+                     daemon=True, name='avatar-gender').start()
 
 
 def _bounded_avatar(path, name):

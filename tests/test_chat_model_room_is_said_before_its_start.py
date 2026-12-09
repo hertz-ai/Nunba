@@ -404,3 +404,17 @@ def test_the_gate_asks_as_before_when_no_room_is_held(vm, monkeypatch):
     vm.get_free_vram = lambda: 1.0
     _, asked = _gate(vm, monkeypatch, 3.8)
     assert asked == ['a_voice']
+
+
+def test_the_gate_reads_the_whole_room_while_the_chat_model_loads(vm):
+    """#215 (verdict R2 on hevolve-66e6's #333): from its spawn, the room
+    held for the chat model is only what is not on the card yet (5 Dec
+    12:06:10 IST: 1.46 of 4.3 GB, with 7.83 GB free at the spawn and 4.99
+    now).  The gate asks whether unloading could EVER make room beside the
+    chat model, so it reads the whole room: a 3.8 GB voice on the 8 GB card
+    is still not worth an unload.  Red with the gate on llm_reserve_gb."""
+    vm.llm_start_began(on_gpu=True)
+    vm.llm_spawn_began(7.83)
+    vm.get_free_vram = lambda: 4.99
+    assert vm.llm_reserve_gb() < HELD
+    assert _swap_helps(vm, 3.8) is False
