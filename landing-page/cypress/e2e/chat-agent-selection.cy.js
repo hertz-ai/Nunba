@@ -296,7 +296,11 @@ describe('Chat Agent Selection', () => {
       });
     });
 
-    it('3.4 agent list does not show inactive agents', () => {
+    it('3.4 agent list shows an agent that is still being created', () => {
+      // For an agent made on this node, HARTOS's /prompts sets is_active from
+      // its creation status (true only once creation is 'completed'); nothing
+      // between it and the All Agents list filters on it: an agent the
+      // person is still creating stays listed, so they can go back to it.
       const fixtureWithInactive = {
         ...promptsFixture,
         prompts: [
@@ -305,7 +309,7 @@ describe('Chat Agent Selection', () => {
             prompt_id: 999,
             id: 'inactive_agent',
             name: 'InactiveBot',
-            prompt: 'I should not appear.',
+            prompt: 'Still being created.',
             is_active: false,
             is_public: false,
             create_agent: true,
@@ -328,14 +332,10 @@ describe('Chat Agent Selection', () => {
       cy.wait('@getPromptsInactive', { timeout: 30000 });
       cy.wait(3000);
 
-      // Active agents should be listed
+      // Every agent with a name is listed, active or not
       openAllAgents();
       cy.contains('Cloud GPT', { timeout: 30000 }).should('exist');
-      // Inactive agent should not appear (backend filters, frontend also filters)
-      cy.get('.agents-page').then(($body) => {
-        const text = $body.text();
-        expect(text).to.not.include('InactiveBot');
-      });
+      cy.get('.agents-page').should('contain', 'InactiveBot');
     });
   });
 
