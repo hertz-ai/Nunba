@@ -411,12 +411,11 @@ def _expose_parent_packages(backend: str) -> None:
 
 
 def _venv_log_path(backend: str) -> Path:
-    """Return the log file path for a backend's pip installs."""
+    """The log file path for a backend's pip installs.  A path only: the
+    writer (install_into_venv) makes the folder."""
     from core.platform_paths import get_log_dir  # type: ignore
 
-    log_dir = Path(get_log_dir())
-    log_dir.mkdir(parents=True, exist_ok=True)
-    return log_dir / f"venv_{backend}.log"
+    return Path(get_log_dir()) / f"venv_{backend}.log"
 
 
 # pip's scripts-not-on-PATH warning resolves every PATH entry; a junction on
@@ -646,6 +645,7 @@ def install_into_venv(
 
     pyexe = ensure_venv(backend)
     log_path = _venv_log_path(backend)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
 
     logger.info(
         "Installing %d package(s) into venv %r: %s",

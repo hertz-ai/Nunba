@@ -25,13 +25,9 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 
-def _norm(path) -> str:
-    return os.path.normcase(os.path.abspath(str(path)))
+from core.platform_paths import is_within as _is_under  # noqa: E402
 
-
-def _is_under(path, folder) -> bool:
-    path, folder = _norm(path), _norm(folder)
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+from tests.test_package_installer import _FakePopen  # noqa: E402
 
 
 def _log_dir() -> str:
@@ -82,41 +78,6 @@ def test_the_probe_error_file_is_in_the_log_dir(tmp_home):
 
 # ── R2: the pip log lands in the log dir ─────────────────────────────
 
-class _Lines:
-    def __init__(self, lines):
-        self._lines = list(lines)
-
-    def __iter__(self):
-        return iter(self._lines)
-
-    def close(self):
-        pass
-
-
-class _FinishedPip:
-    """A pip child that has already exited with ``rc`` after its output."""
-
-    pid = 384384
-
-    def __init__(self, lines, rc):
-        self.stdout = _Lines(lines)
-        self._rc = rc
-
-    def poll(self):
-        return self._rc
-
-    def wait(self, timeout=None):
-        return self._rc
-
-    def kill(self):
-        pass
-
-
-class _StaticIO:
-    read_bytes = 0
-    write_bytes = 0
-
-
 def _run_failed_pip(monkeypatch, tmp_path):
     from tts import package_installer
     site = tmp_path / 'site'
@@ -127,11 +88,10 @@ def _run_failed_pip(monkeypatch, tmp_path):
                         lambda: str(site))
     monkeypatch.setattr(
         package_installer.subprocess, 'Popen',
-        lambda *a, **k: _FinishedPip(
+        lambda *a, **k: _FakePopen(
             ['Collecting somepkg384\n',
-             'ERROR: No matching distribution found for somepkg384\n'], 1))
-    monkeypatch.setattr(package_installer, '_child_io_counters',
-                        lambda pid: _StaticIO())
+             'ERROR: No matching distribution found for somepkg384\n'],
+            returncode=1))
     ok, _msg = package_installer._run_pip(
         ['install', 'somepkg384'], timeout=30, stall_timeout=10,
         heartbeat_s=5)
@@ -215,3 +175,64 @@ def test_the_probe_error_write_never_aborts_the_probe(tmp_home):
     from tts import _torch_probe
     with patch.dict(sys.modules, {'core.platform_paths': None}):
         _torch_probe._write_probe_err('kokoro', 'probe output')   # no raise
+
+
+# ── R7-R9: review rv_4a72_62bc (M3, m1, m2) ──────────────────────────
+
+def test_the_venv_log_path_makes_no_folder(tmp_home, monkeypatch, tmp_path):
+    """A getter only joins a path; the writer (install_into_venv) makes
+    the folder, as the other three writers do (M3)."""
+    chosen = tmp_path / 'not_made_yet'
+    monkeypatch.setenv('NUNBA_LOG_DIR', str(chosen))
+    from tts.backend_venv import _venv_log_path
+    assert _is_under(_venv_log_path('kokoro'), chosen)
+    assert not chosen.exists()
+
+
+def test_a_log_dir_that_cannot_be_imported_still_files_the_self_heal_goal(
+        tmp_home, no_self_heal):
+    """The getter now imports HARTOS core.platform_paths.  When that import
+    fails, the error file is skipped and the goal is still filed (m1)."""
+    from tts.verified_synth import _surface_backend_exception
+    with patch.dict(sys.modules, {'core.platform_paths': None}):
+        try:
+            raise RuntimeError('kokoro worker startup failed')
+        except RuntimeError as e:
+            _surface_backend_exception('kokoro', e)     # must not raise
+    no_self_heal.assert_called_once()
+
+
+def test_the_self_heal_warning_names_the_pip_log_that_was_written(
+        tmp_home, monkeypatch, tmp_path, caplog):
+    """A missing 'yaml' is installed as 'pyyaml', and _run_pip logs it to
+    pip_pyyaml.log.  The warning named pip_yaml.log, a file that is never
+    written (m2)."""
+    import logging
+    import types
+
+    from tts import _torch_probe, package_installer
+    err = tmp_path / 'probe_kokoro.err'
+    err.write_text("ModuleNotFoundError: No module named 'yaml'\n")
+    monkeypatch.setattr(package_installer, '_hartos_engine_registry',
+                        lambda: {'kokoro': types.SimpleNamespace(
+                            required_package='kokoro', install_target='main')})
+    monkeypatch.setattr(package_installer, 'registry_engine_id', lambda b: b)
+    monkeypatch.setattr(package_installer, 'probe_err_path', lambda b: str(err))
+    monkeypatch.setattr(package_installer, '_invalidate_import_cache',
+                        lambda: None)
+    monkeypatch.setattr(package_installer, '_run_pip',
+                        lambda args, cb=None: (False, 'ERROR: no pyyaml'))
+    monkeypatch.setattr(_torch_probe, '_resolve_paths', lambda: True)
+    monkeypatch.setattr(_torch_probe, 'answer_when_known', lambda b, p: False)
+
+    with caplog.at_level(logging.WARNING, logger='NunbaTTSInstaller'):
+        ok, _healed = package_installer._self_heal_missing_transitives(
+            'kokoro', max_iter=1)
+
+    assert ok is False
+    named = [r.getMessage() for r in caplog.records
+             if 'Self-heal pip install' in r.getMessage()]
+    assert len(named) == 1, named
+    assert 'pip_pyyaml.log' in named[0], named[0]
+    assert named[0].count(
+        package_installer._pip_log_path(['install', '-U', 'pyyaml'])) == 1
