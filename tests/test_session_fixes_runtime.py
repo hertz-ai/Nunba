@@ -390,7 +390,7 @@ class TestH_Cleanup:
 
 class TestJ_ProbeCorrectness:
     # J1 (the LLM is never swapped out) moved into HARTOS
-    # model_lifecycle._is_language_model, covered by HARTOS
+    # model_lifecycle.ModelState.is_language_model, covered by HARTOS
     # test_model_lifecycle_main_llm_pin.py and test_model_lifecycle_pinning.py.
 
     def test_probe_dispatcher_routes_venv_to_is_venv_healthy(self):

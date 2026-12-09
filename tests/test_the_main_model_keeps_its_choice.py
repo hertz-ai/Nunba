@@ -485,7 +485,7 @@ def test_the_chosen_4b_gets_its_full_share_on_an_8gb_card(box, tmp_path, monkeyp
               _state('llm-qwen3.5-0.8b', 'llm', ml.ModelPriority.EVICTABLE, 3600)]
     mgr, evicted = _lifecycle(monkeypatch, tmp_path, loaded, states)
     expected = [s.name for s in ml._eviction_order(
-        [s for s in states if not ml._is_language_model(s)])]
+        [s for s in states if not s.is_language_model()])]
     rerouted = _rerouting_notices(monkeypatch)
     box.cfg._get_vram_manager = lambda: vm
     starts = box.record_starts()
