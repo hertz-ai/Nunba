@@ -19,7 +19,7 @@
  * landscape size and must fail for the old constant cap.
  */
 
-const APP = Cypress.env('APP_URL') || 'http://localhost:5000';
+const APP = Cypress.env('APP_URL') || `${Cypress.env('apiUrl')}`;
 
 /** Landscape desktop. 0.28 * 1920 = 537.6 -> the constraining dimension. */
 const W = 1920;
@@ -68,6 +68,53 @@ const stub = () => {
   cy.intercept('GET', '**/backend/health', {statusCode: 200, body: {status: 'ok'}});
 };
 
+/** The biggest canvas on the page; the orb, once the page shows it. */
+const largestCanvas = ($c) => {
+  let el = null;
+  $c.each((_i, n) => {
+    const r = n.getBoundingClientRect();
+    if (!el || r.width * r.height >
+        el.getBoundingClientRect().width * el.getBoundingClientRect().height) el = n;
+  });
+  return el;
+};
+
+/**
+ * Open the page in audio mode the way a person does, then wait for the orb.
+ *
+ * Seeding 'nunba_media_mode' does not decide the mode any more: since
+ * ced220c0 (2026-11-27) the agent the page opens decides it
+ * (utils/agentMediaMode: a face agent opens in video).  Measured 2026-12-07
+ * on the build of 621236ec, timing every canvas: the page opens in the seeded
+ * audio mode (orb A), switches to video for its placeholder agent "Hevolve"
+ * (prompt 54 has a teacher_avatar_id), and then either stays there (no orb at
+ * all) or goes back to audio when the local agent arrives, mounting a NEW orb
+ * canvas that is blank for its first 110-320 ms.  Meanwhile the biggest
+ * canvas is the 67 px orb in ProactiveConciergeCard.  So a read as soon as a
+ * canvas exists measured that small orb (CI 2026-12-02: "painted orb spans
+ * 70px of a 134px canvas") or the blank new one (CI 2026-12-04, run
+ * 47336156176: "nothing was painted").
+ *
+ * So: wait for Agent.js's opening hero to fade (the page has chosen its
+ * agent), choose Audio Only in the display-mode menu, and wait until the
+ * orb has painted a frame before anything is measured.
+ */
+const openInAudioMode = () => {
+  cy.get('#hero-section', {timeout: 20000}).should(($h) => {
+    const opacity = $h[0].ownerDocument.defaultView.getComputedStyle($h[0]).opacity;
+    expect(opacity, 'the opening hero has faded out').to.eq('0');
+  });
+  cy.get('select[aria-label="Display mode"]').select('audio');
+  cy.get('canvas', {timeout: 10000}).should(($c) => {
+    const el = largestCanvas($c);
+    const {width: w, height: h} = el;
+    const data = el.getContext('2d').getImageData(0, 0, w, h).data;
+    let any = false;
+    for (let i = 3; i < data.length && !any; i += 4) any = data[i] > 40;
+    expect(any, 'the orb has painted a frame').to.be.true;
+  });
+};
+
 describe('#592 voice orb fills the media column in landscape', () => {
   beforeEach(() => {
     stub();
@@ -112,15 +159,12 @@ describe('#592 voice orb fills the media column in landscape', () => {
   it('renders the orb canvas at a usable fraction of the viewport', () => {
     // The orb is a <canvas> inside the media column.
     cy.get('canvas', {timeout: 20000}).should('exist');
+    openInAudioMode();
     assertLiveBundle();
 
     cy.get('canvas').then(($c) => {
       // Pick the largest canvas — other canvases (charts) may exist.
-      let best = null;
-      $c.each((_i, el) => {
-        const r = el.getBoundingClientRect();
-        if (!best || r.width * r.height > best.width * best.height) best = r;
-      });
+      const best = largestCanvas($c).getBoundingClientRect();
 
       const report = {
         viewport: {w: W, h: H},
@@ -172,22 +216,22 @@ describe('#592 voice orb fills the media column in landscape', () => {
    * is never tainted.
    *
    * The ratio is deliberate rather than a pixel count: it must hold at any
-   * landscape size.  Pre-fix the lit extent was ~0.65 of the canvas
-   * (baseR = 0.25W => a circle half the canvas, plus the +70 glow); post-fix
-   * (fill = 0.38) it is ~0.91.  0.75 sits between the two, so this test is
-   * RED on the old build and GREEN on the new one.
+   * landscape size.  The resting orb is a circle of radius fill * W, so its
+   * lit extent is about 2 * fill of the canvas, plus the idle breathing.
+   * #617a first raised landscape to fill = 0.38 (~0.76 + breathing) and
+   * this bar was 0.75.  60c71c89 (2026-08-08) then set landscape to 0.30 on
+   * purpose -- 0.38 was reported too big -- (Demopage.js, the
+   * VoiceVisualizer `fill` prop: 0.25 portrait, 0.30 landscape), which
+   * paints ~0.60: CI measured 0.609.  The dot #617a was about is fill 0.25,
+   * ~0.50 plus at most ~7% breathing.  0.55 sits between the two.
    */
   it('#617a the painted orb — not just its canvas — fills the column', () => {
     cy.get('canvas', {timeout: 20000}).should('exist');
+    openInAudioMode();
     assertLiveBundle();
 
     cy.get('canvas').then(($c) => {
-      let el = null;
-      $c.each((_i, n) => {
-        const r = n.getBoundingClientRect();
-        if (!el || r.width * r.height >
-            el.getBoundingClientRect().width * el.getBoundingClientRect().height) el = n;
-      });
+      const el = largestCanvas($c);
 
       const w = el.width, h = el.height;          // backing store
       const ctx = el.getContext('2d');
@@ -221,7 +265,7 @@ describe('#592 voice orb fills the media column in landscape', () => {
           litW / w,
           `painted orb spans ${litW}px of a ${w}px canvas ` +
           `(${(100 * litW / w).toFixed(1)}%) — it must fill the canvas, not sit as a dot inside it`,
-        ).to.be.greaterThan(0.75);
+        ).to.be.greaterThan(0.55);
         // Still round: a non-square lit box means one axis got stretched.
         expect(
           litW / litH,

@@ -115,11 +115,8 @@ describe('Chat Agent Selection', () => {
     cy.intercept('GET', '**/getprompt_all/**', { statusCode: 200, body: [] }).as('cloudPublic');
     cy.intercept('GET', '**/getprompt/**', { statusCode: 200, body: [] }).as('cloudUser');
 
-    // Stub LLM status so setup card doesn't appear
-    cy.intercept('GET', '**/api/llm/status', {
-      statusCode: 200,
-      body: { available: true, model_name: 'qwen-2.5', setup_needed: false },
-    }).as('llmStatus');
+    // /api/llm/status (and its ?full=1 setup check) is answered by
+    // cy.openLocalChat, which every test here opens the chat with.
 
     // Stub bootstrap status
     cy.intercept('GET', '**/api/ai/bootstrap/status', {
@@ -138,6 +135,22 @@ describe('Chat Agent Selection', () => {
       statusCode: 200,
       body: { agents: [] },
     }).as('agentsSync');
+    // The live event stream is closed for every spec by cypress/support/e2e.js.
+  }
+
+  /** The active agent's name: the empty-chat heading (Demopage.js). */
+  function activeAgentHeading() {
+    return cy.get('h1', {timeout: 30000}).filter(':visible');
+  }
+
+  /**
+   * The /prompts agents are listed in the 'View All Agents' overlay
+   * (components/Agent/Agents.js, predefinedAgents = Demopage's allAgents).
+   * The sidebar's Recents is a fixed showcase list, not /prompts.
+   */
+  function openAllAgents() {
+    cy.contains('button', 'View All Agents', {timeout: 30000}).click({force: true});
+    cy.contains('h2', 'All Agents', {timeout: 30000}).should('be.visible');
   }
 
   // =========================================================================
@@ -146,64 +159,54 @@ describe('Chat Agent Selection', () => {
   describe('1. Default Agent on Fresh Load', () => {
     beforeEach(() => {
       stubApis();
-      // Clear any saved agent preference
-      localStorage.removeItem('active_agent_id');
-      localStorage.setItem('hart_sealed', 'true');
-      localStorage.setItem('hart_name', 'CypressTest');
-      localStorage.setItem('guest_mode', 'true');
-      localStorage.setItem('guest_user_id', 'cypress_user_001');
     });
 
     it('1.1 selects local_assistant as default when no saved preference', () => {
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
-      // The agent name "HART" (local_assistant) should appear in the page
-      cy.get('body').should(($body) => {
-        const text = $body.text();
-        expect(text).to.include('HART');
-      });
+      // The active agent's name heads the empty chat.  (A body-text match
+      // for 'HART' also hit the sidebar's 'Hear HART OS speak'.)
+      activeAgentHeading().should('contain.text', 'HART');
     });
 
     it('1.2 does not auto-select a user-created agent on fresh load', () => {
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
       // Should NOT show the created agent's name as the active/heading agent
       // The created agent name might appear in the sidebar list, so we check
       // the main chat area heading specifically
-      cy.get('body').then(($body) => {
-        const text = $body.text();
-        // HART should be present (default), and Science Tutor should NOT be the heading
-        expect(text).to.include('HART');
-      });
+      activeAgentHeading()
+        .should('contain.text', 'HART')
+        .and('not.contain.text', 'Science Tutor');
     });
 
     it('1.3 restores saved agent from localStorage if valid', () => {
       // Pre-set active_agent_id to the cloud agent
       localStorage.setItem('active_agent_id', '2');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
-      cy.get('body').should(($body) => {
-        const text = $body.text();
-        expect(text).to.include('Cloud GPT');
-      });
+      activeAgentHeading().should('contain.text', 'Cloud GPT');
     });
 
     it('1.4 clears invalid active_agent_id and falls back to default', () => {
       // Set a non-numeric agent ID which Demopage treats as invalid
       localStorage.setItem('active_agent_id', 'garbage_value');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
 
-      // Invalid ID should be cleared; page should show default agent
+      // The unknown id is dropped and the default agent chosen, and the
+      // default's id is saved in its place (Demopage.js fetchPrompts: the
+      // fallback writes active_agent_id, symmetric with a restore).
+      activeAgentHeading().should('contain.text', 'HART');
       cy.window().then((win) => {
-        expect(win.localStorage.getItem('active_agent_id')).to.be.null;
+        expect(win.localStorage.getItem('active_agent_id')).to.eq('1');
       });
     });
   });
@@ -214,61 +217,46 @@ describe('Chat Agent Selection', () => {
   describe('2. Switching Agents Updates Chat', () => {
     beforeEach(() => {
       stubApis();
-      localStorage.removeItem('active_agent_id');
-      localStorage.setItem('hart_sealed', 'true');
-      localStorage.setItem('hart_name', 'CypressTest');
-      localStorage.setItem('guest_mode', 'true');
-      localStorage.setItem('guest_user_id', 'cypress_user_001');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      // A returning guest's chat (support/e2e.js cy.openLocalChat).
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
     });
 
     it('2.1 clicking an agent in the sidebar updates the active agent', () => {
-      // Find and click on the "Cloud GPT" agent button/link in the sidebar
-      cy.contains('Cloud GPT', { timeout: 300000 }).click({ force: true });
-      cy.wait(1000);
+      openAllAgents();
+      cy.contains('.agent-card__name', 'Cloud GPT', { timeout: 30000 }).click({ force: true });
 
-      // After clicking, the active agent name should update in the UI
-      cy.get('body').should(($body) => {
-        const text = $body.text();
-        expect(text).to.include('Cloud GPT');
-      });
+      activeAgentHeading().should('contain.text', 'Cloud GPT');
     });
 
     it('2.2 switching agents persists active_agent_id to localStorage', () => {
-      cy.contains('Cloud GPT', { timeout: 300000 }).click({ force: true });
-      cy.wait(1000);
+      openAllAgents();
+      cy.contains('.agent-card__name', 'Cloud GPT', { timeout: 30000 }).click({ force: true });
 
-      cy.window().then((win) => {
-        const savedId = win.localStorage.getItem('active_agent_id');
-        expect(savedId).to.eq('2');
-      });
+      cy.window().its('localStorage').invoke('getItem', 'active_agent_id')
+        .should('eq', '2');
     });
 
     it('2.3 switching back to default agent works', () => {
       // First switch away
-      cy.contains('Cloud GPT', { timeout: 300000 }).click({ force: true });
-      cy.wait(500);
+      openAllAgents();
+      cy.contains('.agent-card__name', 'Cloud GPT', { timeout: 30000 }).click({ force: true });
+      activeAgentHeading().should('contain.text', 'Cloud GPT');
 
       // Then switch back to HART
-      cy.contains('HART', { timeout: 300000 }).first().click({ force: true });
-      cy.wait(1000);
+      openAllAgents();
+      cy.contains('.agent-card__name', /^HART$/, { timeout: 30000 })
+        .click({ force: true });
 
-      cy.get('body').should(($body) => {
-        const text = $body.text();
-        expect(text).to.include('HART');
-      });
+      activeAgentHeading().should('contain.text', 'HART');
     });
 
     it('2.4 switching to a created agent shows its name', () => {
-      cy.contains('Science Tutor', { timeout: 300000 }).click({ force: true });
-      cy.wait(1000);
+      openAllAgents();
+      cy.contains('.agent-card__name', 'Science Tutor', { timeout: 30000 }).click({ force: true });
 
-      cy.get('body').should(($body) => {
-        const text = $body.text();
-        expect(text).to.include('Science Tutor');
-      });
+      activeAgentHeading().should('contain.text', 'Science Tutor');
     });
   });
 
@@ -278,29 +266,28 @@ describe('Chat Agent Selection', () => {
   describe('3. Created Agents in Sidebar', () => {
     beforeEach(() => {
       stubApis();
-      localStorage.removeItem('active_agent_id');
-      localStorage.setItem('hart_sealed', 'true');
-      localStorage.setItem('hart_name', 'CypressTest');
-      localStorage.setItem('guest_mode', 'true');
-      localStorage.setItem('guest_user_id', 'cypress_user_001');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      // A returning guest's chat (support/e2e.js cy.openLocalChat).
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
     });
 
     it('3.1 user-created agents appear in the agent list', () => {
-      cy.contains('Science Tutor', { timeout: 300000 }).should('exist');
-      cy.contains('Music Composer', { timeout: 300000 }).should('exist');
+      openAllAgents();
+      cy.contains('Science Tutor', { timeout: 30000 }).should('exist');
+      cy.contains('Music Composer', { timeout: 30000 }).should('exist');
     });
 
     it('3.2 built-in agents appear in the agent list', () => {
-      cy.contains('HART', { timeout: 300000 }).should('exist');
-      cy.contains('Cloud GPT', { timeout: 300000 }).should('exist');
+      openAllAgents();
+      cy.contains('HART', { timeout: 30000 }).should('exist');
+      cy.contains('Cloud GPT', { timeout: 30000 }).should('exist');
     });
 
     it('3.3 total agent count matches fixture', () => {
-      // There should be at least 4 agents rendered somewhere on page
-      cy.get('body').then(($body) => {
+      openAllAgents();
+      cy.contains('4 agents').should('exist');
+      cy.get('.agents-page').then(($body) => {
         const text = $body.text();
         expect(text).to.include('HART');
         expect(text).to.include('Cloud GPT');
@@ -309,7 +296,11 @@ describe('Chat Agent Selection', () => {
       });
     });
 
-    it('3.4 agent list does not show inactive agents', () => {
+    it('3.4 agent list shows an agent that is still being created', () => {
+      // For an agent made on this node, HARTOS's /prompts sets is_active from
+      // its creation status (true only once creation is 'completed'); nothing
+      // between it and the All Agents list filters on it: an agent the
+      // person is still creating stays listed, so they can go back to it.
       const fixtureWithInactive = {
         ...promptsFixture,
         prompts: [
@@ -318,7 +309,7 @@ describe('Chat Agent Selection', () => {
             prompt_id: 999,
             id: 'inactive_agent',
             name: 'InactiveBot',
-            prompt: 'I should not appear.',
+            prompt: 'Still being created.',
             is_active: false,
             is_public: false,
             create_agent: true,
@@ -337,17 +328,14 @@ describe('Chat Agent Selection', () => {
         body: fixtureWithInactive,
       }).as('getPromptsInactive');
 
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPromptsInactive', { timeout: 300000 });
+      cy.openLocalChat();
+      cy.wait('@getPromptsInactive', { timeout: 30000 });
       cy.wait(3000);
 
-      // Active agents should be visible
-      cy.contains('HART', { timeout: 300000 }).should('exist');
-      // Inactive agent should not appear (backend filters, frontend also filters)
-      cy.get('body').then(($body) => {
-        const text = $body.text();
-        expect(text).to.not.include('InactiveBot');
-      });
+      // Every agent with a name is listed, active or not
+      openAllAgents();
+      cy.contains('Cloud GPT', { timeout: 30000 }).should('exist');
+      cy.get('.agents-page').should('contain', 'InactiveBot');
     });
   });
 
@@ -357,19 +345,16 @@ describe('Chat Agent Selection', () => {
   describe('4. Agent Capabilities', () => {
     beforeEach(() => {
       stubApis();
-      localStorage.removeItem('active_agent_id');
-      localStorage.setItem('hart_sealed', 'true');
-      localStorage.setItem('hart_name', 'CypressTest');
-      localStorage.setItem('guest_mode', 'true');
-      localStorage.setItem('guest_user_id', 'cypress_user_001');
-      cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-      cy.wait('@getPrompts', { timeout: 300000 });
+      // A returning guest's chat (support/e2e.js cy.openLocalChat).
+      cy.openLocalChat();
+      cy.wait('@getPrompts', { timeout: 30000 });
       cy.wait(3000);
     });
 
     it('4.1 agent type (local vs cloud) is distinguishable in the UI', () => {
       // Both local and cloud agents should render
-      cy.get('body').then(($body) => {
+      openAllAgents();
+      cy.get('.agents-page').then(($body) => {
         const text = $body.text();
         // At minimum the agent names are present — type is conveyed via
         // icon/badge/label next to each agent name
@@ -380,18 +365,18 @@ describe('Chat Agent Selection', () => {
 
     it('4.2 selecting a local agent sends agent_type "local" in chat payload', () => {
       // Ensure HART (local) is selected (default)
-      cy.get('textarea, input[type="text"]', { timeout: 300000 })
+      cy.get('textarea, input[type="text"]', { timeout: 30000 })
         .first()
         .type('hello{enter}', { force: true });
 
-      cy.wait('@postChat', { timeout: 300000 }).then((interception) => {
+      cy.wait('@postChat', { timeout: 30000 }).then((interception) => {
         expect(interception.request.body).to.have.property('agent_type', 'local');
         expect(interception.request.body).to.have.property('agent_id');
       });
     });
 
     it('4.3 /prompts response contains expected agent fields', () => {
-      cy.wait('@getPrompts', { timeout: 300000 }).then((interception) => {
+      cy.wait('@getPrompts', { timeout: 30000 }).then((interception) => {
         const agents = interception.response.body.prompts;
         agents.forEach((agent) => {
           expect(agent).to.have.property('prompt_id');
@@ -402,7 +387,7 @@ describe('Chat Agent Selection', () => {
     });
 
     it('4.4 chat textarea is available for interaction', () => {
-      cy.get('textarea, input[type="text"]', { timeout: 300000 })
+      cy.get('textarea, input[type="text"]', { timeout: 30000 })
         .first()
         .should('exist');
     });
