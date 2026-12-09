@@ -915,8 +915,10 @@ def vision_frame_ingest():
             return jsonify({'ok': False, 'error': 'frame_too_large',
                             'max_bytes': _MAX_FRAME_BYTES}), 413
     # Who sent it: this route, by the caller's address (the store keeps it
-    # beside the frame and the caption row carries it).
-    sender = f"http:{request.remote_addr or 'unknown'}"
+    # beside the frame and the caption row carries it), read by HARTOS's one
+    # client-address rule.
+    from core.auth_local import client_key
+    sender = f"http:{client_key() or 'unknown'}"
     if device_user is not None:
         # The phone's own key says which phone, written as the owner's
         # trusted-phones list shows it ('3f9a 1c02 77de b4e1'); its address
