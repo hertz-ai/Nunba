@@ -143,6 +143,10 @@ class TestTheReadsAreFresh:
                  for n in ast.walk(fn) if isinstance(n, ast.Call)]
         assert calls.count('fresh_free_vram_gb') >= 2, calls
         assert 'spawn_vram_delta_gb' in calls
+        # The before-read is also the baseline the room held for this start
+        # counts the load from (#215, HARTOS llm_reserve_gb): without it the
+        # 4B's load is held twice while it loads.
+        assert 'llm_spawn_began' in calls, calls
 
 
 class TestTheRecordIsKeyedByFile:
