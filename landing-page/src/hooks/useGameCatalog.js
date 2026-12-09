@@ -1,4 +1,5 @@
 import { TRIVIA_FALLBACK_QUESTIONS } from '../data/triviaFallbackQuestions';
+import {gameListFrom} from '../services/gameApiBody';
 import {gamesApi} from '../services/socialApi';
 
 import {useState, useEffect, useCallback, useRef, useMemo} from 'react';
@@ -361,13 +362,11 @@ export default function useGameCatalog(filters = {}) {
     setLoading(true);
     setError(null);
     try {
-      // gamesApi's client (services/axiosFactory) resolves to the response
-      // BODY, {success, data: [...], meta}.  This read `res.data?.data`,
-      // `.data` of the games array, so a backend catalog always looked
-      // empty and the hub showed LOCAL_CATALOG
-      // (__tests__/hooks/useGameCatalog.backend.test.js).
+      // __tests__/hooks/useGameCatalog.backend.test.js: a backend catalog
+      // looked empty, and the hub showed LOCAL_CATALOG, while this read the
+      // payload's own `.data`.
       const res = await gamesApi.catalog(stableFilters);
-      const data = Array.isArray(res?.data) ? res.data : [];
+      const data = gameListFrom(res);
       const meta = res?.meta || {};
       if (data.length > 0) {
         setGames(data);

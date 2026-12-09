@@ -16,6 +16,7 @@
  * Uses the existing 12-endpoint gamesApi + crossbar/SSE broadcast infrastructure.
  */
 
+import {gameSessionFrom} from '../../../../services/gameApiBody';
 import gameRealtimeService from '../../../../services/gameRealtimeService';
 import realtimeService from '../../../../services/realtimeService';
 import {gamesApi} from '../../../../services/socialApi';
@@ -23,19 +24,6 @@ import {gamesApi} from '../../../../services/socialApi';
 import {useState, useEffect, useRef, useCallback} from 'react';
 
 const POLL_INTERVAL = 3000; // Fallback polling when SSE/crossbar unavailable
-
-/**
- * The session in a create / join / quick-match answer, or null.
- *
- * gamesApi resolves to the response BODY ({success, data: {...session}},
- * services/axiosFactory).  These three calls used to test
- * `res.data?.success || res.data?.data`, fields of the session object, so a
- * room the backend created never left 'creating'
- * (__tests__/hooks/useMultiplayerSync.session.test.js).
- */
-function sessionFrom(res) {
-  return res?.success && res.data ? res.data : null;
-}
 
 /**
  * @param {Object} options
@@ -79,7 +67,7 @@ export default function useMultiplayerSync({
           context_type: 'kids_learning',
         });
 
-        const session = sessionFrom(res);
+        const session = gameSessionFrom(res);
         if (session?.id) {
           setSessionId(session.id);
           setIsHost(true);
@@ -105,7 +93,7 @@ export default function useMultiplayerSync({
 
       try {
         const res = await gamesApi.join(id);
-        const session = sessionFrom(res);
+        const session = gameSessionFrom(res);
         if (session) {
           setSessionId(id);
           setIsHost(false);
@@ -134,7 +122,7 @@ export default function useMultiplayerSync({
         game_config_id: gameConfigId,
       });
 
-      const session = sessionFrom(res);
+      const session = gameSessionFrom(res);
       if (session?.id) {
         setSessionId(session.id);
         setIsHost(session.is_host || false);
@@ -245,7 +233,7 @@ export default function useMultiplayerSync({
     if (!sessionId) return null;
     try {
       const res = await gamesApi.results(sessionId);
-      return res.data?.data || res.data;
+      return gameSessionFrom(res);
     } catch (err) {
       return null;
     }
@@ -326,7 +314,7 @@ export default function useMultiplayerSync({
     pollRef.current = setInterval(async () => {
       try {
         const res = await gamesApi.get(sessionId);
-        const session = res.data?.data || res.data;
+        const session = gameSessionFrom(res);
         if (session) {
           setParticipants(session.participants || []);
           if (session.status === 'active' && !gameStarted) {
