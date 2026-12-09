@@ -294,6 +294,57 @@ def _refuse_cross_origin(f):
     return decorated_function
 
 
+_page_check_unavailable_logged = False
+
+
+def _this_servers_page():
+    """HARTOS's core.auth_local.is_this_servers_page, imported rather than
+    copied, so "which page sent this request" has one home beside
+    is_safe_csrf_origin.  It wants a Host this port is served under (the
+    DNS-rebinding barrier) and, when the request names an Origin or Referer,
+    exactly this origin: scheme, host and port.  HARTOS's
+    is_safe_csrf_origin is not enough for a secret: it accepts any loopback
+    host on any port, and main.py's CORS handler echoes any
+    http://localhost:* origin with credentials, so a page another program
+    serves on this machine could read the reply (review of a9eca6f6,
+    measured).
+
+    Without HARTOS's check (an older HARTOS, or its core.serve missing),
+    every page is refused, logged once as _browser_origin_allowed does.  The
+    call is guarded as well as the import: is_this_servers_page imports
+    core.serve itself.
+    """
+    global _page_check_unavailable_logged
+    try:
+        from core.auth_local import is_this_servers_page
+        return is_this_servers_page()
+    except Exception as e:
+        if not _page_check_unavailable_logged:
+            _page_check_unavailable_logged = True
+            logging.getLogger(__name__).warning(
+                "HARTOS core.auth_local.is_this_servers_page unavailable (%s); "
+                "pages are refused by require_this_machines_page", e)
+        return False
+
+
+def require_this_machines_page(f):
+    """require_local_or_token, plus _this_servers_page: for a route that
+    hands this machine's secrets (the clipboard) to the page Nunba serves
+    and to nothing else.  A valid NUNBA_API_TOKEN skips the page check, as
+    in require_local_or_token_csrf_safe."""
+    @wraps(f)
+    def page_only(*args, **kwargs):
+        if _has_valid_token() or _this_servers_page():
+            return f(*args, **kwargs)
+        return jsonify({
+            'error': 'Forbidden',
+            'message': "Only this machine's Nunba page can read this",
+        }), 403
+    guarded = require_local_or_token(page_only)
+    guarded._this_machines_page_only = True
+    return guarded
+
+
 def require_local_or_token_csrf_safe(f):
     """require_local_or_token, plus a refusal for cross-origin browser requests.
 
