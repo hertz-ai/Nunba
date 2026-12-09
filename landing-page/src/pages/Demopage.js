@@ -3026,13 +3026,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             clearTimeout(timeout);
             startTypewriter();
           });
-          if (parsed.voiced === 'at_end') {
-            // #383 (live 12-08 19:53, a reply heard in two voices): HARTOS left this
-            // send to the turn's end, which says what still fits in one voice.  No clip
-            // of it comes under its own id, so the page shows it and never says it.
-            clearTimeout(timeout);
-            startTypewriter();
-          } else if (!parsed.voiced) {
+          if (!parsed.voiced) {
             speakHere();
           } else {
             // Its own pace now (#194, owner 12-08: "the typing was so fast"): until the
