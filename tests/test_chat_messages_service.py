@@ -35,7 +35,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def in_memory_db(monkeypatch):
+def in_memory_db(monkeypatch, tmp_path):
     """In-process SQLite backing + monkeypatched get_db that yields new
     sessions.  Each test starts with a fresh schema."""
     from sqlalchemy import create_engine
@@ -68,6 +68,18 @@ def in_memory_db(monkeypatch):
 
     def fake_get_db():
         return Session()
+
+    # The audit trail's writer thread must not touch this DB.  Every row
+    # persist() writes is queued for the trail, and its writer reads through
+    # get_db (the person's role, and with a desktop owner set the owner's
+    # consent grants), here this one shared connection.  A read that fails or
+    # just closes its session rolls back the test's own open transaction, and
+    # rows persist() wrote vanish (CI: 28 of 30 rows, persist() -> None).
+    # A trail that is never started, the seam HARTOS's own audit-trail tests
+    # use, keeps the writer off it and writes nothing to the real data dir.
+    from security import audit_trail
+    monkeypatch.setattr(audit_trail, '_trail', audit_trail.AuditTrail(
+        str(tmp_path / 'trail'), start=False, role_lookup=lambda uid: None))
 
     # Reload chat_messages so its lazy _MODELS_CACHE picks up fake.
     importlib.reload(cm)
