@@ -1517,9 +1517,8 @@ class LlamaConfig:
             diag['mmproj_available'] = self.installer.get_mmproj_path(best_preset) is not None
 
         # ── Compute-fit ↔ downloaded coherence ─────────────────────
-        # The compute-best model may not be on disk (install-time
-        # _select_model_for_compute fitted this box to the 0.8B, so only the
-        # 0.8B was downloaded).  Advertising / booting the bigger "best" would
+        # The compute-best model may not be on disk (only a smaller model was
+        # ever downloaded on this box).  Advertising / booting the bigger "best" would
         # (a) show the wrong model on the setup card and (b) let auto_load try
         # to start a model that isn't downloaded while a fitting one is.  Prefer
         # the largest DOWNLOADED model that fits — the SAME helper auto_setup
@@ -3613,6 +3612,13 @@ class LlamaConfig:
                 _vm_pre = self._get_vram_manager()
                 if _vm_pre and can_use_gpu:
                     _vram_before = fresh_free_vram_gb(_vm_pre)
+                    # The same reading is the baseline the room held for this
+                    # start counts the load from: what is on the card since is
+                    # this server's, not held a second time (#215, HARTOS
+                    # llm_reserve_gb).  An older manager without it holds the
+                    # whole room, as before.
+                    if hasattr(_vm_pre, 'llm_spawn_began'):
+                        _vm_pre.llm_spawn_began(_vram_before)
             except Exception as _pre_err:
                 logger.debug(f"pre-spawn VRAM read skipped: {_pre_err}")
 
