@@ -1,12 +1,13 @@
 """indicator_window_tkinter.py - Fixed version with proper state management
 
 NOTE: This module creates Tk windows, which on macOS MUST be on the main thread.
-Since pywebview owns the main thread in the Nunba desktop app, this module is
-skipped on macOS (guard in app.py). On Windows/Linux, Tk tolerates background
-thread creation.
+Since pywebview owns the main thread in the Nunba desktop app,
+initialize_indicator below builds nothing on macOS, for every caller. On
+Windows/Linux, Tk tolerates background thread creation.
 """
 import logging
 import os
+import sys
 import threading
 import time
 import tkinter as tk
@@ -987,6 +988,15 @@ def initialize_indicator(server_port=5000):
     loop, and callers wait on _window_ready.
     """
     global _window_thread
+    if sys.platform == 'darwin':
+        # Tk/NSWindow must be on the main thread on macOS, and this builds the
+        # ribbon on a background one: there Tk aborts the whole process (CI:
+        # "Fatal Python error: Aborted" in create_ribbon_tab).  The one macOS
+        # rule for every caller: app.py's initialize_indicator, main.py's
+        # initialize_indicator_window, toggle_indicator, the HARTOS show
+        # request.
+        logger.info("Ribbon indicator not built: Tk must run on the main thread on macOS")
+        return False
     try:
         with _init_lock:
             if _window_thread is None or not _window_thread.is_alive():
@@ -1052,7 +1062,14 @@ def toggle_indicator(show=True, server_port=5000, text=None):
 
     try:
         if _indicator_window is None:
+            if not show:
+                # Nothing is shown, so there is nothing to hide: do not build a
+                # Tk window just to hide it (GET /indicator/stop did, from a
+                # background thread).
+                return indicator_active
             initialize_indicator(server_port)  # returns once the ribbon exists
+            if _indicator_window is None:      # not built (macOS, or it failed)
+                return indicator_active
 
         if show and not indicator_active:
             _indicator_window.show()
