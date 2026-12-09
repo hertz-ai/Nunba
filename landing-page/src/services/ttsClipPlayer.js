@@ -76,6 +76,31 @@ const toldEarly = new Map(); // message id -> [tell, ...]
 let facePlaying = null;
 let stepRunning = null;
 let element = null;
+// The next clips the turn has waiting, fetched while the one before them plays (#213, owner
+// 12-08: the gap between pieces "shd not show as a blip or delay"): url -> a detached element
+// the page never plays, so the shared element finds the bytes already here.
+const FETCHED_AHEAD = 2;
+const fetchedAhead = new Map();
+
+/** Fetch the next FETCHED_AHEAD clips waiting; let go of any other. */
+function fetchAhead() {
+  const next = waiting.filter((w) => w.url).slice(0, FETCHED_AHEAD).map((w) => w.url);
+  [...fetchedAhead].forEach(([url, audio]) => {
+    if (next.includes(url)) return;
+    fetchedAhead.delete(url);
+    try { audio.removeAttribute('src'); } catch (e) { /* already gone */ }
+  });
+  if (typeof Audio === 'undefined') return;
+  next.forEach((url) => {
+    if (fetchedAhead.has(url)) return;
+    try {
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.src = url;
+      fetchedAhead.set(url, audio);
+    } catch (e) { /* no media here: the clip loads when it starts, as before */ }
+  });
+}
 
 function remember(marks, id, value = true) {
   if (!id) return;
@@ -127,6 +152,7 @@ function speakingNow(el) {
 
 function runNext(el) {
   const next = waiting.shift();
+  fetchAhead();
   if (!next) return;
   if (next.run) {
     runStep(el, next);
@@ -216,6 +242,7 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
   const turn = turnIdOf(id);
   if (turn && turn === lastClip.turn && speakingNow(el)) {
     waiting.push({ url, hooks, turn, id });
+    fetchAhead();
     return 'queued';
   }
   // Another turn's clip replaces what was left of the last one; the same
@@ -225,6 +252,7 @@ export function playTtsClip(el, url, hooks = {}, now = Date.now()) {
     waiting = [];
     facePlaying = null;
     stepRunning = null;
+    fetchAhead();
   }
   start(el, url, hooks, turn, now, id);
   return 'played';
@@ -254,6 +282,7 @@ export function queueForTurn(el, requestId, run, place) {
     waiting = [];
     facePlaying = null;
     stepRunning = null;
+    fetchAhead();
   }
   runStep(el, step);
   return 'ran';
@@ -308,6 +337,7 @@ export function cutSpeakingTurn() {
   waiting = [];
   facePlaying = null;
   stepRunning = null;
+  fetchAhead();
   if (element && typeof element.onended === 'function') element.onended();
 }
 
@@ -428,6 +458,7 @@ export function _resetTtsClipPlayer() {
   facePlaying = null;
   stepRunning = null;
   element = null;
+  fetchedAhead.clear();
 }
 
 export default playTtsClip;

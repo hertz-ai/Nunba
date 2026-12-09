@@ -31,8 +31,8 @@ const IDLE = '/avatar/idle/7.mp4';
 
 function page(liveAvatarRef) {
   const calls = {videoUrl: [], playing: []};
-  const el = {src: 'blob:face-1', loads: 0, load() { this.loads += 1; },
-    addEventListener() {}, play() { return Promise.resolve(); }};
+  const el = {src: 'blob:face-1', loads: 0, plays: 0, load() { this.loads += 1; },
+    addEventListener() {}, play() { this.plays += 1; return Promise.resolve(); }};
   const scope = {
     logger: {log() {}},
     audioUrl: null,
@@ -72,8 +72,8 @@ describe("a face's end hands the element to the turn's next face", () => {
     el.src = new URL(IDLE, window.location.href).href;
     handleMediaEnded({target: el});
     jest.advanceTimersByTime(250);
-    expect(el.loads).toBe(1);
-    expect(el.src).toBe(IDLE);
+    expect(el.plays).toBe(1); // restarted in place (#222)
+    expect(el.loads).toBe(0);
     expect(calls.playing).toEqual([]); // the reply under way is not ended by the idle clip
   });
 
@@ -100,13 +100,44 @@ describe("the idle clip's own loop end is not the end of a reply", () => {
     handleMediaEnded({target: el});
     expect(calls.playing).toEqual([]);
     jest.advanceTimersByTime(250);
-    expect(el.loads).toBe(1);
+    expect(el.plays).toBe(1);
   });
 
   it("a reply's own end still ends the reply", () => {
     const {handleMediaEnded, el, calls} = page({current: null});
     handleMediaEnded({target: el}); // el.src is the reply's face stream
     expect(calls.playing).toEqual([false]);
+  });
+});
+
+// #222, owner 8 Dec on build #37: the idle clip showed no picture for a moment at each restart.
+// Its end ran the reply-end path: 200 ms on its last frame, then src set and load(), which empties
+// the element until the clip can play again.  The idle clip's own end now plays it again in place:
+// play() on an ended clip starts it from frame 0 with its last frame still on screen, and fires
+// 'play' (applyIdleSound's loop-start rule, #126).
+describe('#222 the idle clip loops with no blank moment', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('its own end plays it again at once: no reload, no new link, no wait', () => {
+    const {handleMediaEnded, el, calls} = page({current: null});
+    el.src = new URL(IDLE, window.location.href).href;
+    handleMediaEnded({target: el});
+    expect(el.plays).toBe(1); // at once, not after 200 ms
+    jest.advanceTimersByTime(1000);
+    expect(el.loads).toBe(0);
+    expect(el.plays).toBe(1);
+    expect(el.src).toBe(new URL(IDLE, window.location.href).href);
+    expect(calls.videoUrl).toEqual([]);
+  });
+
+  it("a reply clip's end still brings the idle clip back by its link", () => {
+    const {handleMediaEnded, el, calls} = page({current: null});
+    handleMediaEnded({target: el}); // el.src is the reply's clip
+    jest.advanceTimersByTime(250);
+    expect(calls.videoUrl).toEqual([IDLE]);
+    expect(el.src).toBe(IDLE);
+    expect(el.loads).toBe(1);
   });
 });
 

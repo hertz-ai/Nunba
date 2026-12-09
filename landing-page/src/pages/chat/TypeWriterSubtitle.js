@@ -6,6 +6,19 @@ import React, {useState, useRef, useEffect, useCallback} from 'react';
 // sets the typing speed.
 const TICK_MS = 50;
 
+/**
+ * Where the words one clip of a reply says end in the reply's text (#194), looked for from
+ * ``from`` on: the index after them, or null when they are not there (that clip then moves
+ * nothing).  A clip carries at most the first 200 characters of its sentence (HARTOS sends them with
+ * the clip), so a longer sentence ends where those do and the next clip lets the line go on.
+ */
+export function typedThroughWords(text, words, from = 0) {
+  const said = typeof words === 'string' ? words.trim() : '';
+  if (!text || !said) return null;
+  const at = text.indexOf(said.slice(0, 24), Math.max(0, from));
+  return at < 0 ? null : Math.min(text.length, at + said.length);
+}
+
 const TypeWriterForSubtitle = ({
   text,
   duration,
@@ -14,6 +27,10 @@ const TypeWriterForSubtitle = ({
   onComplete,
   audioPosition, // ms — current playback position (audio-driven mode)
   audioDuration, // ms — total audio duration (audio-driven mode)
+  // How much of the line may show now (#194, owner 9 Dec: "the typing follows each voice piece
+  // and pauses with it"): the end of the sentence the voice is saying.  The clock types to it and
+  // waits there.  null or undefined: the whole line.
+  upTo,
 }) => {
   const [displayText, setDisplayText] = useState('');
   const charIndexRef = useRef(0);
@@ -72,6 +89,10 @@ const TypeWriterForSubtitle = ({
 
     stopAnimation();
 
+    // Where it may type to now (upTo); at or past it, it waits for the next hold.
+    const end = upTo == null ? text.length : Math.max(0, Math.min(text.length, upTo));
+    if (charIndexRef.current >= end) return;
+
     const charDelay = Math.max(1, (duration * 1000) / text.length);
     // Resume from the current index (a duration refinement mid-line keeps the
     // characters already shown instead of blanking the subtitle).
@@ -79,7 +100,7 @@ const TypeWriterForSubtitle = ({
 
     intervalRef.current = setInterval(() => {
       const idx = Math.min(
-        text.length,
+        end,
         Math.floor((Date.now() - started) / charDelay),
       );
       if (idx > charIndexRef.current) {
@@ -90,9 +111,11 @@ const TypeWriterForSubtitle = ({
         stopAnimation();
         hasCompletedRef.current = true;
         onComplete?.();
+      } else if (idx >= end) {
+        stopAnimation();
       }
     }, Math.min(charDelay, TICK_MS));
-  }, [text, duration, isIdle, shouldStart, onComplete, stopAnimation]);
+  }, [text, duration, isIdle, shouldStart, onComplete, stopAnimation, upTo]);
 
   useEffect(() => {
     // Skip the clock mode when audio-driven

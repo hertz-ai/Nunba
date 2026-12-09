@@ -271,6 +271,8 @@ const ChatMessageList = ({
   currentThinkingId,
   animatingMessageIndex,
   duration,
+  // How far the voiced reply being said may type now, {text, upTo} (Demopage typeWithClip, #194).
+  typingHold = null,
   isTextMode,
   videoUrl,
   idleVideoUrl,
@@ -807,6 +809,8 @@ const ChatMessageList = ({
                           text={message.content}
                           duration={duration}
                           isIdle={isIdleVideo(videoUrl)}
+                          upTo={typingHold && typingHold.text === message.content
+                            ? typingHold.upTo : undefined}
                         />
                       ) : (
                         <div>

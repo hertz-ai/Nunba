@@ -101,6 +101,7 @@ import AgentSidebar from './chat/AgentSidebar';
 import PdfViewer from './chat/PdfViewer';
 import ChatInputBar from './chat/ChatInputBar';
 import ChatMessageList, {drawnAbove} from './chat/ChatMessageList';
+import {typedThroughWords} from './chat/TypeWriterSubtitle';
 import LlmUpgradeCard from './chat/LlmUpgradeCard';
 import {pollBootstrapStatus, withSetupProgress} from './chat/SetupProgressCard';
 import ProactiveConciergeCard from '../components/chat/ProactiveConciergeCard';
@@ -457,6 +458,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     if (isRequestInFlight) setLatestThinkingText('');
   }, [isRequestInFlight]);
   const [agentRetryTrigger, setAgentRetryTrigger] = useState(0); // increment to retrigger fetchPrompts
+  // #230: set with a retrigger that only refreshes the list and the open agent's record.
+  const agentListOnlyRef = useRef(false);
   const [showAgentMentionList, setShowAgentMentionList] = useState(false);
   const [mentionFilter, setMentionFilter] = useState('');
   const [secretRequest, setSecretRequest] = useState(null);
@@ -960,6 +963,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // First, so the face's stop below runs nothing more of the cut message
     // (rv_a36d F3; review of c5756875 #1/#2).
     cutSpeakingTurn();
+    typeWithVoice(null, null); // #194: the cut line types on by its clock
     stopLiveAvatar();
     if (tts.isSpeaking) {
       tts.stop();
@@ -1482,7 +1486,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   }, [currentAgent?.teacher_avatar_id, agentData?.teacher_avatar_id, ttsEnabled]);
 
   useEffect(() => {
-    if (agentData) {
+    const listOnly = agentListOnlyRef.current && Boolean(currentAgentRef.current);
+    agentListOnlyRef.current = false;
+    if (agentData && !listOnly) {
       setCurrentAgent(agentData);
     }
 
@@ -1505,6 +1511,32 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           allAgents = localAgents;
         } catch (localError) {
           console.warn('Local backend not available:', localError.message);
+        }
+
+        // #230: a re-read asked for while an agent is open (All Agents opened, or its face still
+        // waiting for its idle clip) refreshes the list and the open agent's own record, then stops:
+        // it never chooses an agent again, so a chat in hand or a creation in progress stays as it
+        // is.  A listed empty value never erases a known one (the #199 rule of the sync merge below).
+        // Live on #37, 9 Dec: an idle clip made at 01:10 never reached the page open since before it.
+        if (listOnly) {
+          if (allAgents.length > 0) {
+            const listed = (a) => allAgents.find((r) => agentKey(r) === agentKey(a));
+            const held = (row) => Object.fromEntries(
+              Object.entries(row).filter(([, v]) => v !== '' && v != null));
+            // A synced record newer than the listing keeps its own values (the sync rule below);
+            // the listing still brings its idle clip, which only it carries (review rv_page_NO F1).
+            const merged = (a) => {
+              const row = held(listed(a));
+              if (!(a._isSynced && (a.updated_at || '') > (listed(a).updated_at || ''))) return {...a, ...row};
+              return row.fillers ? {...row, ...a, fillers: row.fillers} : {...row, ...a};
+            };
+            setAllAgents((prev) => [
+              ...prev.map((a) => (listed(a) ? merged(a) : a)),
+              ...allAgents.filter((r) => !prev.some((a) => agentKey(a) === agentKey(r))),
+            ]);
+            setCurrentAgent((prev) => (prev && listed(prev) ? merged(prev) : prev));
+          }
+          return;
         }
 
         // Local /prompts already merges HARTOS + cloud agents — no separate cloud call needed
@@ -1998,7 +2030,37 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         messageCount: kept.length,
         messages: kept,
       };
-      localStorage.setItem(storageKey, JSON.stringify(chatData));
+      const value = JSON.stringify(chatData);
+      try {
+        localStorage.setItem(storageKey, value);
+      } catch (error) {
+        // #205: the page's localStorage was full (measured 9 Dec on #37: 10,484,252 of
+        // 10,485,760 bytes), so every save that grew a chat threw here and the chat was
+        // lost (agent 359's 8 Dec stories; 362, 364 and 365 never stored).  Setup cards are
+        // system state, never an agent's conversation (isSetupCard), and the live ones ride
+        // along on screen (isGlobalSetupCard): the other agents' stored copies give theirs
+        // up, then this save is tried once more.
+        if (error?.name !== 'QuotaExceededError') throw error;
+        const prefix = getChatStorageKey('');
+        for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+          const key = localStorage.key(i);
+          if (key && key !== storageKey && key.startsWith(prefix)) {
+            let other = null;
+            try {
+              other = JSON.parse(localStorage.getItem(key));
+            } catch (parseError) {
+              if (!(parseError instanceof SyntaxError)) throw parseError;
+            }
+            const list = Array.isArray(other) ? other : other?.messages;
+            if (Array.isArray(list) && list.some(isSetupCard)) {
+              const conversation = list.filter((m) => !isSetupCard(m));
+              localStorage.setItem(key, JSON.stringify(Array.isArray(other) ? conversation
+                : {...other, messageCount: conversation.length, messages: conversation}));
+            }
+          }
+        }
+        localStorage.setItem(storageKey, value);
+      }
       logger.log(`Saved ${kept.length} messages for agent ${promptId}`);
     } catch (error) {
       console.error('Failed to save messages to localStorage:', error);
@@ -2192,6 +2254,28 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openedAgentKey, openedAgentHasFace]);
 
+  // #230: the list is read again (the list-only read in fetchPrompts) when All Agents opens, so an
+  // agent built since shows (Face Test Kept, built 01:24 on #37, was missing), and every minute while
+  // the open agent has a face but no idle clip yet: HARTOS makes the clip in the background while
+  // nobody is at the desk, and tells no page (Face Test Cut kept the orb at 01:29, her clip made at
+  // 01:10).  A failed clip link counts as a clip here, so it is never retried every minute.
+  useEffect(() => {
+    if (showAgentsOverlay && allAgents.length > 0) {
+      agentListOnlyRef.current = true;
+      setAgentRetryTrigger((n) => n + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAgentsOverlay]);
+  useEffect(() => {
+    if (!openedAgentHasFace || idleLinkOf(currentAgent) || allAgents.length === 0) return undefined;
+    const wait = setTimeout(() => {
+      agentListOnlyRef.current = true;
+      setAgentRetryTrigger((n) => n + 1);
+    }, 60000);
+    return () => clearTimeout(wait);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openedAgentKey, openedAgentHasFace, openedIdleLink, agentRetryTrigger]);
+
   // Legacy toggle for mobile (cycles: audio → video → text → audio)
   const toggleTextMode = () => {
     const cycle = { audio: 'video', video: 'text', text: 'audio' };
@@ -2326,6 +2410,37 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     }
   };
 
+  // #194 (owner 9 Dec: "the typing follows each voice piece and pauses with it"): how far the
+  // voiced reply being said may type now, {text, upTo}; null lets the line type by its clock.
+  const [typingHold, setTypingHold] = useState(null);
+  const voiceTypingRef = useRef({text: null, requestId: null, from: 0});
+  // A reply HARTOS says itself comes: its typing follows its clips (typeWithClip).  Until the
+  // first one starts it types by its clock, as before.  With no reply (null): a barge-in or a lost
+  // connection, so the line being said types on by its clock.
+  const typeWithVoice = (requestId, text) => {
+    voiceTypingRef.current = {text, requestId, from: 0};
+    setTypingHold(null);
+  };
+  // A clip of that reply starts: the line types to the end of the words the clip says and waits
+  // there for the reply's next part, however long it takes.  HARTOS gives every part one outcome,
+  // its clip or a tell the page says it itself, with no clock (hart_intelligence_entry _not_said;
+  // live 12-03 sentences took 5.5 s and 12.4 s).  Its last clip, a clip that cannot play and a part
+  // the page says itself (``settled``) let the line type on by its clock, so it is never left
+  // short.  A clip of another message, or one whose words are not in the line, changes nothing.
+  const typeWithClip = (data, settled = false) => {
+    const voice = voiceTypingRef.current;
+    if (!data || !voice.text || data.request_id !== voice.requestId) return;
+    if (settled || data.sentence_final) {
+      setTypingHold(null);
+      return;
+    }
+    const upTo = typedThroughWords(voice.text, Array.isArray(data.text) ? data.text[0] : data.text,
+      voice.from);
+    if (upTo == null) return;
+    voice.from = upTo;
+    setTypingHold({text: voice.text, upTo});
+  };
+
   // THE TTS player for this page.  A clip arrives over SSE ('tts' listener) and
   // over WAMP (handleDataReceived); both call this, which skips a clip for a
   // superseded request and loads the shared element at most once per clip
@@ -2373,11 +2488,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // changes (#193; owner 11-30 "play audio visualiser ... until a video frame arrives";
         // Android 1709a76c7 + d3e196d07).  Only the panel: the person's mode stays.
         setVideoUrl((v) => (v === idleVideoUrlRef.current ? null : v));
+        typeWithClip(data); // #194: its line types to the end of these words
       },
       onEnd: () => setIsPlayingResponse(false),
       onError: (err) => {
         console.error('[TTS] Play FAILED:', err && err.message);
         setIsPlayingResponse(false);
+        typeWithClip(data, true); // #194: a voice that cannot be heard holds no line back
         const resumeAudio = () => {
           el.play().catch(() => {});
           document.removeEventListener('click', resumeAudio);
@@ -2402,6 +2519,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   const replyFacesRef = useRef(new Map());
   const idleVideoUrlRef = useRef(null);
   useEffect(() => { idleVideoUrlRef.current = idleVideoUrl; }, [idleVideoUrl]);
+  // #229: a face's first frame plays (the face layer's onPlaying, both layouts).  Only now does a
+  // panel with no clip (a voice-only reply's orb, #193; a pushed reply with no clip) get the open
+  // agent's idle clip back under the face, so the orb shows while the face buffers, not a black
+  // panel (2.1 s and 3.6 s on #37, 8-9 Dec), and the face's end still fades onto the clip (#185).
+  const faceSeen = () => {
+    setLiveFace(faceShown);
+    if (mediaModeRef.current === 'video') setVideoUrl((v) => v || idleVideoUrlRef.current);
+  };
   // One spoken message's face: starts the live stream in the agent's <video>, or,
   // when no stream can start, plays the message's audio in its place.
   const startFace = useCallback((data, stream) => {
@@ -2438,10 +2563,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     liveAvatarRef.current = live;
     setIsPlayingResponse(true);
     // Its own layer, see-through until its first frame plays: the idle clip keeps playing under
-    // it, so the wait for the first frames is never a blank (#129).
-    // A panel left with no clip (a voice-only reply's orb, #193; a pushed reply with no clip) gets
-    // the open agent's idle clip back under the face, so the face's end fades onto it (#185).
-    if (mediaModeRef.current === 'video') setVideoUrl((v) => v || idleVideoUrlRef.current);
+    // it, so the wait for the first frames is never a blank (#129).  A panel with no clip keeps the
+    // orb until that first frame (faceSeen, #229).
     setLiveFace({url: live.url, shown: false});
     // The element must take the stream soon; if it never does, the message is heard.
     setTimeout(() => {
@@ -3030,14 +3153,18 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             speakHere();
           } else {
             // Its own pace now (#194, owner 12-08: "the typing was so fast"): until the
-            // race it typed at the duration an earlier reply left.
+            // race it typed at the duration an earlier reply left.  It waits for each
+            // piece of its voice (owner 9 Dec, typeWithClip).
+            typeWithVoice(parsed.request_id, extractedText);
             startTypewriter();
             // What the page says of it takes its place in the turn: while an earlier
             // message of the turn is still being said it waits, so it never cuts that
             // clip (rv_voice R3-2).
+            // What the page says itself types on by its clock (#194).
+            const typeByClock = () => typeWithClip({request_id: parsed.request_id}, true);
             awaitVoice(getTtsAudioElement(), parsed.request_id, {
-              sayAll: speakHere,
-              say: (words) => tts.speak(words),
+              sayAll: () => { typeByClock(); return speakHere(); },
+              say: (words) => { typeByClock(); return tts.speak(words); },
             });
           }
         }
@@ -3398,7 +3525,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // voiced message's clips: the page says it (ttsClipPlayer.awaitVoice).
     const unsubVoiceFailed = realtimeService.on('voice_failed', (data) => voiceFailed(getTtsAudioElement(), data));
     const unsubDropped = realtimeService.on('disconnected', (state) => {
-      if (!state || !state.connected) clipsUnreachable(getTtsAudioElement());
+      if (!state || !state.connected) {
+        clipsUnreachable(getTtsAudioElement());
+        typeWithVoice(null, null); // #194: no clip may come, so the line types on by its clock
+      }
     });
 
     // Setup progress — TTS engine install, model downloads.
@@ -3678,6 +3808,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       const ended = e && e.target;
       const idleLooped = Boolean(ended)
         && sameMediaUrl(ended.currentSrc || ended.src, idleVideoUrlRef.current);
+      // #222: the idle clip's own end plays it again in place.  The reload below (src + load())
+      // emptied the panel for a moment at every loop (owner, 8 Dec, build #37); play() on an
+      // ended clip starts it from frame 0 with its last frame still on screen, and fires 'play'
+      // (applyIdleSound's loop-start rule).
+      if (idleLooped && mediaMode === 'video') {
+        Promise.resolve(ended.play()).catch((err) => console.warn('Idle video play failed:', err));
+        return;
+      }
       if (!idleLooped) {
         setIsPlayingResponse(false);
         setAnimatingMessageIndex(null);
@@ -6087,17 +6225,19 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           video silently hid the VoiceVisualizer.  Now
                           videoUrl is only consulted INSIDE the video
                           branch as the data to render. */}
-                      {mediaMode === 'video' && (videoUrl || liveFace) ? (
+                      {mediaMode === 'video' && (videoUrl || liveFace?.shown) ? (
                         <>
                         {videoUrl && (
                         <video
                           src={videoUrl}
                           width={getVideoWidthforMobile()}
                           onLoadedMetadata={handleLoadedMetadata}
+                          // #179 (Hevolve 723cc97): the cap keeps the whole clip above the 11rem
+                          // on a short landscape screen; a tall one never reaches it.
                           className={`${
                             window.innerWidth <= 768
                               ? 'absolute top-0 '
-                              : 'absolute bottom-44 right-5 '
+                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] '
                           } object-contain rounded-lg animate-fade-in`}
                           autoPlay
                           ref={videoRef}
@@ -6108,27 +6248,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           onEnded={handleMediaEnded}
                           onError={handleVideoError}
                         />
-                        )}
-                        {liveFace && (
-                          /* The reply's face (#129): its own layer over the idle clip, in the same
-                             box; utils/liveAvatar owns its play, sound and end.  It fades in at its
-                             first frame and out at its end, so no switch is a cut or a gap. */
-                          <video
-                            ref={liveVideoRef}
-                            src={liveFace.url}
-                            width={getVideoWidthforMobile()}
-                            className={`${
-                              window.innerWidth <= 768
-                                ? 'absolute top-0 '
-                                : 'absolute bottom-44 right-5 '
-                            } object-contain rounded-lg transition-opacity duration-300 ${
-                              liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
-                            playsInline
-                            controlsList="nodownload noplaybackrate"
-                            controls={false}
-                            onPlaying={() => setLiveFace(faceShown)}
-                            onTransitionEnd={() => setLiveFace(faceFaded)}
-                          />
                         )}
                         </>
                       ) : mediaMode === 'video' ? (
@@ -6294,6 +6413,30 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           </div>
                         </>
                       ) : null}
+                      {/* #229: the face layer beside the branches, not in one: it keeps its element
+                          while the panel goes from the orb to the face, and the orb shows under it
+                          until its first frame (it was a black panel for 2.1-3.6 s on #37).
+                          The reply's face (#129): its own layer over the idle clip, in the same
+                          box; utils/liveAvatar owns its play, sound and end.  It fades in at its
+                          first frame and out at its end, so no switch is a cut or a gap. */}
+                      {mediaMode === 'video' && liveFace && (
+                        <video
+                          ref={liveVideoRef}
+                          src={liveFace.url}
+                          width={getVideoWidthforMobile()}
+                          className={`${
+                            window.innerWidth <= 768
+                              ? 'absolute top-0 '
+                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] '
+                          } object-contain rounded-lg transition-opacity duration-300 ${
+                            liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
+                          playsInline
+                          controlsList="nodownload noplaybackrate"
+                          controls={false}
+                          onPlaying={faceSeen}
+                          onTransitionEnd={() => setLiveFace(faceFaded)}
+                        />
+                      )}
                     </>
                   ) : (
                     <div
@@ -6301,8 +6444,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                         window.innerWidth <= 768 ? 'h-full' : 'h-[85vh]'
                       } w-full flex flex-col items-center justify-between gap-4`}
                     >
-                      <>
-                        {(videoUrl || liveFace) ? (
+                      {/* #142: the upload layout in video mode is the idle clip or the voice orb,
+                          never nothing (owner 12-04); as in the main layout (#229), the face layer
+                          sits beside the branches and the orb shows under it until its first frame. */}
+                      {(videoUrl || liveFace || audioUrl || mediaMode === 'video') && (
+                      <div className="w-full relative">
+                        {(videoUrl || liveFace?.shown) ? (
                           <div className="w-full relative">
                             {videoUrl && (
                             <video
@@ -6324,26 +6471,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                               onEnded={handleMediaEnded}
                               onError={handleVideoError}
                             />
-                            )}
-                            {liveFace && (
-                              /* The reply's face over the idle clip (#129), in the same box. */
-                              <video
-                                ref={liveVideoRef}
-                                src={liveFace.url}
-                                width={getVideoWidthforMobile()}
-                                height="auto"
-                                className={`${videoUrl ? 'absolute inset-0 ' : ''}${
-                                  window.innerWidth <= 768
-                                    ? 'h-[15vh]'
-                                    : 'h-[40vh]'
-                                } w-full object-contain rounded-lg transition-opacity duration-300 ${
-                                  liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
-                                playsInline
-                                controlsList="nodownload noplaybackrate"
-                                controls={false}
-                                onPlaying={() => setLiveFace(faceShown)}
-                                onTransitionEnd={() => setLiveFace(faceFaded)}
-                              />
                             )}
                           </div>
                         ) : audioUrl ? (
@@ -6368,8 +6495,42 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                               />
                             </div>
                           </div>
+                        ) : mediaMode === 'video' ? (
+                          <div
+                            className={`${
+                              window.innerWidth <= 768 ? 'h-[15vh]' : 'h-[40vh]'
+                            } w-full flex justify-center items-center`}
+                          >
+                            <VoiceVisualizer
+                              audioRef={audioRef}
+                              isActive={isPlayingResponse || tts.isSpeaking}
+                              canvasMax="100%"
+                            />
+                          </div>
                         ) : null}
-                      </>
+                        {liveFace && (
+                          /* The reply's face (#129): over the idle clip or the orb, in the same
+                             box, until its first frame; alone once shown with no clip under it. */
+                          <video
+                            ref={liveVideoRef}
+                            src={liveFace.url}
+                            width={getVideoWidthforMobile()}
+                            height="auto"
+                            className={`${(videoUrl || !liveFace.shown) ? 'absolute inset-0 ' : ''}${
+                              window.innerWidth <= 768
+                                ? 'h-[15vh]'
+                                : 'h-[40vh]'
+                            } w-full object-contain rounded-lg transition-opacity duration-300 ${
+                              liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
+                            playsInline
+                            controlsList="nodownload noplaybackrate"
+                            controls={false}
+                            onPlaying={faceSeen}
+                            onTransitionEnd={() => setLiveFace(faceFaded)}
+                          />
+                        )}
+                      </div>
+                      )}
 
                       <PdfViewer
                         uploadedImage={uploadedImage}
@@ -6688,6 +6849,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   currentThinkingId={currentThinkingId}
                   animatingMessageIndex={animatingMessageIndex}
                   duration={duration}
+                  typingHold={typingHold}
                   isTextMode={isTextMode}
                   videoUrl={liveFace ? liveFace.url : videoUrl}
                   idleVideoUrl={idleVideoUrl}

@@ -82,6 +82,8 @@ function page({currentTurn, element, setDuration = () => {}}) {
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
     setDuration,
+    typeWithVoice: () => {}, // #194: its typing follows its clips (demopageTypingFollowsTheVoice)
+    typeWithClip: () => {},
     setWaitingText: () => {},
     setLoading: () => {},
     setIsRequestInFlight: () => {},

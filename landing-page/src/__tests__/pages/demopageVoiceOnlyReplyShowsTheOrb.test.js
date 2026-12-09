@@ -28,7 +28,7 @@ import path from 'path';
 import {agentKey} from '../../utils/agentMediaMode';
 import {idleLinkOf} from '../../utils/idleFace';
 import {agentPath} from '../../utils/agentSlug';
-import {replyFace, replySeconds, sentencesFrom, faceHidden} from '../../utils/liveAvatar';
+import {replyFace, replySeconds, sentencesFrom, faceHidden, faceShown} from '../../utils/liveAvatar';
 
 // CRLF read as LF: a Windows checkout must not hide the markers.
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')
@@ -74,6 +74,8 @@ const PLAYER = `${cut('  const playPushedTts = useCallback((data, {startAt} = {}
   }, []);`;
 const FACE = `${cut('  const startFace = useCallback((data, stream) => {', '\n  }, [playPushedTts]);')}
   }, [playPushedTts]);`;
+// The face layer's first frame (#229: the idle clip goes back under the face here, not at its start).
+const FACE_SEEN = `${cut('  const faceSeen = () => {', '\n  };')}\n  };`;
 
 // The page's panel with the page's own TTS player (playPushedTts) and face starter (startFace), each
 // run as written with the real clip player and guards.  The person's mode is never switched: any
@@ -112,6 +114,7 @@ function desktopPanel({mediaMode = 'video', videoUrl = IDLE, idle = IDLE, speake
     setIsPlayingResponse: () => {},
     setVideoUrl: (u) => { p.videoUrl = typeof u === 'function' ? u(p.videoUrl) : u; },
     idleVideoUrlRef: {current: idle},
+    typeWithClip: () => {}, // #194: the typing follows the clips (demopageTypingFollowsTheVoice)
     mediaModeRef: {current: mediaMode},
     setMediaMode: noModeSwitch,
     changeMediaMode: noModeSwitch,
@@ -136,6 +139,12 @@ function desktopPanel({mediaMode = 'video', videoUrl = IDLE, idle = IDLE, speake
   p.voiceEnds = () => el.onended && el.onended();
   // A reply with its face: the face starts on its own layer (#129).
   p.face = (stream = '/face/1') => startFace({request_id: p.turn, video_seconds: 3}, stream);
+  // Its first frame plays on the layer (the layer's onPlaying).
+  p.firstFrame = run(`${FACE_SEEN}\nreturn faceSeen;`, {
+    setLiveFace: (f) => { p.liveFace = typeof f === 'function' ? f(p.liveFace) : f; },
+    setVideoUrl: scope.setVideoUrl, mediaModeRef: scope.mediaModeRef,
+    idleVideoUrlRef: scope.idleVideoUrlRef, faceShown,
+  });
   p.shows = () => shows(p);
   return p;
 }
@@ -161,6 +170,10 @@ describe('#193 a voice-only reply in video mode shows the voice orb until a vide
     expect(p.shows()).toBe('orb');
     p.face();
     expect(p.liveFace).toEqual({url: 'blob:/face/1', shown: false});
+    // #229: the orb stays while the face buffers (it was a black panel for 2.1-3.6 s on #37).
+    expect(p.videoUrl).toBeNull();
+    expect(p.shows()).toBe('orb');
+    p.firstFrame();
     expect(p.videoUrl).toBe(IDLE); // the idle clip under the face's layer (#129)
     expect(p.shows()).toBe('video');
   });
@@ -214,6 +227,8 @@ describe("#185 a face puts the open agent's idle clip back on a panel with none"
   it('a face on an empty panel (a pushed reply with no clip) gets the idle clip under it', () => {
     const p = desktopPanel({videoUrl: ''});
     p.face();
+    expect(p.shows()).toBe('orb'); // #229: while the face buffers
+    p.firstFrame();
     expect(p.videoUrl).toBe(IDLE);
     // Its end fades the layer out (faceHidden), onto the idle clip, not the orb.
     p.liveFace = faceHidden(p.liveFace, p.liveFace.url);
@@ -225,24 +240,29 @@ describe("#185 a face puts the open agent's idle clip back on a panel with none"
   it('a face over the idle clip leaves it as it is (#129: never reloaded)', () => {
     const p = desktopPanel();
     p.face();
+    expect(p.shows()).toBe('video');
+    p.firstFrame();
     expect(p.videoUrl).toBe(IDLE);
   });
 
   it("a reply's own clip on the panel is not replaced", () => {
     const p = desktopPanel({videoUrl: 'https://cdn.example/reply-7.mp4'});
     p.face();
+    p.firstFrame();
     expect(p.videoUrl).toBe('https://cdn.example/reply-7.mp4');
   });
 
   it('voice mode gets no clip', () => {
     const p = desktopPanel({mediaMode: 'audio', videoUrl: null});
     p.face();
+    p.firstFrame();
     expect(p.videoUrl).toBeNull();
   });
 
   it('an agent with no idle clip, or one whose link failed (cleared, not retried), keeps the orb', () => {
     const p = desktopPanel({videoUrl: null, idle: null});
     p.face();
+    p.firstFrame();
     expect(p.videoUrl).toBeFalsy();
   });
 });

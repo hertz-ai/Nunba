@@ -367,7 +367,11 @@ const AgentSidebar = ({
       {isOpen && (
         <div className="absolute left-0 w-full h-screen bg-gray-900 transition-all duration-300 p-2 z-50">
           <div className="flex justify-between items-center mb-1">
-            <h1 className="text-2xl font-semibold text-white">Nunba</h1>
+            {/* #38: the agent in front under the title, as in the wide sidebar */}
+            <div className="flex flex-col items-start min-w-0">
+              <h1 className="text-2xl font-semibold text-white">Nunba</h1>
+              <CurrentAgentBadge agent={currentAgent} persona={currentPersona} onOpen={onOpenAgent} />
+            </div>
             <button onClick={() => setIsOpen(false)} className="btn-feedback text-white">
               <X className="w-6 h-6" />
             </button>

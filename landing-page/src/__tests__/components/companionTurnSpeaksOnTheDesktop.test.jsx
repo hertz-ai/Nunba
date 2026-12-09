@@ -97,6 +97,7 @@ function desktopWindow() {
     // A voice with no face takes the idle clip off the panel (#193): the page's onStart reads these.
     setVideoUrl: () => {},
     idleVideoUrlRef: {current: null},
+    typeWithClip: () => {}, // #194: the typing follows the clips (demopageTypingFollowsTheVoice)
   };
   const names = bindable(scope);
   // eslint-disable-next-line no-new-func
