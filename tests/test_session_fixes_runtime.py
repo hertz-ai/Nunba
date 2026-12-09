@@ -272,43 +272,10 @@ class TestE_Resilience:
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestF_Vision:
-    def test_f5_wizard_adds_qwen08b(self, tmp_path, monkeypatch):
-        """F5: setup fetches the 0.8B (captions and draft) after the main
-        model, as the 0.8B preset in llama.llama_installer.MODEL_PRESETS,
-        the one place its repo and file are written.  This test used to grep
-        ai_installer.py for the repo name; the step now names the preset, so
-        the grep went red, and it never saw that the step imported
-        llama_installer as a top-level module, which the repo keeps only as
-        llama.llama_installer."""
-        import desktop.ai_installer as ai
-        import llama.llama_installer as li
-
-        asked = []
-
-        class _Installer:
-            def __init__(self, install_dir, models_dir):
-                pass
-
-            def find_llama_server(self):
-                return 'llama-server'
-
-            def download_model(self, preset, progress_callback=None):
-                asked.append(preset.display_name)
-                return True
-
-        monkeypatch.setattr(li, 'LlamaInstaller', _Installer)
-        monkeypatch.setattr(ai, 'detect_gpu',
-                            lambda: {'available': False, 'vram_gb': 0})
-        setup = ai.AIInstaller(base_dir=str(tmp_path),
-                               progress_callback=lambda message, pct: None)
-        p08 = next(p for p in li.MODEL_PRESETS if '0.8B' in p.display_name)
-        main = next(p for p in li.MODEL_PRESETS if p is not p08)
-        monkeypatch.setattr(setup, '_select_model_for_compute', lambda: main)
-
-        ok, message = setup.install_llama()
-
-        assert ok, message
-        assert asked == [main.display_name, p08.display_name]
+    # F5 (the setup wizard fetched the 0.8B itself) was withdrawn on
+    # purpose: the wizard installs through the app's first-run setup, and
+    # the 0.8B arrives when the caption server first starts, as after any
+    # install (tests/test_the_setup_wizard_installs_the_configured_model.py).
 
     def test_f1_qwen08b_is_available_file_aware(self, tmp_path, monkeypatch):
         """is_available() is True when the 0.8B's weights are in Nunba's

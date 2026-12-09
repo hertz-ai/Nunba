@@ -182,8 +182,6 @@ class ModelPreset:
 #
 #   llama_config   preset.size_mb <= diag['compute_budget_mb']
 #                  where budget_mb = int(free_vram * 1024)            -> MiB
-#   ai_installer   p.size_mb <= budget_mb
-#                  where budget_mb = (vram - 1.5) * 1024              -> MiB
 #   main/catalog   size_mb / 1024.0, compared against a free_gb that is
 #                  nvidia-smi MiB / 1024, i.e. GiB                    -> MiB
 #   get_model_path size_mb * 1024 * 1024 for expected bytes           -> MiB
