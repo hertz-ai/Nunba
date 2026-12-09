@@ -705,21 +705,15 @@ class AIInstaller:
         if not skip_llama and not force_reinstall and not skip_endpoint_scan:
             self._report_progress("Scanning for existing AI endpoints...", 5)
             try:
-                from llama.llama_config import LlamaConfig, scan_existing_llm_endpoints, scan_openai_compatible_ports
+                from llama.llama_config import adopt_existing_llm
 
-                # A local llama-server binary means the scan can only find
-                # Nunba's OWN server, and adopting that as "external"
-                # (use_external_llm=True) suppresses the local install.
-                # initialize_llama_on_first_run checks for the binary before
-                # it scans for the same reason.
-                local_server = self._llama_installer().find_llama_server()
+                # The one "is there an LLM here already" order, shared with
+                # initialize_llama_on_first_run: a local llama-server binary
+                # means no scan (it could only find Nunba's own server), else
+                # a found endpoint is adopted and saved as external.
+                local_server, existing = adopt_existing_llm(self._llama_installer())
                 if local_server:
-                    existing = None
                     logger.info(f"Local llama-server at {local_server}: endpoint scan skipped")
-                else:
-                    existing = scan_existing_llm_endpoints()
-                    if not existing:
-                        existing = scan_openai_compatible_ports()
 
                 if existing:
                     self._report_progress(f"Found existing AI: {existing['name']}", 10)
@@ -729,12 +723,6 @@ class AIInstaller:
                         "message": f"Using existing LLM: {existing['name']} at {existing['base_url']}",
                         "skipped": True
                     }
-
-                    # Save to config
-                    config = LlamaConfig()
-                    config.config["external_llm_endpoint"] = existing
-                    config.config["use_external_llm"] = True
-                    config._save_config()
 
                     skip_llama = True  # Skip llama installation
                     self._report_progress(f"Will use {existing['name']} for AI chat", 45)

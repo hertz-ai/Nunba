@@ -124,6 +124,37 @@ def populate_tts_engines(catalog: ModelCatalog) -> int:
     return 0
 
 
+def _apply_acestep_surface(catalog: ModelCatalog) -> bool:
+    """Put Nunba's user-facing surface on HARTOS's audio_gen-acestep row.
+
+    HARTOS registers that row (media_agent.populate_audiogen_catalog, or its
+    fallback in ModelCatalog._populate_audiogen_models) with
+    tags=['local', 'audio_gen'], supports_cpu False for 6 GB VRAM and
+    idle_timeout_s=600.  Nunba is the shell that shows these models to
+    people, so it owns three fields, written through the catalog's one
+    amendment API (ModelCatalog.override: its lock, dirty flag and log),
+    never by setting the entry's attributes:
+
+    * tags: HARTOS's own kept, plus 'local', 'music', 'generative';
+    * supports_cpu=True: acestep degrades to CPU through torch_to_cpu offload;
+    * idle_timeout_s=300: the 5-minute eviction Nunba gives media-gen models
+      (600 s keeps it resident too long on a low-VRAM desk).
+
+    Returns override's answer: False when the row is not there.
+    """
+    # Named ``existing``: the drift guard in tests/test_catalog_populators.py
+    # flags ``existing.X = ...`` assignments on that name.
+    existing = catalog.get('audio_gen-acestep')
+    if existing is None:
+        return False
+    tags = list(existing.tags or [])
+    for tag in ('local', 'music', 'generative'):
+        if tag not in tags:
+            tags.append(tag)
+    return catalog.override('audio_gen-acestep', tags=tags,
+                            supports_cpu=True, idle_timeout_s=300)
+
+
 def populate_media_gen(catalog: ModelCatalog) -> int:
     """Register music (ACE Step 1.5) and video (LTX2) generation models."""
     added = 0
@@ -160,35 +191,7 @@ def populate_media_gen(catalog: ModelCatalog) -> int:
         ), persist=False)
         added += 1
     else:
-        # HARTOS's fallback populator (model_catalog.py:660) registers
-        # audio_gen-acestep with a narrower surface:
-        #   tags=['local', 'audio_gen']                (no music/generative)
-        #   supports_cpu = (vram < 5)  →  False for 6.0GB VRAM
-        #   idle_timeout_s = 600
-        # Nunba is the desktop shell that surfaces these models to end
-        # users, so the user-facing surface is OWNED here. Merge the
-        # Nunba-canonical values onto the existing entry via the catalog's
-        # single-writer override() API (task #330) — direct ``_existing.X
-        # = Y`` mutation would bypass the catalog lock + dirty flag + log
-        # and create a parallel write path into a shared mutable.
-        _tags = list(_existing.tags or [])
-        for _t in ('local', 'music', 'generative'):
-            if _t not in _tags:
-                _tags.append(_t)
-        catalog.override(
-            'audio_gen-acestep',
-            # tags preserve whatever HARTOS added (e.g. capabilities flags
-            # aren't touched — tags is the only collection we amend).
-            tags=_tags,
-            # supports_cpu=True → acestep can degrade to CPU via torch_to_cpu
-            # offload; HARTOS's heuristic `vram<5` is too strict for our use
-            # case (we explicitly set supports_cpu_offload=True).
-            supports_cpu=True,
-            # idle_timeout_s=300 → matches the 5-minute eviction budget Nunba
-            # docs advertise for media-gen models; HARTOS's 600s is an LLM
-            # default that leaves acestep resident too long on low-VRAM desks.
-            idle_timeout_s=300,
-        )
+        _apply_acestep_surface(catalog)
 
     if not catalog.already_registered('video_gen-ltx2'):
         catalog.register(ModelEntry(
@@ -244,8 +247,8 @@ def _enforce_nunba_business_rules(catalog: ModelCatalog) -> None:
 
     Two of them, behind one entry-count guard:
 
-    * Re-apply Nunba's media-gen overrides (populate_media_gen), which a
-      HARTOS built-in undoes on a fresh catalog; see the comment below.
+    * Nunba's surface on audio_gen-acestep (_apply_acestep_surface), which
+      a HARTOS built-in replaces on a fresh catalog; see the comment below.
     * Tag every entry 'local'.  HARTOS is upstream; its populators (e.g.
       MakeItTalk TTS, the 11 sherpa/faster-whisper STT variants) don't know
       Nunba's local-first tagging convention.  We normalise in a single
@@ -262,18 +265,14 @@ def _enforce_nunba_business_rules(catalog: ModelCatalog) -> None:
         version = len(catalog.list_all())
     if version == _business_rules_enforced_at:
         return
-    # populate_media_gen again, now that HARTOS's built-ins have run.  App
-    # populators run FIRST in populate_from_subsystems, and on a fresh
-    # catalogue HARTOS's _populate_audiogen_models then deletes every
-    # audio_gen-* row without capabilities -- the one Nunba just registered
-    # -- and registers its own narrower audio_gen-acestep.  Measured on an
-    # empty NUNBA_DATA_DIR: first boot tags ['local', 'audio_gen'], second
-    # boot adds 'music'/'generative' through populate_media_gen's override
-    # branch.  This run takes that branch on the first boot too.
-    # TODO(remove when HARTOS's _populate_audiogen_models skips the ids an
-    # app populator claimed in the same run, self._claimed_this_run): then
-    # Nunba's row survives the first boot and this second run is redundant.
-    populate_media_gen(catalog)
+    # After HARTOS's built-ins: app populators run FIRST in
+    # populate_from_subsystems, and on a fresh catalogue HARTOS's
+    # _populate_audiogen_models then deletes every audio_gen-* row without
+    # capabilities -- the one populate_media_gen just registered -- and
+    # registers its own narrower audio_gen-acestep.  Measured on an empty
+    # NUNBA_DATA_DIR: the first boot tagged it ['local', 'audio_gen'] only.
+    # Amending HARTOS's row here is the one place that holds on every boot.
+    _apply_acestep_surface(catalog)
     for entry in catalog.list_all():
         tags = list(entry.tags or [])
         if 'local' not in tags:

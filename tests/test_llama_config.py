@@ -12,6 +12,7 @@ Covers:
 - check_server_type (mocked HTTP responses)
 - chat_completion (mocked requests)
 - scan_existing_llm_endpoints / scan_openai_compatible_ports
+- adopt_existing_llm (binary first, else scan, then adopt)
 - ServerType enum values
 """
 import json
@@ -1098,3 +1099,93 @@ class TestFirstRunSurvivesBinaryDiscovery:
             'installation been onboarded?". Only a real user action — '
             'auto_setup() via main.py:1929, or the wizard at app.py:3888 — '
             'may clear it.')
+
+
+class TestAdoptExistingLlm:
+    """llama_config.adopt_existing_llm: the one "is there an LLM here already"
+    order, for initialize_llama_on_first_run and
+    desktop.ai_installer.AIInstaller.install_all (review of #86: install_all
+    kept its own copy of it)."""
+
+    ENDPOINT = {'name': 'Ollama', 'base_url': 'http://127.0.0.1:11434',
+                'type': 'ollama'}
+
+    @staticmethod
+    def _scans(monkeypatch, native=None, ports=None):
+        import llama.llama_config as lc
+        calls = []
+
+        def _native(*a, **k):
+            calls.append('native')
+            return native
+
+        def _ports(*a, **k):
+            calls.append('ports')
+            return ports
+        monkeypatch.setattr(lc, 'scan_existing_llm_endpoints', _native)
+        monkeypatch.setattr(lc, 'scan_openai_compatible_ports', _ports)
+        return calls
+
+    def test_a_local_binary_means_no_scan(
+            self, tmp_config_dir, monkeypatch, mock_installer):
+        import llama.llama_config as lc
+        calls = self._scans(monkeypatch, native=self.ENDPOINT)
+        mock_installer.find_llama_server.return_value = 'llama-server.exe'
+        cfg = lc.LlamaConfig(config_dir=tmp_config_dir)
+        on_scan = MagicMock()
+
+        assert lc.adopt_existing_llm(mock_installer, cfg, on_scan=on_scan) == (
+            'llama-server.exe', None)
+        assert calls == []
+        on_scan.assert_not_called()
+        assert not lc.LlamaConfig(config_dir=tmp_config_dir).config.get('use_external_llm')
+
+    def test_a_native_endpoint_is_adopted(
+            self, tmp_config_dir, monkeypatch, mock_installer):
+        import llama.llama_config as lc
+        calls = self._scans(monkeypatch, native=self.ENDPOINT)
+        cfg = lc.LlamaConfig(config_dir=tmp_config_dir)
+        on_scan = MagicMock()
+
+        assert lc.adopt_existing_llm(mock_installer, cfg, on_scan=on_scan) == (
+            None, self.ENDPOINT)
+        assert calls == ['native']
+        on_scan.assert_called_once_with()
+        saved = lc.LlamaConfig(config_dir=tmp_config_dir)
+        assert saved.config.get('use_external_llm') is True
+        assert saved.config.get('external_llm_endpoint') == self.ENDPOINT
+        assert saved.is_first_run() is True
+
+    def test_the_openai_compatible_ports_are_tried_next(
+            self, tmp_config_dir, monkeypatch, mock_installer):
+        import llama.llama_config as lc
+        calls = self._scans(monkeypatch, native=None, ports=self.ENDPOINT)
+        cfg = lc.LlamaConfig(config_dir=tmp_config_dir)
+
+        assert lc.adopt_existing_llm(mock_installer, cfg) == (None, self.ENDPOINT)
+        assert calls == ['native', 'ports']
+        assert lc.LlamaConfig(config_dir=tmp_config_dir).config.get(
+            'external_llm_endpoint') == self.ENDPOINT
+
+    def test_nothing_found_saves_nothing(
+            self, tmp_config_dir, monkeypatch, mock_installer):
+        import llama.llama_config as lc
+        self._scans(monkeypatch)
+        cfg = lc.LlamaConfig(config_dir=tmp_config_dir)
+        cfg._save_config = MagicMock()
+
+        assert lc.adopt_existing_llm(mock_installer, cfg) == (None, None)
+        cfg._save_config.assert_not_called()
+
+    def test_without_a_config_a_fresh_one_is_saved(
+            self, tmp_config_dir, monkeypatch, mock_installer):
+        """install_all passes no config: the endpoint is saved where
+        LlamaConfig() saves."""
+        import llama.llama_config as lc
+        self._scans(monkeypatch, native=self.ENDPOINT)
+        _Orig = lc.LlamaConfig
+        monkeypatch.setattr(lc, 'LlamaConfig',
+                            lambda *a, **k: _Orig(config_dir=tmp_config_dir))
+
+        assert lc.adopt_existing_llm(mock_installer) == (None, self.ENDPOINT)
+        assert _Orig(config_dir=tmp_config_dir).config.get('use_external_llm') is True

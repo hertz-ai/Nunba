@@ -1,9 +1,9 @@
 """indicator_window_tkinter.py - Fixed version with proper state management
 
 NOTE: This module creates Tk windows, which on macOS MUST be on the main thread.
-Since pywebview owns the main thread in the Nunba desktop app, this module is
-skipped on macOS (guard in app.py). On Windows/Linux, Tk tolerates background
-thread creation.
+Since pywebview owns the main thread in the Nunba desktop app,
+initialize_indicator below builds nothing on macOS, for every caller. On
+Windows/Linux, Tk tolerates background thread creation.
 """
 import logging
 import os
@@ -991,10 +991,10 @@ def initialize_indicator(server_port=5000):
     if sys.platform == 'darwin':
         # Tk/NSWindow must be on the main thread on macOS, and this builds the
         # ribbon on a background one: there Tk aborts the whole process (CI:
-        # "Fatal Python error: Aborted" in create_ribbon_tab).  main.py's
-        # initialize_indicator_window already skips macOS for the same reason;
-        # this keeps every other caller (toggle_indicator, the HARTOS show
-        # request) from bypassing that.
+        # "Fatal Python error: Aborted" in create_ribbon_tab).  The one macOS
+        # rule for every caller: app.py's initialize_indicator, main.py's
+        # initialize_indicator_window, toggle_indicator, the HARTOS show
+        # request.
         logger.info("Ribbon indicator not built: Tk must run on the main thread on macOS")
         return False
     try:
