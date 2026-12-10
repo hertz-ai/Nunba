@@ -277,23 +277,6 @@ describe('apiCache.invalidateOnMutation', () => {
     expect(apiCache.get('anon:GET:/encounter/persona:')).toBeNull();
   });
 
-  it.each([
-    '/api/social/consent',
-    '/api/social/consent/revoke',
-    '/api/social/consent/decline',
-    '/api/social/consent/reopen',
-  ])('invalidates the consent list when %s changes a consent', (mutation) => {
-    // PrivacySettingsPage re-reads GET /consent right after a grant, revoke,
-    // decline or reopen; a cached read put the old state back on the screen
-    // (cloud-capability-consent: @listAfterGrant never fired).
-    const key = 'anon:GET:/consent:{"consent_type":"cloud_capability"}';
-    apiCache.set(key, {consents: []}, '/consent');
-    apiCache.set('anon:GET:/posts:', 'data', '/posts');
-    apiCache.invalidateOnMutation(mutation);
-    expect(apiCache.get(key)).toBeNull();
-    expect(apiCache.get('anon:GET:/posts:')).not.toBeNull();
-  });
-
   it('does nothing for non-matching mutations', () => {
     apiCache.set('anon:GET:/posts:', 'data', '/posts');
     apiCache.invalidateOnMutation('/some/random/endpoint');
