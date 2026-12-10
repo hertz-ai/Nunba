@@ -275,6 +275,52 @@ def test_greeting_lang_fallback_to_english():
     assert result.phrase == GREETINGS[GREETING_FALLBACK_LANG]
 
 
+# ── Without soundfile, a WAV is measured from its own header ─────────────
+# _measure_duration used to fall back to bytes / (2 x 22050) whenever
+# soundfile did not import, so a 16 kHz voice (mms_tts) was read short:
+# 0.5 s of audio came out 0.36 s and failed the 0.5 s gate (ubuntu CI on
+# #92, test_the_first_reply_in_an_agents_language_finds_its_voice_warm).
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def no_soundfile(monkeypatch):
+    """soundfile does not import, as on a box without it."""
+    monkeypatch.setitem(sys.modules, 'soundfile', None)
+
+
+@pytest.mark.parametrize('rate', [16000, 22050, 24000])
+def test_a_wav_is_measured_from_its_header_without_soundfile(no_soundfile, tmp_path, rate):
+    from tts.tts_handshake import _measure_duration
+    path = str(tmp_path / 'half_second.wav')
+    _write_valid_wav(path, n_samples=rate // 2, rate=rate)
+    assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(0.5)
+
+
+def test_a_file_that_is_not_a_wav_still_gets_the_byte_estimate(no_soundfile, tmp_path):
+    from tts.tts_handshake import _measure_duration
+    path = str(tmp_path / 'not_a_wav.bin')
+    with open(path, 'wb') as f:
+        f.write(b'\x00' * (44 + 2 * 22050))
+    assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(1.0)
+
+
+def test_a_16khz_voice_passes_the_handshake_without_soundfile(no_soundfile, monkeypatch):
+    from tts import tts_handshake
+
+    class _SixteenKhzEngine(_ValidWavEngine):
+        def synthesize(self, text, output_path, language=None, **kwargs):
+            _write_valid_wav(output_path, n_samples=9000, rate=16000)  # 0.56 s
+            return output_path
+
+    monkeypatch.setattr(tts_handshake, '_cache', {})
+    result = tts_handshake.run_handshake(_SixteenKhzEngine(), 'fake_16k', lang='en',
+                                         timeout_s=5, broadcast=False, play_audio=False)
+    assert result.ok is True, result.err
+    assert result.duration_s == pytest.approx(0.5625)
+
+
 if __name__ == '__main__':
     test_empty_bytes_fails_handshake()
     test_short_bytes_fails_handshake()
