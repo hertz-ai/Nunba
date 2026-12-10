@@ -80,7 +80,9 @@ function _getUserScope() {
     const token = localStorage.getItem('access_token');
     if (!token) return 'anon';
     // Use first 8 chars of JWT payload hash as user scope (fast, no PII)
-    const payload = token.split('.')[1] || '';
+    // A Hevolve login is opaque (no dots): hash the whole token, or every
+    // cloud account shares one scope and is served the last one's data (#254).
+    const payload = token.split('.')[1] || token;
     let hash = 0;
     for (let i = 0; i < payload.length; i++) {
       hash = ((hash << 5) - hash + payload.charCodeAt(i)) | 0;

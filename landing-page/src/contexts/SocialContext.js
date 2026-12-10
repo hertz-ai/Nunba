@@ -22,6 +22,7 @@ import React, {
   useEffect,
   useCallback,
   useMemo,
+  useRef,
 } from 'react';
 
 const SocialContext = createContext();
@@ -266,6 +267,19 @@ export function SocialProvider({children}) {
       setLoading(false);
     }
   }, [fetchProfile, fetchResonance, fetchOnboarding, fetchUnread]);
+
+  // #254: the profile above is asked once, when the app opens, so a sign-in
+  // or a second sign-in on the chat page (no reload) left the Feed naming the
+  // account of that moment while the chat named the new one (owner 10 Dec).
+  // When the session's signed-in cloud account changes, ask again.
+  const _cloudAccount = _authSession.status === 'cloud'
+    ? String(_authSession.identity.user_id) : '';
+  const _profileAskedFor = useRef(_cloudAccount);
+  useEffect(() => {
+    if (_profileAskedFor.current === _cloudAccount) return;
+    _profileAskedFor.current = _cloudAccount; // '' after a sign-out
+    if (_cloudAccount) fetchProfile();
+  }, [_cloudAccount, fetchProfile]);
 
   const logout = useCallback(() => {
     localStorage.removeItem('access_token');
