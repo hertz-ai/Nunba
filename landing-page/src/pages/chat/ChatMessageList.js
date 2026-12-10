@@ -277,6 +277,8 @@ const ChatMessageList = ({
   duration,
   // How far the voiced reply being said may type now, {text, upTo} (Demopage typeWithClip, #194).
   typingHold = null,
+  // The typed line grew (#258): Demopage's chat follows it down when the reader is at the end.
+  onTyped,
   isTextMode,
   videoUrl,
   idleVideoUrl,
@@ -819,6 +821,7 @@ const ChatMessageList = ({
                             && !(typingHold && typingHold.text === message.content)}
                           upTo={typingHold && typingHold.text === message.content
                             ? typingHold.upTo : undefined}
+                          onGrow={onTyped}
                         />
                       ) : (
                         <div>

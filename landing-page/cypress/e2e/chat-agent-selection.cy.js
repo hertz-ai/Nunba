@@ -480,6 +480,12 @@ describe('Chat Agent Selection', () => {
       win.localStorage.setItem('nunba_speech_consent', 'granted');
       win.localStorage.setItem('tts_enabled', on ? 'true' : 'false');
     };
+    // The page's live link to HARTOS is up (realtimeService.connected), as on the desktop: HARTOS
+    // then says the answer and the page waits for its clips (#206 speak-guard; with no link the
+    // page says it itself and it types by its clock).  Only the edge is faked: the getter.
+    const liveLink = (win) => {
+      Object.defineProperty(win.__realtimeService, 'connected', {get: () => true, configurable: true});
+    };
     // Every animation frame: the newest agent row's text and the shared voice element's state.
     const sampleFrames = (win, key) => {
       const doc = win.document;
@@ -606,30 +612,57 @@ describe('Chat Agent Selection', () => {
       });
     });
 
-    it('5.3 #194: a voiced answer types on with its voice, never drawn whole at once', () => {
-      // 21 words: the page's clock types it over max(2, 21 / 2.5) = 8.4 s until a clip comes.
+    // Walk W40 on build #40 (10 Dec): in all three replies the answer typed by its clock from the
+    // /chat answer, 3-13 s before its voice.  It waits at its start until its first clip plays.
+    // Red on df771ab1: its first words show before any clip was pushed.
+    it('5.3 #194: a voiced answer waits for its voice, then types with it, never drawn whole at once', () => {
       const ANSWER = 'Rainbows form when sunlight enters raindrops, bends, reflects inside each '
         + 'drop, and splits into seven colours that we see across the sky.';
+      let turnId = null;
       cy.intercept('POST', '**/chat', (req) => {
         chats.push(req.body);
+        turnId = req.body.request_id;
         req.reply({statusCode: 200, body: {text: ANSWER, source: 'local', success: true}});
       }).as('voiced');
+      cy.intercept('GET', '**/cy-fixture/clip-194.wav*', {fixture: 'silence-194.wav,null',
+        headers: {'content-type': 'audio/wav', 'cache-control': 'no-store'}}).as('clip');
       // Speaker on: HARTOS says the answer (rv_194c N1: with it off the answer shows whole, 5.5).
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
         onBeforeLoad: withSpeaker('audio', true)});
       cy.wait('@getPrompts', {timeout: 300000});
       cy.wait(3000);
+      cy.window().then((win) => {
+        liveLink(win);
+        sampleFrames(win, '__cy194wait');
+      });
 
       send('tell me about rainbows');
       cy.wait('@voiced', {timeout: 60000});
-      // Live on #38 (Quick Lesson, 17:41) the answer was drawn whole 6 s before its voice:
-      // here its first words show while the rest is still to come.
-      cy.get('body', {timeout: 6000}).should(($b) => {
-        const t = $b.find('.animate-slide-in-left').text();
-        expect(t).to.include('Rainbows');
-        expect(t).not.to.include(ANSWER);
+      cy.wait(2500); // its voice is still being made (a cold voice took 15 s on the walk)
+      cy.window().then((win) => {
+        win.__cy194wait.dispatchAt = win.performance.now();
+        // Its one clip, as HARTOS sends it under the turn's own id (msg_id: realtimeService dedup).
+        win.__realtimeService._dispatchSocialPayload({
+          action: 'TTS', request_id: turnId, prompt_id: agentA.prompt_id, msg_id: `${turnId}:0:final`,
+          text: [ANSWER], sentence_index: 0, sentence_final: true,
+          generated_audio_url: '/cy-fixture/clip-194.wav?s=0',
+        });
       });
-      cy.get('.animate-slide-in-left', {timeout: 30000}).should('contain.text', ANSWER);
+      cy.wait('@clip', {timeout: 20000});
+      cy.get('.animate-slide-in-left', {timeout: 30000}).last().should('contain.text', ANSWER);
+      cy.window().then((win) => {
+        const s = win.__cy194wait;
+        const first = s.findIndex((x) => x.typed.includes('Rainb'));
+        expect(first, 'a frame with its first words').to.be.at.least(0);
+        expect(s[first].t, 'its first words came after its clip was pushed (ms)')
+          .to.be.greaterThan(s.dispatchAt);
+        const voice = s.findIndex((x) => x.playing && x.src.includes('clip-194'));
+        expect(voice, 'a frame with its clip playing').to.be.at.least(0);
+        expect(first, 'frame of its first words vs frame its clip first plays').to.be.at.least(voice);
+        // Never drawn whole at once: frames with it part-typed.
+        expect(s.filter((x) => x.typed.includes('Rainb') && !x.typed.includes(ANSWER)).length,
+          'frames with the answer part-typed').to.be.at.least(1);
+      });
     });
 
     // #194 on the #39 walk (Quick Lesson, Video Mode, 10 Dec): the answer ran ahead of its face and
@@ -688,6 +721,7 @@ describe('Chat Agent Selection', () => {
           win.localStorage.setItem('active_agent_id', String(agentFace.prompt_id));
         }});
         cy.wait('@facePrompts', {timeout: 300000});
+        cy.window().then(liveLink); // HARTOS says it (with no link the page would say it itself)
         cy.get('video[src*="idle-clip-229.mp4"]', {timeout: 30000}).should(($v) => {
           expect($v[0].currentTime, 'the idle clip plays: Video Mode').to.be.greaterThan(0.5);
         });
@@ -745,15 +779,16 @@ describe('Chat Agent Selection', () => {
           .and('contain.text', 'splitting it into seven colours.');
         cy.window().then((win) => {
           const s = win.__cy194.filter((x) => x.n > win.__cy194.n0);
-          // (a) Its row is never empty while its voice starts (rv_194b F5): it types by its clock
-          // from the answer, and never past its first piece before the second is said.
+          // (a) It waits at its start until the face says its first piece (walk W40 on #40: the
+          // answer typed by its clock 3-13 s before its voice), and never types past its first
+          // piece before the second is said.  Red on df771ab1: its first words came before any
+          // piece was pushed.
           const words = s.findIndex((x) => x.typed.includes('Rainb'));
-          expect(words, 'the answer types before its voice starts').to.be.at.least(0);
-          // Before any piece of its voice was pushed, so by its clock from the answer.  Not a
-          // wall-clock bound: o2cy4 showed its first words 1057 ms after the row (420 ms of its
-          // clock), with this page's frames 230 ms apart then.
-          expect(s[words].t, 'its first words, before the first piece was pushed (ms)')
-            .to.be.lessThan(win.__cy194.dispatchAt);
+          expect(words, 'a frame with its first words').to.be.at.least(0);
+          expect(s[words].t, 'its first words, after the first piece was pushed (ms)')
+            .to.be.greaterThan(win.__cy194.dispatchAt);
+          expect(s[words].faceCt, "the face's time at its first words (null: no face yet)")
+            .to.be.greaterThan(0);
           const second = s.findIndex((x) => x.faceCt >= 0.95);
           expect(second, "a frame with the face's second piece").to.be.greaterThan(0);
           expect(s.slice(0, second).filter((x) => x.typed.includes('Each')).map((x) => x.faceCt),
@@ -768,15 +803,13 @@ describe('Chat Agent Selection', () => {
             .to.be.at.least(2);
           expect(s.some((x) => x.faceCt > 0 && x.typed.includes('Rainbows')),
             'the first piece types while the face says it').to.equal(true);
-          // The last piece types on from the hold, never drawn whole: a frame shows it part-typed
-          // (with the check above: only after the face came to it; the face's end draws it whole).
-          // Not "while the face is at it": the face says its 12 words in 1 s (the fixture is
-          // 2.02 s), the hold goes at the face's first timeupdate past 1 s (1.30 s in o2cy5), and the
-          // line types on at the reply's clock (~62 ms a character): the unseen "\n\n- " and "Ea"
-          // take ~375 ms of it, so with frame jitter its first letters showed ~0.8 s after the face
-          // came to the piece (o2cy5), and the face's end drew the rest whole.
-          expect(s.filter((x) => x.typed.includes('Each') && !x.typed.includes('colours')).length,
-            'frames with the last piece part-typed').to.be.at.least(1);
+          // It types, never drawn whole at once: a frame shows its first piece part-typed.  Since walk
+          // W40 the line starts with the face, not at the answer, and types at the reply's clock
+          // (~2.5 words/s, a real voice's pace); this fixture's face says 12 words a second, so its
+          // last piece is still to type when the face ends and the face's end draws it whole (o2cy5
+          // saw the last piece part-typed only because the line had started 1.6 s early).
+          expect(s.filter((x) => x.typed.includes('Rainb') && !x.typed.includes('raindrops.')).length,
+            'frames with the first piece part-typed').to.be.at.least(1);
           // (c) It is drawn formatted while it types: never a raw mark.
           expect(s.filter((x) => x.typed.includes('**')).map((x) => x.typed),
             'frames showing raw **').to.have.length(0);
@@ -876,6 +909,237 @@ describe('Chat Agent Selection', () => {
           // s2 types only in its place: never while s0 or s1 is being said.
           expect(s.filter((x) => x.playing && x.typed.includes('Then we see')).map((x) => x.src),
             'clips being said while s2 already showed').to.have.length(0);
+        });
+      });
+
+    // #258 (walk W40 on build #40, 10 Dec): a list typing out grew below the fold; the chat followed
+    // only a change of its messages, and a typed line changes none.  The same rule follows the
+    // typing (Demopage followsNewMessages): a reader at the end is kept at the last line; one who
+    // scrolled up to read is never moved (#111 is the reverse case: a toggle moves nothing).
+    // No live link here, so the page says the answer itself and it types by its clock (~13 s).
+    // Red on df771ab1: the new lines type below the chat's bottom edge.
+    it('5.7 #258: a list typing out keeps its last line in view; a reader who scrolled up stays put',
+      () => {
+        const ITEMS = Array.from({length: 24}, (_, i) => `- Step ${i + 1}.`);
+        const ANSWER = `**Ten easy steps:**\n\n${ITEMS.join('\n')}`;
+        cy.intercept('POST', '**/chat', (req) => {
+          chats.push(req.body);
+          req.reply({statusCode: 200, body: {text: ANSWER, source: 'local', success: true}});
+        }).as('listTurn');
+        cy.viewport(1280, 480);
+        cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
+          onBeforeLoad: withSpeaker('audio', true)});
+        cy.wait('@getPrompts', {timeout: 300000});
+        cy.wait(3000);
+        cy.window().then((win) => {
+          const samples = [];
+          win.__cy258 = samples;
+          const scroller = (el) => {
+            for (let b = el && el.parentElement; b && b.parentElement; b = b.parentElement) {
+              if (/(auto|scroll)/.test(win.getComputedStyle(b).overflowY)) return b;
+            }
+            return null;
+          };
+          const tick = () => {
+            const rows = win.document.querySelectorAll('.animate-slide-in-left');
+            const row = rows.length ? rows[rows.length - 1] : null;
+            const box = row ? scroller(row) : null;
+            if (row && box && row.textContent.includes('Ten easy')) {
+              // How far the row's last line is below the box's bottom edge (> 0: out of view).
+              const lists = row.querySelectorAll('li');
+              const lastLine = lists.length ? lists[lists.length - 1] : row;
+              samples.push({
+                t: win.performance.now(),
+                items: lists.length,
+                below: lastLine.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom,
+                top: box.scrollTop,
+                whole: row.textContent.includes('Step 10 is here.'),
+              });
+            }
+            if (samples.length < 6000) win.requestAnimationFrame(tick);
+          };
+          win.requestAnimationFrame(tick);
+        });
+        send('list the steps');
+        cy.wait('@listTurn', {timeout: 60000});
+        // Typing at the end: wait until the list has grown well past the box (14 lines typed).
+        cy.window({timeout: 45000}).should((win) => {
+          expect(win.__cy258.some((x) => x.items >= 14), 'fourteen list lines typed').to.equal(true);
+        });
+        // The list did outgrow the box (else nothing here tests a follow).
+        cy.window().then((win) => {
+          const rows = win.document.querySelectorAll('.animate-slide-in-left');
+          let b = rows[rows.length - 1].parentElement;
+          while (b && !/(auto|scroll)/.test(win.getComputedStyle(b).overflowY)) b = b.parentElement;
+          expect(b.scrollHeight, 'the chat is taller than its box').to.be.greaterThan(b.clientHeight + 100);
+        });
+        cy.window().then((win) => {
+          const s = win.__cy258.slice();
+          expect(s.length, 'frames sampled while it typed').to.be.greaterThan(5);
+          // Each frame's last typed line is in view (a line's height of slack for one frame).
+          const out = s.filter((x) => x.below > 30).map((x) => Math.round(x.below));
+          expect(out, 'px the last typed line sat below the chat, per frame').to.have.length.at.most(2);
+          // The reader scrolls up a little (about a wheel notch, inside the old quarter-box "at the
+          // end" band, rv_M1210 F3): the chat is not moved again while it types on.
+          const box = (() => {
+            const rows = win.document.querySelectorAll('.animate-slide-in-left');
+            let b = rows[rows.length - 1].parentElement;
+            while (b && !/(auto|scroll)/.test(win.getComputedStyle(b).overflowY)) b = b.parentElement;
+            return b;
+          })();
+          box.scrollTop = Math.max(0, box.scrollTop - 100);
+          win.__cy258.upTop = box.scrollTop;
+          win.__cy258.upAt = win.performance.now();
+        });
+        cy.wait(2500);
+        cy.window().then((win) => {
+          const after = win.__cy258.filter((x) => x.t > win.__cy258.upAt + 200);
+          expect(after.length, 'frames after the reader scrolled up').to.be.greaterThan(5);
+          expect(after[after.length - 1].items, 'it typed on meanwhile')
+            .to.be.greaterThan(after[0].items);
+          expect(after.filter((x) => x.top > win.__cy258.upTop + 2).map((x) => x.top),
+            `scrollTop after the reader scrolled up to ${win.__cy258.upTop} (never moved down)`)
+            .to.have.length(0);
+        });
+      });
+
+    // #194 (walk W40 on #40): the thinking preview showed the reply's raw marks,
+    // "Here's your quick lesson! **One-line answer:**...".  It is drawn as the reply bubble draws
+    // its typed part (closeTypedMarks + markdown).  Red on df771ab1: the preview shows "**".
+    it('5.8 #194: the thinking preview draws marks, never raw **', () => {
+      let turnId = null;
+      cy.intercept('POST', '**/chat', (req) => {
+        chats.push(req.body);
+        turnId = req.body.request_id;
+        req.reply({delay: 8000, statusCode: 200, body: {text: 'Done.', source: 'local', success: true}});
+      }).as('slowTurn');
+      cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
+        onBeforeLoad: withSpeaker('audio', false)});
+      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait(3000);
+      send('teach me about rainbows');
+      cy.wrap(null, {timeout: 20000}).should(() => { expect(turnId, 'the turn id').to.be.a('string'); });
+      cy.window().then((win) => {
+        // A thinking step of this turn, as HARTOS publishes it (publish_thinking_trace).
+        win.__realtimeService._dispatchSocialPayload({
+          type: 'chat.response', priority: 49, action: 'Thinking', request_id: turnId,
+          msg_id: `${turnId}:thinking:0`,
+          text: ["Here's your quick lesson! **One-line answer:** A rainbow is sunlight split by rain."],
+        });
+      });
+      cy.contains('span', /^Thought process$/, {timeout: 10000}).closest('button').should(($b) => {
+        expect($b.text(), 'the preview line').to.include('One-line answer:');
+        expect($b.text(), 'the preview line').not.to.include('**');
+        expect($b.find('strong').text(), 'drawn bold').to.include('One-line answer:');
+      });
+    });
+
+    // rv_M1210 F1: HARTOS tells the page nothing when the turn's reply goes unsaid (no voice
+    // engine, a failed first sentence), so a voiced answer none of whose voice comes types on by its
+    // clock after 25 s: never an empty row.  On df771ab1 it typed at once (no wait at all), so
+    // the window below fails there; this pins the fallback the 5.3 wait needs.
+    it('5.9 #194: a voiced answer whose voice never comes is not left empty: it types after 25 s', () => {
+      const ANSWER = 'Rainbows form when sunlight enters raindrops and splits into colours.';
+      cy.intercept('POST', '**/chat', (req) => {
+        chats.push(req.body);
+        req.reply({statusCode: 200, body: {text: ANSWER, source: 'local', success: true}});
+      }).as('unsaid');
+      cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
+        onBeforeLoad: withSpeaker('audio', true)});
+      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait(3000);
+      cy.window().then((win) => {
+        liveLink(win);
+        sampleFrames(win, '__cy194unsaid');
+      });
+      send('tell me about rainbows');
+      cy.wait('@unsaid', {timeout: 60000});
+      cy.window().then((win) => { win.__cy194unsaid.answerAt = win.performance.now(); });
+      // .last() carries the wait: a should after it retries for .last()'s own timeout.
+      cy.get('.animate-slide-in-left', {timeout: 45000}).last({timeout: 45000})
+        .should('contain.text', 'Rainbows');
+      cy.window().then((win) => {
+        const s = win.__cy194unsaid;
+        const first = s.findIndex((x) => x.typed.includes('Rainb'));
+        expect(s[first].t - s.answerAt, 'ms from the answer to its first words (the fallback)')
+          .to.be.within(23000, 40000);
+      });
+    });
+
+    // #260 (owner 10 Dec 16:32 IST, docked ~460 px window, Quick Lesson, Video Mode: "the scroll up
+    // to show notifications bar is occupying space in the bottom of the video container rather than
+    // leveragig the black bar below video"): the portrait media column kept 35vh of height under a
+    // square video ~60% of its width, so ~40 px of empty black sat between the video and the chat's
+    // header row.  With the clip on screen the column is the video's own height: the header row
+    // starts at the video's bottom edge and the chat below it is not covered.  The orb (Audio Only)
+    // keeps its 35vh box; the Video Mode orb waits in the video's box, so the chat never jumps at the
+    // clip's fade-in (review rv_M1210 r3).  Red on df771ab1: the header row starts ~38 px under the video.
+    it('5.10 #260: docked portrait Video Mode: the header row sits right under the video; the orb box is unchanged',
+      () => {
+        const agentFace = {
+          prompt_id: 990260, id: 990260, name: 'Cypress Quick Lesson 260', type: 'local',
+          teacher_avatar_id: 990260, // a face agent opens in Video Mode
+          // A square clip, as an agent's idle face is (512x512): a crop of the #229 fixture.
+          fillers: [{type: 'idle', page_link: '/cy-fixture/idle-clip-260.mp4'}],
+          create_agent: false, is_active: true, is_public: false, user_id: 999, image_url: '',
+          created_date: '2026-12-10T00:00:00', description: 'Quick lessons with a face.',
+        };
+        cy.intercept('GET', '**/prompts*',
+          {statusCode: 200, body: {...promptsFixture, prompts: [localAssistant, agentA, agentFace]}})
+          .as('facePrompts260');
+        cy.intercept('GET', '**/cy-fixture/idle-clip-260.mp4', {fixture: 'idle-clip-260.mp4,null',
+          headers: {'content-type': 'video/mp4', 'cache-control': 'no-store'}});
+        const open = (mode) => cy.visit('/local', {timeout: 60000, failOnStatusCode: false,
+          onBeforeLoad: (win) => {
+            seed(mode)(win);
+            win.localStorage.setItem('welcome_done', 'true');
+            win.localStorage.setItem('active_agent_id', String(agentFace.prompt_id));
+            // The header row's top on every frame (rv_M1210 r3: the chat must not jump when the
+            // clip fades in over the waiting orb).
+            const tops = [];
+            win.__cy260 = tops;
+            const tick = () => {
+              const pill = win.document.querySelector('[data-testid="voice-privacy-pill"]');
+              if (pill) tops.push(Math.round(pill.parentElement.getBoundingClientRect().top));
+              if (tops.length < 3000) win.requestAnimationFrame(tick);
+            };
+            win.requestAnimationFrame(tick);
+          }});
+        const rect = (el) => el.getBoundingClientRect();
+        const header = ($b) => $b.find('[data-testid="voice-privacy-pill"]').parent()[0];
+        cy.viewport(460, 898); // the owner's docked window, in CSS px
+        open('video');
+        cy.wait('@facePrompts260', {timeout: 300000});
+        cy.get('video[src*="idle-clip-260.mp4"]', {timeout: 30000}).should(($v) => {
+          expect($v[0].currentTime, 'the idle clip plays').to.be.greaterThan(0.5);
+        });
+        cy.get('body', {timeout: 20000}).should(($b) => {
+          const v = rect($b.find('video[src*="idle-clip-260.mp4"]')[0]);
+          const h = rect(header($b));
+          expect(v.height, 'the video is drawn').to.be.greaterThan(100);
+          expect(h.top - v.bottom, 'px of black between the video and the header row').to.be.within(-1, 10);
+        });
+        cy.get('body').then(($b) => {
+          const v = rect($b.find('video[src*="idle-clip-260.mp4"]')[0]);
+          const col = $b.find('video[src*="idle-clip-260.mp4"]')[0].parentElement;
+          expect(rect(col).bottom, 'the column holds the whole video').to.be.at.least(v.bottom - 1);
+          const h = header($b);
+          const next = h.nextElementSibling;
+          if (next) expect(rect(next).top, 'the chat under the header row is not covered').to.be.at.least(rect(h).bottom - 1);
+          // From the header's first frame, through the clip's fade-in, it never moved.
+          const tops = $b[0].ownerDocument.defaultView.__cy260;
+          expect(Math.max(...tops) - Math.min(...tops), `header row tops seen: ${[...new Set(tops)]}`)
+            .to.be.at.most(2);
+        });
+        // The orb (Audio Only) keeps its 35vh box: an agent with no face (a face agent opens in
+        // Video Mode whatever mode was saved).
+        cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('audio')});
+        cy.wait('@facePrompts260', {timeout: 300000});
+        cy.wait(2000);
+        cy.window().then((win) => {
+          const h = header(Cypress.$(win.document.body));
+          const col = h.parentElement.previousElementSibling; // the media column, before the chat column
+          expect(Math.round(rect(col).height), 'the orb column height (35vh of 898)').to.be.within(312, 316);
         });
       });
   });

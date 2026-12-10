@@ -1108,6 +1108,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     if (ttsEnabled) return;
     tts.stop();
     setIsPlayingResponse(false);
+    // #194: its clips are skipped now, so no voice paces the line waiting for one: let go.
+    typeWithVoice(null, null);
   }, [ttsEnabled, tts.stop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Persist TTS settings to localStorage
@@ -2434,20 +2436,34 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // voiced reply being said may type now, {text, upTo}; null lets the line type by its clock.
   const [typingHold, setTypingHold] = useState(null);
   const voiceTypingRef = useRef({text: null, requestId: null, from: 0});
-  // A reply HARTOS says itself comes: its typing follows its clips (typeWithClip).  Until the
-  // first one comes it types by its clock from the answer, so its row is never empty while its
-  // voice starts (rv_194b F5: the page has no sign of a pending reply to show instead); a face's
-  // first piece stops it at that piece's end as soon as it comes (playReply), before the face's
-  // first frame (#39 walk, wb171o: the piece came 1.6 s after the answer, the frame 3.5 s).  No
-  // clock of the page's own holds the line or lets it go (rv_194b F2): its pieces and HARTOS's
-  // tells do.  With no reply (null): a barge-in or a lost connection, so the line being said
-  // types on by its clock.
-  // The hold names the line with no stop (upTo null), so it types by its clock over the idle clip
-  // too, where an unnamed line is drawn whole (#194 review: Quick Lesson's answer was drawn whole
-  // before its face, #38 9 Dec 17:41).
-  const typeWithVoice = (requestId, text) => {
+  // A reply HARTOS says itself comes: its typing follows its clips (typeWithClip).  Until its
+  // first piece is heard (a clip starts, or the face plays it) it waits at its start (upTo 0):
+  // build #40 walk W40, 10 Dec, all three replies typed by the clock from the answer 3-13 s
+  // before their voice (the first clip waits for its synthesis, a cold voice 15 s).  No clock of
+  // the page's own holds the line or lets it go (rv_194b F2): its pieces and HARTOS's tells do
+  // (every piece has one outcome, its clip or a tell, and a page that says it itself lets it go).
+  // With no reply (null): a barge-in or a lost connection, so the line being said types on by
+  // its clock.
+  // The hold names the line, so it types over the idle clip too, where an unnamed line is drawn
+  // whole (#194 review: Quick Lesson's answer was drawn whole before its face, #38 9 Dec 17:41).
+  // ``byClock``: the page says it itself (no clip of it comes), so it types on by its clock.
+  // Fallback (rv_M1210 F1): HARTOS tells nothing when the turn's reply goes unsaid (no voice
+  // engine, a failed first sentence), so a line no piece of which was heard in VOICE_WAIT_MS
+  // types on by its clock then, never left empty.  The walk's slowest first voice was 15 s.
+  const typeWithVoice = (requestId, text, byClock = false) => {
+    const VOICE_WAIT_MS = 25000;
     voiceTypingRef.current = {text, requestId, from: 0};
-    setTypingHold(text ? {text, upTo: null} : null);
+    setTypingHold(text ? {text, upTo: byClock ? null : 0} : null);
+    if (text && !byClock) {
+      // Matched by the reply, not the object: the /chat answer calls this from a setMessages
+      // updater, which React may run more than once.
+      setTimeout(() => {
+        const now = voiceTypingRef.current;
+        if (now.requestId === requestId && now.text === text && !now.piece && !now.heard) {
+          setTypingHold({text, upTo: null});
+        }
+      }, VOICE_WAIT_MS);
+    }
   };
   // A clip of that reply starts: the line types to the end of the words the clip says and waits
   // there for the reply's next part, however long it takes.  HARTOS gives every part one outcome,
@@ -2456,7 +2472,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // the page says itself (``settled``) let the line type on by its clock, so it is never left
   // short; the line stays named, so over the idle clip (under a face too) the rest types rather
   // than shows whole (#39 walk, wb171o: a 644-character last piece).  A clip of another message,
-  // or one whose words are not in the line, changes nothing.
+  // or one whose words are not in the line, changes nothing, except that a first piece heard
+  // whose words are not found (spoken words normalised: numbers, abbreviations) lets the line
+  // type on by its clock from then, so it never waits unheard while its voice is heard (#194).
   // ``how``: false, a clip starts; true, settled as above; 'ended', a clip is over, which moves no
   // hold, but the end of the reply's last clip shows it whole and formatted, as a face's end does
   // (#194 review: an audio reply stayed raw text until the next reply).
@@ -2479,7 +2497,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     const again = data === voice.piece;
     const upTo = typedThroughWords(voice.text, said(data), again ? voice.at : voice.from,
       next ? said(next) : null);
-    if (upTo == null) return;
+    if (upTo == null) {
+      if (!voice.piece && !voice.heard) {
+        voice.heard = true;
+        setTypingHold({text: voice.text, upTo: null});
+      }
+      return;
+    }
     if (!again) {
       voice.at = voice.from;
       voice.piece = data;
@@ -2653,6 +2677,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     };
     live.onEarlyStop = () => { // stopped before the element took it
       if (liveAvatarRef.current === live) liveAvatarRef.current = null;
+      typeWithClip({request_id: id}, true); // #194: its line types on by its clock (as onStop)
       faceEnded(id, {stopped: true});
       setIsPlayingResponse(false);
       setLiveFace((f) => faceHidden(f, live.url));
@@ -2703,9 +2728,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         console.log('[TTS] Face after the page said it, not played:', data.request_id);
         return;
       }
-      // #194 (rv_194b F5): the face's first piece is here, so its line, typing by its clock since
-      // the answer, stops at that piece's end now, not at the face's first frame 1-2 s later.
-      typeWithClip(data);
+      // #194: its line waits at its start until the face plays this piece (typeWithFace), so the
+      // typing starts with the voice, not at the piece's arrival 1-2 s before (walk W40).
       queueForTurn(getTtsAudioElement(), data.request_id, () => startFace(data, stream),
         {sentenceIndex: data.sentence_index, sentenceFinal: data.sentence_final});
       return;
@@ -4084,10 +4108,19 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // attach for the same box lost the listener after one re-render, because
   // React had already run the cleanup (rv_onemic M1, 2026-11-29).
   const chatAtEndRef = useRef(true);
+  const chatTopRef = useRef(0); // the box's scrollTop at the last scroll event
   useEffect(() => {
     const box = chatScrollBox(messagesEndRef.current);
     if (!box) return undefined;
-    const onScroll = () => { chatAtEndRef.current = boxAtEnd(box); };
+    // #258 (rv_M1210 F3): a scroll up by the reader, short of the very end, is a reader who has
+    // left the end, however near it, so a typing line never pulls them back.  A box that only
+    // shrank (scrollTop clamped) stays at its very end and still counts.
+    const onScroll = () => {
+      const up = box.scrollTop < chatTopRef.current;
+      chatTopRef.current = box.scrollTop;
+      chatAtEndRef.current = up && box.scrollHeight - box.scrollTop - box.clientHeight > 2
+        ? false : boxAtEnd(box);
+    };
     box.addEventListener('scroll', onScroll, {passive: true});
     return () => box.removeEventListener('scroll', onScroll);
   });
@@ -4130,6 +4163,21 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       });
     }
   };
+
+  // #258 (walk W40, 10 Dec: a list typed below the fold): a typed line grows the chat with no
+  // change of its messages, so the effect above never saw it.  Each growth is the end moving, so
+  // the same rule follows it (followsNewMessages): only a reader at the end is moved, never one
+  // who scrolled up to read (#111 is the reverse: a toggle moves no end, so nothing moves).
+  const followTyping = () => {
+    if (followsNewMessages({lastType: 'assistant', shouldScroll: false,
+      wasAtEnd: chatAtEndRef.current, endBefore: null, endNow: null})) scrollToBottom('auto');
+  };
+  // ...and a line drawn whole before its typing is done (its voice or face ended) grows it too.
+  const typedRowRef = useRef(null);
+  useEffect(() => {
+    if (typedRowRef.current !== null && animatingMessageIndex === null) followTyping();
+    typedRowRef.current = animatingMessageIndex;
+  }, [animatingMessageIndex]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handlePlay = async () => {
     if (isTextMode) {
@@ -5593,6 +5641,20 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   isDraft: true,
                 }),
               };
+              // #206 speak-guard (used below): the page says this answer itself, so no clip
+              // of it comes and its line types by its clock (#194, typeWithVoice).
+              const saysItself = shouldSpeakLocalReply({
+                ttsEnabled,
+                ttsAvailable: tts.isAvailable,
+                responseText,
+                isDraft: isDraftReply(resultData),
+                hasServerAudio: hasServerAudioPayload(resultData),
+                // 2026-05-20 — when SSE is connected, server-side TTS
+                // delivers audio via chat.pupit; client-side is a
+                // disconnected-fallback only.  Prevents the double
+                // playback seen at frozen_debug.log 19:30:00 + 19:30:12.
+                realtimeConnected: realtimeService.connected,
+              });
               setMessages((prev) => {
                 const updated = [...prev];
                 // #171 — completion signal is the arrival of the final
@@ -5630,7 +5692,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 // on #38 (9 Dec 17:41) it was drawn whole 6 s before its voice.  Speaker off:
                 // its clips are not played (shouldPlayPushedClip), so it is drawn whole (rv_194c N1).
                 if ((mediaMode || 'audio') !== 'text' && ttsEnabledRef.current) {
-                  typeWithVoice(msgId, responseText);
+                  // No live link now: no clip can come (the disconnect tell fires only on a drop).
+                  typeWithVoice(msgId, responseText, saysItself || !realtimeService.connected);
                   setDuration(Math.max(2, responseText.split(/\s+/).length / 2.5));
                   setAnimatingMessageIndex(added.length - 1);
                 }
@@ -5665,18 +5728,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
               // surfaces.  Pure boolean composition: enabled +
               // available + non-empty text + not-a-draft + no
               // server-side audio.
-              if (shouldSpeakLocalReply({
-                ttsEnabled,
-                ttsAvailable: tts.isAvailable,
-                responseText,
-                isDraft: isDraftReply(resultData),
-                hasServerAudio: hasServerAudioPayload(resultData),
-                // 2026-05-20 — when SSE is connected, server-side TTS
-                // delivers audio via chat.pupit; client-side is a
-                // disconnected-fallback only.  Prevents the double
-                // playback seen at frozen_debug.log 19:30:00 + 19:30:12.
-                realtimeConnected: realtimeService.connected,
-              })) {
+              if (saysItself) {
                 tts.speak(responseText).catch((err) => {
                   logger.warn('[TTS] local-reply speak failed:', err?.message || err);
                 });
@@ -6238,6 +6290,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const showSidebar = () => setShowContent(true);
   const hideSidebar = () => setShowContent(false);
+  // #260: portrait Video Mode, no upload: the media column takes the video's own height (see the
+  // column), whether its clip, its face or its waiting orb shows, so the chat never jumps.
+  const faceFillsColumn = window.innerWidth <= 768 && !isTextMode && mediaMode === 'video'
+    && !uploadedImage && !uploadedPdf;
 
   return (
     <>
@@ -6318,7 +6374,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           {/* VoiceVisualizer removed from here — lives in the media column */}
           <div className="w-full flex flex-col md:flex-row-reverse flex-1 min-h-0">
             {/* Media column — fixed height in portrait, sticky in landscape.
-                Does NOT scroll with chat. */}
+                Does NOT scroll with chat.
+                #260 (owner 10 Dec: "the scroll up to show notifications bar is occupying space in the
+                bottom of the video container rather than leveragig the black bar below video"): in
+                portrait Video Mode the column is the video's own height (clip, face or waiting orb)
+                (the video is P% of the column's width, square), at most 35vh, so the chat and its
+                header row start right under the video, not under ~60 px of empty black.  The orb
+                (Audio Only) keeps the 35vh box; review rv_M1210 r3: no jump at a clip's fade-in. */}
 
             <div
               className={`${
@@ -6326,9 +6388,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   ? (isTextMode ? 'w-0 overflow-hidden' : (mediaMode === 'video' || mediaMode === 'audio' ? 'w-[30%]' : 'w-0 overflow-hidden'))
                   : 'w-full'
               } ${
-                window.innerWidth <= 768 ? (isTextMode ? '' : (mediaMode === 'video' || mediaMode === 'audio' ? 'h-[35vh] shrink-0' : '')) : ''
+                window.innerWidth <= 768 ? (isTextMode ? '' : (mediaMode === 'video' || mediaMode === 'audio'
+                  ? (faceFillsColumn ? 'shrink-0' : 'h-[35vh] shrink-0') : '')) : ''
               } relative flex justify-center items-center transition-all duration-300 md:h-full`}
-              style={{ overflow: 'visible' }}
+              style={faceFillsColumn
+                ? {overflow: 'visible', maxHeight: '35vh',
+                  aspectRatio: String(100 / parseFloat(getVideoWidthforMobile()))}
+                : { overflow: 'visible' }}
             >
               {!isTextMode && (
                 <>
@@ -6979,6 +7045,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   animatingMessageIndex={animatingMessageIndex}
                   duration={duration}
                   typingHold={typingHold}
+                  onTyped={followTyping}
                   isTextMode={isTextMode}
                   videoUrl={liveFace ? liveFace.url : videoUrl}
                   idleVideoUrl={idleVideoUrl}

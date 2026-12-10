@@ -6,6 +6,13 @@ jest.mock('../../utils/logger', () => ({
   logger: {log: jest.fn(), warn: jest.fn(), error: jest.fn()},
 }));
 
+// markdown-to-jsx does not load under jest (its 'entities' subpath); the preview's marks are
+// checked in the real page by Cypress chat-agent-selection 5.8.
+jest.mock('markdown-to-jsx', () => {
+  const React = require('react');
+  return {__esModule: true, default: ({children}) => React.createElement('span', null, children)};
+});
+
 import ThinkingProcessContainer from '../../pages/chat/ThinkingProcessContainer';
 
 const defaultProps = {

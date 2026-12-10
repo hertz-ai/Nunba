@@ -26,7 +26,7 @@ import {replyFace, addSentence, sentencesFrom} from '../../utils/liveAvatar';
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
 function cutFollow() {
-  const a = SRC.indexOf('  const typeWithVoice = (requestId, text) => {');
+  const a = SRC.indexOf('  const typeWithVoice = (requestId, text, byClock = false) => {');
   if (a < 0) throw new Error('Demopage: typeWithVoice not found');
   const m = SRC.indexOf('  const typeWithClip = (data, how = false, next = null) => {', a);
   if (m < 0) throw new Error('Demopage: typeWithClip not found after typeWithVoice');
@@ -88,9 +88,9 @@ describe('the reply types with its voice, piece by piece (#194)', () => {
   test('each clip lets the line type to the end of its words; the last one to the end', () => {
     const p = page();
     p.typeWithVoice('req-1', REPLY);
-    // Named, with no stop: it types by its clock until its voice comes, never drawn whole (#194
-    // review) and never an empty row while its voice starts (rv_194b F5).
-    expect(p.last()).toEqual({text: REPLY, upTo: null});
+    // Named and held at its start until its voice is heard (walk W40, 10 Dec: it typed by its
+    // clock 3-13 s before the voice), never drawn whole (#194 review).
+    expect(p.last()).toEqual({text: REPLY, upTo: 0});
     p.typeWithClip(clip(0, S1));
     expect(p.last()).toEqual({text: REPLY, upTo: S1.length});
     p.typeWithClip(clip(1, S2));
@@ -98,6 +98,30 @@ describe('the reply types with its voice, piece by piece (#194)', () => {
     // The last one: the rest types by its clock, still named, so it types over the idle clip too.
     p.typeWithClip(clip(2, S3, true));
     expect(p.last()).toEqual({text: REPLY, upTo: null});
+  });
+
+  // rv_M1210 F1: HARTOS tells nothing when the turn's reply goes unsaid, so a line none of whose
+  // pieces was heard types on by its clock after 25 s; one whose voice came is never moved by it.
+  test('a line whose voice never comes types on by its clock after 25 s (fallback only)', () => {
+    jest.useFakeTimers();
+    try {
+      const p = page();
+      p.typeWithVoice('req-1', REPLY);
+      jest.advanceTimersByTime(24900);
+      expect(p.last()).toEqual({text: REPLY, upTo: 0});
+      jest.advanceTimersByTime(200);
+      expect(p.last()).toEqual({text: REPLY, upTo: null});
+      const q = page();
+      q.typeWithVoice('req-1', REPLY);
+      q.typeWithClip(clip(0, S1));
+      jest.advanceTimersByTime(60000);
+      expect(q.last()).toEqual({text: REPLY, upTo: S1.length});
+      q.typeWithVoice('req-2', 'A new reply.'); // the old reply's timer never touches the new line
+      jest.advanceTimersByTime(24000);
+      expect(q.last()).toEqual({text: 'A new reply.', upTo: 0});
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('a slow next part keeps the line waiting: there is no clock', () => {
@@ -148,13 +172,12 @@ describe('the reply types with its voice, piece by piece (#194)', () => {
     expect(p.last()).toEqual({text: REPLY, upTo: S1.length});
   });
 
-  test('a new voiced reply types by its clock until its own voice; the last reply\'s clips change '
-    + 'nothing', () => {
+  test('a new voiced reply waits for its own voice; the last reply\'s clips change nothing', () => {
     const p = page();
     p.typeWithVoice('req-1', REPLY);
     p.typeWithClip(clip(0, S1));
     p.typeWithVoice('req-2', 'A new reply.');
-    expect(p.last()).toEqual({text: 'A new reply.', upTo: null});
+    expect(p.last()).toEqual({text: 'A new reply.', upTo: 0});
     const before = p.holds.length;
     p.typeWithClip(clip(1, S2));
     expect(p.holds.length).toBe(before);
@@ -215,7 +238,7 @@ describe('a face reply types with its face pieces (#194 review, defect 1)', () =
     p.typeWithVoice(TURN, REPLY);
     p.liveAvatarRef.current = null;
     p.typeWithFace(0.04);
-    expect(p.last()).toEqual({text: REPLY, upTo: null});
+    expect(p.last()).toEqual({text: REPLY, upTo: 0});
   });
 });
 
@@ -235,24 +258,22 @@ describe('the line never types ahead of the face piece being said (#194, #39 wal
   const P2 = 'Three easy points: Sunlight contains all colors of the rainbow Blue light scatters '
     + 'more easily';
 
-  // rv_194b F5 + F2: the row is never empty while the voice starts, and no clock of the page's own
-  // holds the line or lets it go.  The face's first piece, as it comes (playReply, 1.6 s after the
-  // answer on wb171o), stops the line at that piece's end before the face's first frame (3.5 s).
-  test('from the answer it types by its clock; the first piece stops it at its end as it comes; '
-    + 'no page clock moves it', () => {
+  // rv_194b F2 + walk W40 (10 Dec): no clock of the page's own holds the line or lets it go, and
+  // the line waits at its start until the face plays its first piece: the piece's arrival
+  // (1.6 s after the answer on wb171o) moves nothing, the face's first frame does.
+  test('from the answer it waits at its start; the face playing its first piece types it; no page '
+    + 'clock moves it', () => {
     jest.useFakeTimers();
     try {
       const p = page();
       p.typeWithVoice(TURN, LESSON);
-      expect(p.last()).toEqual({text: LESSON, upTo: null});
+      expect(p.last()).toEqual({text: LESSON, upTo: 0});
       jest.advanceTimersByTime(20000);
+      p.piece(0, P0, 3); // playReply: the face's first piece came; nothing types yet
+      jest.advanceTimersByTime(4000);
       expect(p.holds).toHaveLength(1);
-      p.piece(0, P0, 3);
-      p.typeWithClip(p.live.rec.sentences.get(0)); // playReply: the face's first piece came
       const end0 = LESSON.indexOf('blue?') + 5; // its words' end ("**" is closed for drawing)
-      expect(p.last()).toEqual({text: LESSON, upTo: end0});
-      jest.advanceTimersByTime(20000);
-      p.typeWithFace(0.04); // the face's first frame: the same piece, the same place
+      p.typeWithFace(0.04); // the face's first frame
       expect(p.last()).toEqual({text: LESSON, upTo: end0});
       p.piece(1, P1, 7);
       p.typeWithFace(1.0); // its next piece has come: the first one's end, its own marks and all
@@ -297,13 +318,13 @@ describe('the line never types ahead of the face piece being said (#194, #39 wal
       expect(p.last()).toEqual({text: LONG, upTo: LONG.indexOf('end.') + 4});
     });
 
-  test('a first piece whose words are not in the line changes nothing: it types on by its clock',
+  test('a first piece heard whose words are not in the line lets it type on by its clock from then',
     () => {
       const p = page();
       p.typeWithVoice(TURN, LESSON);
       p.piece(0, 'Words of another message of the turn.', 3);
       p.typeWithFace(0.04);
-      expect(p.holds).toEqual([{text: LESSON, upTo: null}]);
+      expect(p.holds).toEqual([{text: LESSON, upTo: 0}, {text: LESSON, upTo: null}]);
     });
 });
 
@@ -321,7 +342,7 @@ const ANSWER = (() => {
 
 // The /chat answer branch as written; `typeWithVoice` (the page's own, from page()) when given;
 // `speaker`: the page's speaker toggle (ttsEnabledRef).
-function answer(mediaMode, initial = [], typeWithVoice = null, speaker = true) {
+function answer(mediaMode, initial = [], typeWithVoice = null, speaker = true, saysItself = false) {
   const p = {messages: initial.slice(), typing: null, duration: 0, voices: []};
   const scope = {
     cardConsumedText: false, replyPushed: false, responseText: REPLY,
@@ -331,12 +352,13 @@ function answer(mediaMode, initial = [], typeWithVoice = null, speaker = true) {
     setMessages: (v) => { p.messages = typeof v === 'function' ? v(p.messages) : v; },
     setAnimatingMessageIndex: (v) => { p.typing = v; },
     setDuration: (v) => { p.duration = v; },
-    typeWithVoice: (id, text) => {
+    typeWithVoice: (id, text, byClock) => {
       p.voices.push([id, text]);
-      if (typeWithVoice) typeWithVoice(id, text);
+      p.byClock = byClock;
+      if (typeWithVoice) typeWithVoice(id, text, byClock);
     },
     setShouldScroll: () => {},
-    shouldSpeakLocalReply: () => false, isDraftReply: () => false,
+    shouldSpeakLocalReply: () => saysItself, isDraftReply: () => false,
     hasServerAudioPayload: () => false, ttsEnabled: speaker, ttsEnabledRef: {current: speaker},
     tts: {isAvailable: true, speak: () => Promise.resolve()},
     realtimeService: {connected: true}, logger: {log: () => {}, warn: () => {}},
@@ -354,6 +376,15 @@ describe('a /chat answer HARTOS says types with its voice, as a voiced send does
     expect(p.typing).toBe(1);
     expect(p.duration).toBeGreaterThan(0);
     expect(p.voices).toEqual([[TURN, REPLY]]);
+    expect(p.byClock).toBe(false); // its clips pace it: it waits for the first
+  });
+
+  // #194 (walk W40): the line waits for its first clip, so an answer the page says itself (no
+  // live connection: #206 speak-guard) types by its clock, never waits for a clip that never comes.
+  test('an answer the page says itself types by its clock', () => {
+    const p = answer('audio', [], null, true, true);
+    expect(p.voices).toEqual([[TURN, REPLY]]);
+    expect(p.byClock).toBe(true);
   });
 
   test('text mode: HARTOS says nothing, so the answer shows whole, as before', () => {
@@ -472,19 +503,17 @@ describe('what the chat draws while the answer is said (#194 review)', () => {
         <ChatMessageList {...base} messages={turn.messages} animatingMessageIndex={turn.typing}
           duration={turn.duration} typingHold={p.last()} videoUrl={videoUrl} />);
       const r = render(list(IDLE));
-      // From the answer it types by its clock: the row is never empty while its voice starts
-      // (rv_194b F5), and never drawn whole.
+      // From the answer it waits for its voice (walk W40: it typed 3-13 s ahead of it), never
+      // drawn whole.
       act(() => { jest.advanceTimersByTime(1000); });
-      expect(drawn(r).length).toBeGreaterThan(0);
-      expect(S1.startsWith(drawn(r))).toBe(true);
+      expect(drawn(r)).toBe('');
       // The face's first piece comes (wb171o: 1.6 s after the answer, its first frame at 3.5 s):
-      // the line stops at that piece's end however long the frame takes.
+      // nothing types until the face plays it.
       act(() => { jest.advanceTimersByTime(600); });
       p.piece(0, S1, 3);
-      p.typeWithClip(p.live.rec.sentences.get(0)); // playReply: the face's first piece came
       r.rerender(list(IDLE));
-      act(() => { jest.advanceTimersByTime(60000); });
-      expect(drawn(r)).toBe(S1);
+      act(() => { jest.advanceTimersByTime(1900); });
+      expect(drawn(r)).toBe('');
       // The face plays on its own layer; the panel's clip under it stays the idle one (#129).
       p.piece(1, S2, 7);
       p.piece(2, S3, 12, true);

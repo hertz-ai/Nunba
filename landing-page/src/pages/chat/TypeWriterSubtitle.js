@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/exhaustive-deps */
-import React, {useState, useRef, useEffect, useCallback} from 'react';
+import React, {useState, useRef, useEffect, useLayoutEffect, useCallback} from 'react';
 
 // Tick cadence for the clock-driven mode. The index is computed from elapsed
 // time on every tick, so this only bounds how often the DOM updates; it never
@@ -86,6 +86,8 @@ const TypeWriterForSubtitle = ({
   // How the line is drawn, typed so far or whole (#194: the reply's own formatting while it
   // types): format(shown, whole), `whole` when all of the line shows.  Absent: as plain text.
   format,
+  // Called after the typed part grew and is on screen (#258: the chat follows a typing list).
+  onGrow,
 }) => {
   const [displayText, setDisplayText] = useState('');
   const charIndexRef = useRef(0);
@@ -204,6 +206,11 @@ const TypeWriterForSubtitle = ({
     audioPosition,
     audioDuration,
   ]);
+
+  // Before paint, so the chat follows in the same frame the line grows (#258).
+  useLayoutEffect(() => {
+    if (displayText) onGrow?.();
+  }, [displayText]);
 
   const shown = isIdle || !shouldStart ? text : displayText;
   return <div>{format ? format(shown, shown === text) : shown}</div>;
