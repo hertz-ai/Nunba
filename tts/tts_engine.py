@@ -4000,6 +4000,9 @@ class TTSEngine:
         thread. The current backend stays active until the new one is ready —
         no thread starvation, no request blocking.
 
+        Returns the voice chosen for ``language`` (None when it is the
+        language already set): the line that asked speaks with it (#261).
+
         J214 (2026-04-18 live audit): the newly-selected backend is
         pinned against eviction via the lifecycle's temporary pin
         (``set_pinned``, #242).  A voice is unpinned when
@@ -4054,6 +4057,7 @@ class TTSEngine:
                 import threading
                 threading.Thread(target=_bg_switch, daemon=True,
                                 name=f'tts-switch-{new_backend}').start()
+        return new_backend
 
     def _pin_active_tts_backend(self, new_backend: str | None,
                                 unloaded=()) -> None:
@@ -4513,13 +4517,18 @@ class TTSEngine:
         VRAM at synth time (matches lifecycle.py:1867 contract — offload
         idle non-LLM models, never touch the LLM).
         """
+        # The segment keeps the voice chosen for its language, as a whole line
+        # does (#261, synthesize).
+        line_voice = self._active_backend
         if lang != self._language:
-            self.set_language(lang)
+            line_voice = self.set_language(lang) or self._active_backend
             import time as _t
             for _ in range(20):
                 if not getattr(self, '_pending_backend', None):
                     break
                 _t.sleep(0.25)
+        if getattr(self._line, 'probe', None):
+            line_voice = None
 
         self._ensure_initialized()
 
@@ -4533,7 +4542,7 @@ class TTSEngine:
             from integrations.service_tools.model_lifecycle import (
                 get_model_lifecycle_manager,
             )
-            cap = _get_engine_capabilities(self._active_backend) or {}
+            cap = _get_engine_capabilities(line_voice or self._active_backend) or {}
             needed = float(cap.get('vram_gb', 0) or 0)
             if needed > 0:
                 get_model_lifecycle_manager().ensure_inference_headroom(
@@ -4545,7 +4554,7 @@ class TTSEngine:
         # The selected engine speaks the segment through the same path as a
         # whole line in synthesize().
         spoken = self._speak_with_active_engine(
-            text, out_path, kwargs.pop('voice', None), lang, **kwargs)
+            text, out_path, kwargs.pop('voice', None), lang, line_voice=line_voice, **kwargs)
         if spoken and not warm_up:
             self._record_spoken_language(lang)
         return spoken
@@ -4884,9 +4893,19 @@ class TTSEngine:
         except Exception:
             pass  # Fallback to single-language path
 
-        # Route to correct engine for language
-        if language and language != self._language:
-            self.set_language(language)
+        # Route to correct engine for language.  The line keeps its own
+        # language and the voice chosen for it (#261; owner's #192 rule, a TTS
+        # job is self-contained): a child's Tamil reply and the desktop user's
+        # English one share this engine, and a line that read the shared
+        # language back after another line had switched it was said by the
+        # other's voice.  The choice is set_language's, as before; a voice's
+        # probe speaks with the voice it set (verify_synth_via_backend).
+        language = language or self._language
+        line_voice = self._active_backend
+        if language != self._language:
+            line_voice = self.set_language(language) or self._active_backend
+        if getattr(self._line, 'probe', None):
+            line_voice = None
 
         self._ensure_initialized()
 
@@ -4911,16 +4930,20 @@ class TTSEngine:
                     inst = self._backends.get(self._active_backend)
                     if inst:
                         break
-        language = self._language
         spoken = self._speak_with_active_engine(
-            text, output_path, voice, language, speed=speed, **kwargs)
+            text, output_path, voice, language, speed=speed, line_voice=line_voice,
+            **kwargs)
         if spoken and not warm_up:
             self._record_spoken_language(language)
         return spoken
 
     def _speak_with_active_engine(self, text, output_path, voice, language,
-                                  speed=None, **kwargs):
+                                  speed=None, line_voice=None, **kwargs):
         """The selected engine speaks one line, or the ladder does.
+
+        ``line_voice``: the voice the caller chose from this line's own
+        language (#261); it speaks when it is up, else the active voice does,
+        as before.
 
         The one path for a whole line (synthesize) and a speech segment
         (_synth_speech_segment).  The line goes to
@@ -4940,13 +4963,15 @@ class TTSEngine:
             # flashcard) is said slowly, by whichever voice says it (#203).
             speed = (speed or 1.0) * ONE_WORD_PACE
             kwargs['speed'] = speed
-        if self._active_backend in (getattr(self._line, 'failed', None) or {}):
+        # The voice this line is spoken by, named once: a check, or another
+        # person's line in another language (#261), switching the active voice
+        # meanwhile must not be credited with this line or speak it (review
+        # rv_148 R2-3).  The ladder leaves it out as the voice that failed.
+        speaking = line_voice if line_voice in self._backends else self._active_backend
+        self._line.speaking = speaking
+        if speaking in (getattr(self._line, 'failed', None) or {}):
             return self._synthesize_with_fallback(
                 text, output_path, voice, language, **kwargs)
-        # The voice this line is spoken by, named when its instance is taken: a
-        # check switching the active voice meanwhile must not be credited with
-        # this line (review rv_148 R2-3).
-        speaking = self._active_backend
         inst = self._backends.get(speaking)
         if not inst:
             # The selected engine never came up: it counts as a failure of
@@ -4954,9 +4979,9 @@ class TTSEngine:
             # with the next engine for the language.
             logger.warning("TTS backend %s never came up (available=%s, pending=%s); "
                            "handing the line to the fallback ladder",
-                           self._active_backend, list(self._backends.keys()),
+                           speaking, list(self._backends.keys()),
                            getattr(self, '_pending_backend', None))
-            self._record_never_came_up(self._active_backend, language)
+            self._record_never_came_up(speaking, language)
             return self._synthesize_with_fallback(
                 text, output_path, voice, language, **kwargs)
 
@@ -4965,7 +4990,7 @@ class TTSEngine:
         # When the model is ALREADY loaded on CUDA, we only need free VRAM for
         # inference buffers (~300-500MB), not the full model load size (1.3GB).
         # suggest_offload_mode checks against load size — wrong for hot models.
-        tool_name = self._get_vram_tool_name(self._active_backend)
+        tool_name = self._get_vram_tool_name(speaking)
         if tool_name:
             try:
                 from integrations.service_tools.vram_manager import vram_manager
@@ -4985,7 +5010,7 @@ class TTSEngine:
                     vram_ok = free_gb >= 0.4
                 else:
                     vram_ok = vram_manager.suggest_offload_mode(tool_name) != 'cpu_only'
-                if (not vram_ok and _runs_on_cpu(self._active_backend)
+                if (not vram_ok and _runs_on_cpu(speaking)
                         and BACKEND_PIPER not in _capable_backends_for(language)):
                     # A full GPU decides where this engine runs, not whether
                     # it speaks: Piper has no voice for Tamil, so handing
@@ -4994,18 +5019,18 @@ class TTSEngine:
                     # before (review of f885318e: a hot kokoro with 0.3 GB
                     # free must not run an English line on the full GPU).
                     logger.info(
-                        f"VRAM insufficient for {self._active_backend} "
+                        f"VRAM insufficient for {speaking} "
                         f"({vram_manager.get_free_vram():.1f}GB free); it speaks "
                         f"this line, the engine registry says it runs on the CPU")
                 elif not vram_ok:
                     free_now = vram_manager.get_free_vram()
                     logger.warning(
-                        f"VRAM insufficient for {self._active_backend} "
+                        f"VRAM insufficient for {speaking} "
                         f"({'inference' if already_on_cuda else 'load'} "
                         f"({free_now:.1f}GB free). CPU fallback (transient).")
                     needed = 0.4 if already_on_cuda else _vram_needed_gb(tool_name)
                     if needed is not None:
-                        _VRAM_SKIPS[self._active_backend] = (float(free_now), needed)
+                        _VRAM_SKIPS[speaking] = (float(free_now), needed)
                     # Transient VRAM pressure — use Piper for THIS request only.
                     # Do NOT permanently switch _active_backend. F5 will be
                     # retried on next request when VRAM may be free again.
@@ -5032,9 +5057,9 @@ class TTSEngine:
         try:
             _lang_norm = _normalize_lang(language)
             if (_lang_norm != 'en'
-                    and self._active_backend not in _capable_backends_for(language)):
+                    and speaking not in _capable_backends_for(language)):
                 logger.warning(
-                    f"Active backend '{self._active_backend}' cannot speak "
+                    f"Active backend '{speaking}' cannot speak "
                     f"lang='{language}'; routing through capability-gated "
                     f"fallback chain instead of producing wrong-language audio."
                 )
@@ -5048,10 +5073,10 @@ class TTSEngine:
                 (language or 'en').split('-')[0],
                 _DEFAULT_PREFERENCE,
             )
-            if self._active_backend not in _preferred:
+            if speaking not in _preferred:
                 logger.warning(
                     f"TTS language mismatch: requested lang='{language}' "
-                    f"but active backend '{self._active_backend}' is not in "
+                    f"but active backend '{speaking}' is not in "
                     f"the preferred ladder {_preferred} — audio quality may "
                     f"be degraded or wrong-language.",
                 )
@@ -5065,7 +5090,7 @@ class TTSEngine:
                         'com.hertzai.hevolve.tts.lang_mismatch',
                         {
                             'requested_lang': language,
-                            'active_backend': self._active_backend,
+                            'active_backend': speaking,
                             'preferred': _preferred,
                         },
                         timeout=0.5,
@@ -5243,7 +5268,9 @@ class TTSEngine:
         its audio or none.
         """
         transient = kwargs.pop('_transient', False)
-        failed = self._active_backend
+        # The voice this line was given to (_speak_with_active_engine, the
+        # ladder's one caller), not the active voice another line may have set.
+        failed = getattr(self._line, 'speaking', None) or self._active_backend
         if getattr(self._line, 'probe', None):
             return None
         lang_norm = _normalize_lang(language)
