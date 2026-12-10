@@ -6,17 +6,69 @@ import React, {useState, useRef, useEffect, useCallback} from 'react';
 // sets the typing speed.
 const TICK_MS = 50;
 
+// The letters and digits of a text, lower-cased, and where each sits in it.  A clip's words are
+// the words SPOKEN (HARTOS strip_for_speech: the marks **, -, # and the line breaks cut), while
+// the line shows the reply as written, marks and all (#194, #39 walk: "**Three easy points:**\n-
+// Sunlight" was said as "Three easy points: Sunlight"), so the two are matched on these only.
+function lettersOf(text) {
+  let letters = '';
+  const at = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (/[\p{L}\p{M}\p{N}]/u.test(text[i])) {
+      for (const c of text[i].toLowerCase()) {
+        letters += c;
+        at.push(i);
+      }
+    }
+  }
+  return {letters, at};
+}
+
+// The space, list or heading mark and opening marks just before the next piece's words are that
+// piece's own ("end.\n\n- **Next"); closing punctuation after a piece's last word is this one's.
+const NEXT_LEAD = /(?:\s*\n[ \t]*(?:[-+*>#]+|\d+[.)])[ \t]*|\s*)[*_`~]*$/;
+const CLOSING = /[.,!?;:)\]'"’”…]/;
+
 /**
  * Where the words one clip of a reply says end in the reply's text (#194), looked for from
  * ``from`` on: the index after them, or null when they are not there (that clip then moves
- * nothing).  A clip carries at most the first 200 characters of its sentence (HARTOS sends them with
- * the clip), so a longer sentence ends where those do and the next clip lets the line go on.
+ * nothing).  A clip carries at most the first 200 characters of its piece (HARTOS sends them with
+ * the clip), so when the next piece's words are known (``nextWords``) this piece ends where those
+ * start; until then a longer piece ends where its words do and the next one lets the line go on.
+ * The next piece's words are looked for after this one's (rv_194b F3: a short next piece, "OK!",
+ * was found inside this one and the line stopped at "Let's lo").
  */
-export function typedThroughWords(text, words, from = 0) {
-  const said = typeof words === 'string' ? words.trim() : '';
+export function typedThroughWords(text, words, from = 0, nextWords = null) {
+  const said = typeof words === 'string' ? lettersOf(words).letters : '';
   if (!text || !said) return null;
-  const at = text.indexOf(said.slice(0, 24), Math.max(0, from));
-  return at < 0 ? null : Math.min(text.length, at + said.length);
+  const {letters, at} = lettersOf(text);
+  let after = 0;
+  while (after < at.length && at[after] < from) after += 1;
+  const start = letters.indexOf(said.slice(0, 16), after);
+  if (start < 0) return null;
+  const next = typeof nextWords === 'string' ? lettersOf(nextWords).letters : '';
+  const nextAt = next ? letters.indexOf(next.slice(0, 16), start + said.length) : -1;
+  if (nextAt > start) {
+    return Math.max(at[start] + 1, text.slice(0, at[nextAt]).replace(NEXT_LEAD, '').length);
+  }
+  let end = at[Math.min(at.length, start + said.length) - 1] + 1;
+  while (end < text.length && CLOSING.test(text[end])) end += 1;
+  return end;
+}
+
+/**
+ * The part of a reply typed so far, ready to draw with the reply's own formatting (#194, #39
+ * walk: raw ** showed while the line typed): a mark cut part-way, or opened and not yet closed,
+ * would show as written, so a trailing one is dropped and an open code block, code span or bold
+ * is closed.  An open single * or _, or a link cut part-way, still shows as written until it is
+ * typed through.
+ */
+export function closeTypedMarks(typed) {
+  let t = (typed || '').replace(/[\s*_`#>+-]+$/, '');
+  if (((t.match(/```/g) || []).length) % 2) return `${t}\n\`\`\``;
+  if (((t.replace(/```/g, '').match(/`/g) || []).length) % 2) t += '`';
+  if (((t.match(/\*\*/g) || []).length) % 2) t += '**';
+  return t;
 }
 
 const TypeWriterForSubtitle = ({
@@ -31,6 +83,9 @@ const TypeWriterForSubtitle = ({
   // and pauses with it"): the end of the sentence the voice is saying.  The clock types to it and
   // waits there.  null or undefined: the whole line.
   upTo,
+  // How the line is drawn, typed so far or whole (#194: the reply's own formatting while it
+  // types): format(shown, whole), `whole` when all of the line shows.  Absent: as plain text.
+  format,
 }) => {
   const [displayText, setDisplayText] = useState('');
   const charIndexRef = useRef(0);
@@ -150,11 +205,8 @@ const TypeWriterForSubtitle = ({
     audioDuration,
   ]);
 
-  if (isIdle || !shouldStart) {
-    return <div>{text}</div>;
-  }
-
-  return <div>{displayText}</div>;
+  const shown = isIdle || !shouldStart ? text : displayText;
+  return <div>{format ? format(shown, shown === text) : shown}</div>;
 };
 
 export default TypeWriterForSubtitle;

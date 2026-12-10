@@ -93,7 +93,7 @@ describe("the idle clip's own loop end is not the end of a reply", () => {
 
   // Review of 2a90aba0 F1: a reply heard without a face plays in the audio element while the idle
   // clip loops in the video element; the idle clip's end cleared isPlayingResponse mid-reply, which
-  // unmuted the sighs over the reply and opened the open mic's echo gate (agentVoiceOn).
+  // unmuted the sighs over the reply.
   it('leaves the reply playing and only restarts the idle clip', () => {
     const {handleMediaEnded, el, calls} = page({current: null});
     el.src = new URL(IDLE, window.location.href).href;

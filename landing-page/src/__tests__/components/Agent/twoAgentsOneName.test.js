@@ -128,6 +128,7 @@ function demopageOpens({agentData, agentName, search}) {
     // Demopage's one idle-face pick (utils/idleFace) and its failed-link memory.
     idleLinkOf,
     failedIdleUrlsRef: {current: new Set()},
+    urlSeenRef: {current: null}, // the URL the effect last saw (#205 review: an agent being made)
   };
   const names = Object.keys(scope);
   // eslint-disable-next-line no-new-func

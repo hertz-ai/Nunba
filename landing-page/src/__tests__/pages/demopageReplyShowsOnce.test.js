@@ -87,6 +87,10 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     setVideoUrl: noop, setAudioUrl: noop, setIsPlayingResponse: noop,
     // By default text arrives with the speaker off: what is counted is the bubbles.
     ttsEnabled: speech !== false,
+    ttsEnabledRef: {current: speech !== false}, // as the /chat answer reads it (#194)
+    // The turn's mode: a page with its speaker on sends voice turns, which HARTOS says (#194).
+    mediaMode: speech === false ? 'text' : 'audio',
+    typeWithVoice: noop, // #194: the typing follows the clips (demopageTypingFollowsTheVoice)
     tts: {isAvailable: true, speak: (text) => { spoken.push(text); return Promise.resolve(); }},
     speaksPushedText: speech === 'by turn' ? guards.speaksPushedText : () => speech,
     shouldSpeakLocalReply: () => false,

@@ -82,42 +82,6 @@ export function micOf(stream) {
   return {label: track.label || '', settings};
 }
 
-// How long a mic stays deaf after the agent's voice stops on the page, in
-// ms: the frame being captured as it stopped (frameSamples at sampleRate),
-// plus the latency the audio graph reports on the way out to the speakers
-// and on the way in from the microphone.  A latency the browser does not
-// report counts as nothing.  #289, live 2026-11-26 10:20:51: the frame being
-// captured as a 112 s reply ended went to the speech server, and Whisper
-// made 'Mm-hmm' of it for the parent's answer.
-export function agentVoiceTailMs({frameSamples, sampleRate, outputLatencyS, inputLatencyS} = {}) {
-  const ms = (s) => (Number.isFinite(s) && s > 0 ? s * 1000 : 0);
-  const frame = frameSamples > 0 && sampleRate > 0 ? (frameSamples / sampleRate) * 1000 : 0;
-  return frame + ms(outputLatencyS) + ms(inputLatencyS);
-}
-
-// Whether what a mic captures `now` may carry the agent's own voice: while
-// it plays on the page (`voiceOn`), and until `tailMs` after it stopped at
-// `voiceEndedAt` (ms on the clock `now` reads).  Such audio is never sent to
-// be decoded; it goes to the hearing recorder only (agentVoiceMessage).
-export function hearsAgentVoice(voiceOn, voiceEndedAt, now, tailMs) {
-  if (voiceOn) return true;
-  return typeof voiceEndedAt === 'number' && now - voiceEndedAt < tailMs;
-}
-
-// A frame heard while the agent speaks, as the one text message the speech
-// server hands to its hearing recorder and never decodes (#361 P0; HARTOS
-// whisper_tool's 'agent_voice' control): {"control":"agent_voice",
-// "pcm":"<base64 PCM16>"}.  It measures what the browser's echo canceller
-// leaves of the agent's own voice; an older server skips it.
-export function agentVoiceMessage(pcm16) {
-  const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  }
-  return JSON.stringify({control: 'agent_voice', pcm: btoa(binary)});
-}
-
 // How long a mic waits before each try to get its speech socket back.  After
 // the last one it gives up and says so.  Owner 2026-11-24: the chat mic's
 // socket died at 14:39, the button kept showing Stop, nothing reconnected, and

@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars, react-hooks/exhaustive-deps */
-import TypeWriterForSubtitle from './TypeWriterSubtitle';
+import TypeWriterForSubtitle, {closeTypedMarks} from './TypeWriterSubtitle';
 
 import hourglassAnimation from '../../assets/hourglass-lottie.json';
 import {OverlayContent, askClosedText, closedWithAnswer, dismissAskEverywhere} from '../../components/AgentOverlay/AgentOverlay';
@@ -55,6 +55,10 @@ const ASSISTANT_MD_OPTS = {
 const AssistantMarkdown = React.memo(function AssistantMarkdown({content}) {
   return <Markdown options={ASSISTANT_MD_OPTS}>{content || ''}</Markdown>;
 });
+
+// What a reply's typewriter has typed so far, drawn as a finished reply is (#194); the whole
+// line as written, its marks untouched (rv_194c N5: a closing "_" was cut off).
+const drawTyped = (typed, whole) => <AssistantMarkdown content={whole ? typed : closeTypedMarks(typed)} />;
 
 
 
@@ -802,13 +806,17 @@ const ChatMessageList = ({
                           <AssistantMarkdown content={message.content} />
                         </div>
                       ) : animatingMessageIndex === index && duration > 0 ? (
-                        // Typewriter animation needs raw chars — Markdown
-                        // post-renders once the typewriter completes via
-                        // the next state transition into the static branch.
+                        // The typewriter counts raw chars; what it has typed is drawn with the
+                        // reply's own formatting as it goes (#194, #39 walk: raw ** showed while
+                        // the line typed), and the static branch takes over once it completes.
                         <TypeWriterForSubtitle
                           text={message.content}
                           duration={duration}
-                          isIdle={isIdleVideo(videoUrl)}
+                          format={drawTyped}
+                          // The line a voice is saying types with it over the idle clip too, never
+                          // drawn whole before its voice (#194 review); any other line there shows whole.
+                          isIdle={isIdleVideo(videoUrl)
+                            && !(typingHold && typingHold.text === message.content)}
                           upTo={typingHold && typingHold.text === message.content
                             ? typingHold.upTo : undefined}
                         />

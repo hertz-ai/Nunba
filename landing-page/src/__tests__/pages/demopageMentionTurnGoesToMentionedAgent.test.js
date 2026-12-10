@@ -73,6 +73,8 @@ function page() {
     let agentState = AGENT_A;
     let msgs = [];
     const messagesRef = {current: msgs};
+    // The agent open now: the page's effect sets it after each render (the turn-end save reads it, #205 review).
+    const currentAgentRef = {current: AGENT_A};
     const scope = {
       stopLiveAvatar: () => false, // utils/liveAvatar: the page's cut code stops a live avatar reply (none here)
       // what the person typed
@@ -88,19 +90,24 @@ function page() {
       conversationId: 'conv-1', mediaMode: 'audio', intelligencePreference: 'local_only',
       ttsEnabled: false,
       // refs
+      ttsEnabledRef: {current: false}, // the speaker, as the /chat answer reads it (#194)
       lastMessageSentAtRef: {current: 0}, chatMountAtRef: {current: 0},
       requestIdRef: {current: null}, textareaRef: {current: null},
       // Demopage's open-mic refs (07ebe6b9): each .current is a function.
       cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
-      messagesRef, announcedCapsRef: {current: new Set()},
+      messagesRef, currentAgentRef, announcedCapsRef: {current: new Set()},
       loadingRetryRef: {current: 0}, loadingRetryTimersRef: {current: []},
       // setters
       setMessages: (v) => { msgs = typeof v === 'function' ? v(msgs) : v; messagesRef.current = msgs; },
       setCurrentAgent: (v) => {
         agentState = typeof v === 'function' ? v(agentState) : v;
+        currentAgentRef.current = agentState;
         if (typeof v !== 'function') out.switchedTo.push(v);
       },
       setDuration: () => {}, setAnimatingMessageIndex: () => {},
+      // A voiced answer types with its voice (#194): without it the answer path throws, the
+      // page's catch swallows it, and the turn is never saved.
+      typeWithVoice: () => {},
       setCurrentThinkingId: () => {}, setThinkingStartTime: () => {},
       setMessageQueue: () => {}, setInputMessage: () => {},
       setShowAgentMentionList: () => {}, setRequestId: () => {}, setLoading: () => {},

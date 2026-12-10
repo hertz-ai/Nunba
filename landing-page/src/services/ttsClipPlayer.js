@@ -324,7 +324,7 @@ export function faceEnded(requestId, { stopped = false } = {}) {
  * A barge-in (Demopage cutEarlierSpeech: a typed or addressed send, or an open-mic final HARTOS
  * takes up).  What is said now stops: what is waiting is dropped, and the clip being said ends
  * through its own end path, so its onEnd runs and the page stops counting the agent as speaking
- * (the open mic's echo gate, agentVoiceOn, opens again; a paused clip never reports an end).
+ * (a paused clip never reports an end).
  *
  * The message being said is cut only while it is open -- a reply spoken sentence by sentence
  * (HARTOS a36deb8d4) whose last sentence seen is not final -- so its later sentences and faces,

@@ -64,8 +64,9 @@ const VOICE_C = {prompt_id: 1796072370282, name: 'Voice only'}; // no face, no i
 const BRANCH_START = "                      {mediaMode === 'video' && ";
 function shows(s) {
   const cond = cut(BRANCH_START, ' ? (\n').trim().slice(1); // the JSX '{' goes
+  // A clip on the panel is taken as playing: its first frame is demopageFaceWaitShowsTheOrb's (#229).
   const video = run(`return Boolean(${cond});`, {mediaMode: s.mediaMode, videoUrl: s.videoUrl,
-    liveFace: s.liveFace});
+    liveFace: s.liveFace, clipSeen: s.videoUrl, clipIn: s.videoUrl});
   if (s.mediaMode !== 'video') return video ? 'video' : 'not video';
   return video ? 'video' : 'orb';
 }
