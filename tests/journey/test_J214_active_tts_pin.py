@@ -21,11 +21,13 @@ Gap from 2026-04-18 live audit (report §5):
 Outcome asserted
 ----------------
 1. ``TTSEngine.set_language('ta')`` selects ``indic_parler`` and
-   flips ``ModelState(tts_indic_parler).pressure_evict_only = True``
-   via the HARTOS ``set_pressure_evict_only`` public method.
+   sets the lifecycle's temporary pin on it (HARTOS ``set_pinned``,
+   as the face's #220).  It was ``set_pressure_evict_only``, which
+   yields to memory pressure: on build #40's 8 GB card, at the 85%
+   line, mms_tts was stopped 300 s after its load (#242, 10 Dec).
 2. Subsequently switching to a different-backend language
    (``set_language('en')`` → chatterbox_turbo) pins the new one, and
-   the prior backend is unpinned (pressure_evict_only back to False)
+   the prior backend is unpinned (its temporary pin cleared)
    when the switch unloads it (``_switch_backend``'s unload list, the
    one place that decides which voices go; #242, 10 Dec 2026).
 3. If the lifecycle manager hasn't seen the tool yet (RTM
@@ -166,11 +168,11 @@ def test_j214_set_language_pins_new_backend(
         staged = mgr._persisted_hints.get(indic_tool, {})
 
     if state is not None:
-        assert state.pressure_evict_only is True, (
-            "tracked state exists but pressure_evict_only still False"
+        assert state.pinned and state.pin_temporary, (
+            "tracked state exists but it holds no temporary pin"
         )
     else:
-        assert staged.get("pressure_evict_only") is True, (
+        assert staged.get("pin_temporary") is True, (
             f"no ModelState for {indic_tool!r} AND no staged hint — "
             f"J214 pin path did not fire.  Hints: {staged!r}"
         )
@@ -217,8 +219,8 @@ def test_j214_lang_switch_unpins_previous_pins_new(
     # User speaks Tamil first — indic pinned, english unpinned default.
     _switched("ta")
     with mgr._lock:
-        assert mgr._models[indic_tool].pressure_evict_only is True
-        assert mgr._models[english_tool].pressure_evict_only is False
+        assert mgr._models[indic_tool].pinned is True
+        assert mgr._models[english_tool].pinned is False
 
     # Indic Parler loaded (auto_init=False loads nothing itself).
     class _Loaded:
@@ -233,12 +235,12 @@ def test_j214_lang_switch_unpins_previous_pins_new(
     _switched("en")
     assert BACKEND_INDIC_PARLER not in engine._backends
     with mgr._lock:
-        assert mgr._models[indic_tool].pressure_evict_only is False, (
+        assert mgr._models[indic_tool].pinned is False, (
             "prior backend was not unpinned — it would stay "
-            "pressure-evict-only forever and the idle sweep never "
+            "pinned forever and the idle sweep never "
             "reclaims its VRAM even after the user stops using Tamil"
         )
-        assert mgr._models[english_tool].pressure_evict_only is True, (
+        assert mgr._models[english_tool].pinned is True, (
             "new backend wasn't pinned — idle sweep could kill the "
             "active English voice mid-session"
         )
@@ -266,14 +268,14 @@ def test_j214_staged_hint_applied_on_tool_started(
             "tool pre-registered by another path — can't test the "
             "staged-hint flow"
         )
-        assert mgr._persisted_hints[indic_tool]["pressure_evict_only"] is True
+        assert mgr._persisted_hints[indic_tool]["pin_temporary"] is True
 
     # Now RTM fires the hook (first synth).  The hint must be
     # applied to the new state.
     mgr._on_tool_started(indic_tool, device="gpu", inprocess=False,
                          model_type="tts")
     with mgr._lock:
-        assert mgr._models[indic_tool].pressure_evict_only is True, (
+        assert mgr._models[indic_tool].pinned is True, (
             "staged J214 hint was not applied when the tool started; "
             "the first synth would load WITHOUT the pin, letting the "
             "idle sweep kill it minutes later"

@@ -4001,8 +4001,8 @@ class TTSEngine:
         no thread starvation, no request blocking.
 
         J214 (2026-04-18 live audit): the newly-selected backend is
-        pinned against idle-sweep eviction via
-        ``set_pressure_evict_only(True)``.  A voice is unpinned when
+        pinned against eviction via the lifecycle's temporary pin
+        (``set_pinned``, #242).  A voice is unpinned when
         _switch_backend unloads it for another GPU voice, and only then
         (#242).  Without this, the HARTOS idle-timeout
         sweep (phase 7 of ``ModelLifecycleManager._tick``) would
@@ -4013,11 +4013,18 @@ class TTSEngine:
         """
         if language == self._language:
             return
-        prev_backend = self._active_backend
         self._language = language
         new_backend = self._select_backend_for_language(language)
-        if new_backend != prev_backend:
-            self._pin_active_tts_backend(new_backend)
+        # #242: a voice still loading is let go when the language chosen needs
+        # another GPU voice, as _switch_backend lets go the voices it unloads for
+        # one (its pin yields to no pressure).  For Piper it stays kept: the load
+        # still ends and the voice stays up, as for a Tamil reply's English words.
+        # The voice chosen is pinned even when it is the active one already.
+        loading = getattr(self, '_pending_backend', None)
+        self._pin_active_tts_backend(
+            new_backend,
+            unloaded=[loading] if (loading and loading != new_backend and
+                                   self._get_vram_tool_name(new_backend) is not None) else ())
         if new_backend != self._active_backend:
             if new_backend in self._backends:
                 # Already loaded — switch immediately
@@ -4050,12 +4057,13 @@ class TTSEngine:
 
     def _pin_active_tts_backend(self, new_backend: str | None,
                                 unloaded=()) -> None:
-        """Flip ``pressure_evict_only`` on the HARTOS lifecycle manager.
+        """Set or clear the HARTOS lifecycle's temporary pin (``set_pinned``).
 
         ``new_backend``, the voice set_language selects, gets pinned so
         the passive idle sweep and its worker's idle timer won't stop it
         while it's the user's voice.  ``unloaded``, the voices
-        _switch_backend unloads to make GPU room for another, get
+        _switch_backend unloads to make GPU room for another, and a voice
+        still loading when set_language picks another GPU voice, get
         unpinned, and only they, so their idle timeout resumes (#242).
         A switch to a voice with no worker (Piper) unloads nothing, so
         the GPU voice stays pinned: a Tamil reply's English words in
@@ -4063,9 +4071,11 @@ class TTSEngine:
         later (tablet walk 10 Dec, 04:55:54 -> 05:00:54).  Unpinning the
         voice left instead missed Tamil -> English -> Hindi, where the
         voice left is Piper and the switch unloads mms_tts.
-        VRAM-pressure eviction still applies — this is NOT
-        ``pinned=True``; the backend still yields when the machine
-        genuinely needs the memory.
+        No pressure path takes a pinned voice (owner 12-08: a start or
+        swap for a use sets a temporary pin, as the face's #220).  The
+        keep was ``pressure_evict_only``, which yields to memory pressure;
+        build #40's 8 GB card sat at the 85% line, so mms_tts was evicted
+        and its worker stopped 300 s after its load (#242, 10 Dec).
 
         No-op when:
           * the ModelLifecycleManager isn't importable (isolated test
@@ -4101,19 +4111,19 @@ class TTSEngine:
 
         for old_tool in names:
             try:
-                mgr.set_pressure_evict_only(old_tool, False)
+                mgr.set_pinned(old_tool, False)
                 logger.info(
-                    f"J214: unpinned TTS {old_tool!r}, unloaded for "
-                    f"another GPU voice (idle eviction re-enabled)")
+                    f"J214: unpinned TTS {old_tool!r}, unloaded for another "
+                    f"GPU voice or left for one while loading (idle eviction re-enabled)")
             except Exception as e:
                 logger.warning(f"J214: unpin {old_tool!r} failed: {e}")
 
         if new_tool:
             try:
-                result = mgr.set_pressure_evict_only(new_tool, True)
+                result = mgr.set_pinned(new_tool, True)
                 logger.info(
                     f"J214: pinned active TTS {new_tool!r} "
-                    f"(pressure_evict_only=True, tracked="
+                    f"(temporary pin, tracked="
                     f"{result.get('tracked')})")
             except Exception as e:
                 logger.warning(f"J214: pin {new_tool!r} failed: {e}")

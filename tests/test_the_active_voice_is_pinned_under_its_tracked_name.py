@@ -14,9 +14,16 @@ THE RULE
   (_engine_id_to_catalog_id), the name the orchestrator registers it by and
   the worker's idle timer looks its pin up by.  The voice spoken last keeps
   its worker through idle time; a voice is let go when a switch to another
-  GPU voice unloads it (TTSEngine._switch_backend), and memory pressure still
-  ends the hold.  Piper (no worker) is never pinned, and a line in Piper's
-  voice lets no GPU voice go.
+  GPU voice unloads it (TTSEngine._switch_backend).  Piper (no worker) is
+  never pinned, and a line in Piper's voice lets no GPU voice go.
+
+WHAT WENT WRONG ON BUILD #40 (desktop walk, 10 Dec 2026)
+  The keep was pressure_evict_only, which yields to memory pressure, and the
+  8 GB card sat at the 85% line: "evicting 'tts-mms-tts' due to VRAM
+  pressure" 15:00:59, then "mms_tts: idle for 300s, stopping worker"
+  15:02:57; again after a CPU-pressure eviction (15:19:01 -> 15:30:39).  The
+  next Tamil reply waited 15 s.  The keep is now the lifecycle's temporary
+  pin (set_pinned, as the face's #220), which no pressure path takes.
 
 WHAT WENT WRONG NEXT (tablet walk, 10 Dec 2026, installed build #39)
   A Tamil reply's English words switched the active voice to Piper, and the
@@ -129,11 +136,12 @@ def node(monkeypatch):
 
 
 def _pinned(mgr):
+    """The lifecycle's temporary pin (set_pinned), on the record or staged."""
     with mgr._lock:
         state = mgr._models.get('tts-mms-tts')
         if state is not None:
-            return state.pressure_evict_only
-        return mgr._persisted_hints.get('tts-mms-tts', {}).get('pressure_evict_only')
+            return state.pinned and state.pin_temporary
+        return bool(mgr._persisted_hints.get('tts-mms-tts', {}).get('pin_temporary'))
 
 
 def test_the_voice_is_named_as_the_lifecycle_tracks_it(node):
@@ -180,7 +188,71 @@ def test_tamil_english_hindi_lets_the_tamil_voice_go_when_hindi_unloads_it(node)
     assert not node.survives()
 
 
-def test_memory_pressure_still_ends_the_hold(node):
+@pytest.mark.parametrize('english, kept', [
+    ('chatterbox_turbo', False),   # another GPU voice: the loading one is let go
+    ('piper', True),               # Piper: kept, as for a Tamil reply's English words
+])
+def test_a_tamil_voice_left_while_it_loads(node, monkeypatch, english, kept):
+    """Review of #242 (rv n242 item 4, rv n242b): Tamil, then English before
+    the Tamil voice's background load ends.  A pin no pressure ends would hold
+    ~1 GB of VRAM until restart, so the loading voice is let go when English
+    needs another GPU voice, as _switch_backend lets go a voice it unloads for
+    one.  For Piper the load still ends and the voice stays up and kept (a cold
+    first Tamil reply's English segment waits 5 s, the load took 15-56 s).
+    Back to Tamil after the load, it is pinned again."""
+    mod, eng = node.mod, node.eng
+    picks = {'en': english, 'ta': mod.BACKEND_MMS_TTS}
+    monkeypatch.setattr(mod.TTSEngine, '_select_backend_for_language',
+                        lambda self, language='en': picks[mod._normalize_lang(language)])
+    assert (eng._get_vram_tool_name(english) is None) is kept
+    del eng._backends[mod.BACKEND_MMS_TTS]   # not loaded: set_language loads it in the background
+    loading = threading.Event()
+    real_switch = eng._switch_backend
+
+    def slow_switch(backend):
+        loading.wait(10)
+        real_switch(backend)
+
+    monkeypatch.setattr(eng, '_switch_backend', slow_switch)
+    eng.set_language('ta')
+    assert _pinned(node.mgr) is True
+    eng.set_language('en')                    # the Tamil load has not ended
+    loading.set()
+    for t in threading.enumerate():
+        if t.name.startswith('tts-switch-'):
+            t.join(10)
+    assert _pinned(node.mgr) is kept, (
+        'the Tamil voice left while loading for a GPU voice is still pinned' if not kept
+        else 'an English line in Piper during the Tamil load let the Tamil voice go')
+    assert node.survives() is kept
+    node.set_language('ta')
+    assert _pinned(node.mgr) is True, 'back to Tamil, its loaded voice is not pinned'
+
+
+@pytest.mark.parametrize('pressure', ['vram', 'ram'])
+def test_the_active_voice_outlives_its_idle_timer_on_a_full_card(node, pressure):
+    """Build #40 walk: the card sat at the 85% line, so a keep that yielded to
+    pressure let the worker's timer stop mms_tts 300 s after its load."""
     node.eng.set_language('ta')
-    node.pressure['ram'] = True
-    assert not node.survives()
+    node.pressure[pressure] = True
+    assert node.survives(), f'the active Tamil voice stopped under {pressure} pressure'
+
+
+def test_no_pressure_phase_takes_the_active_voice(node, monkeypatch):
+    """Build #40 walk: 'evicting tts-mms-tts due to VRAM pressure' 15:00:59
+    and '... due to CPU pressure' 15:19:01, then its worker stopped."""
+    mgr = node.mgr
+    node.eng.set_language('ta')
+    mgr._on_tool_started('tts-mms-tts', device='gpu', inprocess=False, model_type='tts')
+    with mgr._lock:
+        mgr._models['tts-mms-tts'].last_access_time = time.time() - 2 * IDLE
+    mgr._update_priorities()
+    taken = []
+    monkeypatch.setattr(mgr, '_do_unload', taken.append)
+    monkeypatch.setattr(mgr, '_do_offload_to_cpu', taken.append)
+    node.pressure['vram'] = True
+    mgr._respond_to_vram_pressure()
+    mgr._respond_to_cpu_pressure()
+    mgr._evict_idle_models()
+    assert taken == [], taken
+    assert node.survives()
