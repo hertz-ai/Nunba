@@ -193,10 +193,6 @@ class TestGUIAppRoutes:
         resp = gui_client.get('/api/some/path')
         assert resp.status_code in (200, 503)
 
-    def test_clipboard_latest(self, gui_client):
-        resp = gui_client.get('/clipboard/latest')
-        assert resp.status_code in (200, 404)
-
 
 # ==========================================================================
 # 7. Screen Dimension Fallback

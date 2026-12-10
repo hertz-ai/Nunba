@@ -1,4 +1,5 @@
 import { TRIVIA_FALLBACK_QUESTIONS } from '../data/triviaFallbackQuestions';
+import {gameListFrom} from '../services/gameApiBody';
 import {gamesApi} from '../services/socialApi';
 
 import {useState, useEffect, useCallback, useRef, useMemo} from 'react';
@@ -361,9 +362,12 @@ export default function useGameCatalog(filters = {}) {
     setLoading(true);
     setError(null);
     try {
+      // __tests__/hooks/useGameCatalog.backend.test.js: a backend catalog
+      // looked empty, and the hub showed LOCAL_CATALOG, while this read the
+      // payload's own `.data`.
       const res = await gamesApi.catalog(stableFilters);
-      const data = res.data?.data || [];
-      const meta = res.data?.meta || {};
+      const data = gameListFrom(res);
+      const meta = res?.meta || {};
       if (data.length > 0) {
         setGames(data);
         setCategories(meta.categories || {});

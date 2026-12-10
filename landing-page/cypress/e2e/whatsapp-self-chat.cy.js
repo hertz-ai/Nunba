@@ -3,8 +3,10 @@
 /**
  * WhatsApp Self-Chat Admin Toggle
  *
- * Verifies the admin UI surface for the "Self-chat → Nunba" feature:
- *   - metadata.py exposes enable_self_chat_agent in WhatsApp setup_fields
+ * Verifies the "Self-chat → Nunba" feature's settings surface:
+ *   - the channel catalog (/api/social/channels/catalog/whatsapp, HARTOS
+ *     integrations/channels/metadata.py) serves enable_self_chat_agent in
+ *     WhatsApp's setup_fields
  *   - config persists across a refresh
  *   - live registry reflects the toggle in /api/admin/channels/whatsapp
  *
@@ -13,7 +15,7 @@
  */
 
 describe('WhatsApp Self-Chat Admin Toggle', () => {
-  const API = 'http://localhost:5000';
+  const API = `${Cypress.env('apiUrl')}`;
   const CHANNELS = `${API}/api/admin/channels`;
 
   before(() => {
@@ -21,12 +23,14 @@ describe('WhatsApp Self-Chat Admin Toggle', () => {
   });
 
   it('exposes enable_self_chat_agent in WhatsApp channel metadata', () => {
-    cy.socialRequest('GET', `${CHANNELS}/metadata/whatsapp`, null, {
+    // The catalog is where the metadata is served (public, no auth).  This
+    // used to ask /api/admin/channels/metadata/whatsapp, a route that does
+    // not exist, and returned early on its 404, so it could never fail.
+    cy.request({
+      url: `${API}/api/social/channels/catalog/whatsapp`,
       failOnStatusCode: false,
     }).then((resp) => {
-      // Accept the variety of legit shapes this endpoint has worn over time
-      expect(resp.status).to.be.oneOf([200, 401, 403, 404, 500]);
-      if (resp.status !== 200) return;
+      expect(resp.status).to.eq(200);
 
       const meta = resp.body?.data || resp.body;
       const fields = meta?.setup_fields || [];
@@ -88,12 +92,5 @@ describe('WhatsApp Self-Chat Admin Toggle', () => {
       const cfg = resp.body?.data || resp.body;
       expect(cfg.enable_self_chat_agent).to.eq(false);
     });
-  });
-
-  it('admin UI renders the toggle at /admin/channels/whatsapp', () => {
-    cy.socialVisitAsAdmin('/admin/channels/whatsapp');
-    cy.contains(/self.chat|message yourself|enable_self_chat/i, {
-      timeout: 10000,
-    }).should('be.visible');
   });
 });

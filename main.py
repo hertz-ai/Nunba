@@ -923,6 +923,7 @@ from routes.auth import (  # noqa: E402
     _is_local_request,
     require_local_or_token,
     require_local_token_or_device,
+    require_this_machines_page,
 )
 
 # Register Nunba AI health endpoints
@@ -2103,6 +2104,17 @@ def capture_screen_with_cursor():
             'status': 'error',
             'message': 'Failed to capture screenshot: ' + str(e)
         }), 500
+
+@app.route('/clipboard/latest', methods=['GET'])
+@require_this_machines_page
+def clipboard_latest():
+    """The chat bar's "Paste from clipboard": the text desktop.clipboard_monitor
+    last read ('' where app.py did not start it).  A clipboard holds
+    passwords, so only the page Nunba serves reads it.  Another machine gets
+    401.  A page from any other origin gets 403, including another port on
+    localhost or a rebound DNS name (routes.auth.require_this_machines_page)."""
+    from desktop.clipboard_monitor import latest
+    return jsonify({'text': latest()})
 
 @app.route('/indicator/stop', methods=["GET"])
 @require_local_or_token

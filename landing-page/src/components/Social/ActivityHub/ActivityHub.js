@@ -1,4 +1,5 @@
 import {useSocial} from '../../../contexts/SocialContext';
+import {gameListFrom, gameSessionFrom} from '../../../services/gameApiBody';
 import {
   gamesApi,
   computeApi,
@@ -58,7 +59,7 @@ export default function ActivityHub() {
             resonanceApi.getStreak(),
           ]);
         if (gamesRes.status === 'fulfilled')
-          setOpenGames(gamesRes.value?.data?.data || []);
+          setOpenGames(gameListFrom(gamesRes.value));
         if (computeRes.status === 'fulfilled')
           setComputeStatus(computeRes.value?.data?.data || {});
         if (impactRes.status === 'fulfilled')
@@ -91,7 +92,7 @@ export default function ActivityHub() {
   const handleQuickMatch = async (gameType = 'trivia') => {
     try {
       const res = await gamesApi.quickMatch({game_type: gameType});
-      const session = res?.data?.data;
+      const session = gameSessionFrom(res);
       if (session?.id) navigate(`/social/games/${session.id}`);
     } catch (e) {
       // fallback
