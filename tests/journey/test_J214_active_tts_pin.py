@@ -24,8 +24,10 @@ Outcome asserted
    flips ``ModelState(tts_indic_parler).pressure_evict_only = True``
    via the HARTOS ``set_pressure_evict_only`` public method.
 2. Subsequently switching to a different-backend language
-   (``set_language('en')`` → chatterbox_turbo) unpins the prior
-   backend (pressure_evict_only back to False) and pins the new one.
+   (``set_language('en')`` → chatterbox_turbo) pins the new one, and
+   the prior backend is unpinned (pressure_evict_only back to False)
+   when the switch unloads it (``_switch_backend``'s unload list, the
+   one place that decides which voices go; #242, 10 Dec 2026).
 3. If the lifecycle manager hasn't seen the tool yet (RTM
    ``on_tool_started`` hasn't fired because the backend hasn't
    synthesized anything yet), the pin is staged as a persisted hint
@@ -119,6 +121,13 @@ def tts_engine_under_test(monkeypatch):
     monkeypatch.setattr(
         engine, "_try_auto_install_backend", lambda *a, **kw: None,
     )
+    # The ladder drops a GPU voice whose VRAM floor is above the machine's
+    # free VRAM (_filter_ladder_by_vram_budget: Indic Parler 2.0 GB,
+    # Chatterbox Turbo 5.6 GB).  10 Dec 01:25Z the desktop's running Nunba
+    # left 1.95 GB free, Tamil never reached Indic Parler and all three pin
+    # tests failed on the box's GPU, not on the pin.  No GPU signal: the
+    # whole ladder, as on a machine with room.
+    monkeypatch.setattr(_te, "_free_vram_gb", lambda: None)
     # Start as though an English backend was previously selected so
     # we can verify the unpin path.
     engine._language = "en"
@@ -173,7 +182,7 @@ def test_j214_set_language_pins_new_backend(
 
 
 def test_j214_lang_switch_unpins_previous_pins_new(
-    fresh_lifecycle_manager, tts_engine_under_test
+    fresh_lifecycle_manager, tts_engine_under_test, monkeypatch
 ):
     mgr = fresh_lifecycle_manager
     engine = tts_engine_under_test
@@ -195,14 +204,34 @@ def test_j214_lang_switch_unpins_previous_pins_new(
     mgr._on_tool_started(english_tool, device="gpu", inprocess=False,
                          model_type="tts")
 
+    import threading
+
+    from tts import tts_engine as _te
+
+    def _switched(language):
+        engine.set_language(language)
+        for t in threading.enumerate():
+            if t.name.startswith("tts-switch-"):
+                t.join(10)
+
     # User speaks Tamil first — indic pinned, english unpinned default.
-    engine.set_language("ta")
+    _switched("ta")
     with mgr._lock:
         assert mgr._models[indic_tool].pressure_evict_only is True
         assert mgr._models[english_tool].pressure_evict_only is False
 
-    # Then switches to English — indic unpinned, english pinned.
-    engine.set_language("en")
+    # Indic Parler loaded (auto_init=False loads nothing itself).
+    class _Loaded:
+        def unload_model(self):
+            pass
+
+    engine._backends[BACKEND_INDIC_PARLER] = _Loaded()
+    monkeypatch.setattr(_te, "_clear_cuda_cache", lambda: None)
+
+    # Then switches to English — the switch to Chatterbox Turbo (a GPU voice)
+    # unloads Indic Parler, which is unpinned; english pinned.
+    _switched("en")
+    assert BACKEND_INDIC_PARLER not in engine._backends
     with mgr._lock:
         assert mgr._models[indic_tool].pressure_evict_only is False, (
             "prior backend was not unpinned — it would stay "

@@ -3544,15 +3544,19 @@ class TTSEngine:
             self._save_persisted_demotions()
         return True
 
-    def speech_cost_on_file(self, backend, language) -> dict | None:
+    def speech_cost_on_file(self, backend, language, any_device=False) -> dict | None:
         """What setup measured of ``backend`` in ``language`` on the device
-        it runs on now (record_speech_cost), or None."""
-        device = self.speaks_on(backend)
-        if not device:
+        it runs on now (record_speech_cost), or None.  ``any_device``: on
+        any device it was measured on, loaded or not; the boot warm-up asks
+        so before loading a voice (#242), as the device is known only once
+        it is loaded and a voice runs where it ran."""
+        device = None if any_device else self.speaks_on(backend)
+        if not (device or any_device):
             return None
         with self._state_lock:
-            row = ((self._speech_cost.get(backend) or {})
-                   .get(_normalize_lang(language)) or {}).get(device)
+            devices = ((self._speech_cost.get(backend) or {})
+                       .get(_normalize_lang(language)) or {})
+            row = devices.get(device) if device else next(iter(devices.values()), None)
         return dict(row) if row else None
 
     def speech_cost(self, text) -> dict | None:
@@ -3998,8 +4002,9 @@ class TTSEngine:
 
         J214 (2026-04-18 live audit): the newly-selected backend is
         pinned against idle-sweep eviction via
-        ``set_pressure_evict_only(True)``.  Any prior active backend
-        is unpinned first.  Without this, the HARTOS idle-timeout
+        ``set_pressure_evict_only(True)``.  A voice is unpinned when
+        _switch_backend unloads it for another GPU voice, and only then
+        (#242).  Without this, the HARTOS idle-timeout
         sweep (phase 7 of ``ModelLifecycleManager._tick``) would
         happily reclaim VRAM from Indic Parler after ~10min of silent
         reading, forcing a cold reload when the user resumes their
@@ -4011,7 +4016,8 @@ class TTSEngine:
         prev_backend = self._active_backend
         self._language = language
         new_backend = self._select_backend_for_language(language)
-        self._pin_active_tts_backend(prev_backend, new_backend)
+        if new_backend != prev_backend:
+            self._pin_active_tts_backend(new_backend)
         if new_backend != self._active_backend:
             if new_backend in self._backends:
                 # Already loaded — switch immediately
@@ -4019,9 +4025,14 @@ class TTSEngine:
                 self._active_backend = new_backend
                 self._initialized = True
             else:
-                # Not loaded — load in background, keep current backend active
-                logger.info(f"Language '{language}': loading {new_backend} in background "
-                           f"(serving with {self._active_backend} until ready)")
+                # Not loaded — load in background, keep current backend active.
+                # The log names no engine as speaking meanwhile: the switch unloads
+                # the current one when the new one needs GPU room, and a voice that
+                # lacks the language never speaks it (#148); a line asked now goes to
+                # the new voice, or the ladder, once it is up (#242: build #39 logged
+                # "serving with piper" while Rumi's Tamil line waited 56 s for mms_tts).
+                logger.info(f"Language '{language}': loading {new_backend} in background; "
+                           f"a line asked meanwhile waits for it")
                 self._pending_backend = new_backend
 
                 def _bg_switch():
@@ -4037,25 +4048,39 @@ class TTSEngine:
                 threading.Thread(target=_bg_switch, daemon=True,
                                 name=f'tts-switch-{new_backend}').start()
 
-    def _pin_active_tts_backend(self, prev_backend: str | None,
-                                new_backend: str) -> None:
+    def _pin_active_tts_backend(self, new_backend: str | None,
+                                unloaded=()) -> None:
         """Flip ``pressure_evict_only`` on the HARTOS lifecycle manager.
 
-        Prev backend (if any, and distinct from new) gets unpinned so
-        its idle timeout resumes; new backend gets pinned so the
-        passive idle sweep won't evict it while it's the user's active
-        voice.  VRAM-pressure eviction still applies — this is NOT
+        ``new_backend``, the voice set_language selects, gets pinned so
+        the passive idle sweep and its worker's idle timer won't stop it
+        while it's the user's voice.  ``unloaded``, the voices
+        _switch_backend unloads to make GPU room for another, get
+        unpinned, and only they, so their idle timeout resumes (#242).
+        A switch to a voice with no worker (Piper) unloads nothing, so
+        the GPU voice stays pinned: a Tamil reply's English words in
+        Piper's voice unpinned mms_tts, and its worker stopped 300 s
+        later (tablet walk 10 Dec, 04:55:54 -> 05:00:54).  Unpinning the
+        voice left instead missed Tamil -> English -> Hindi, where the
+        voice left is Piper and the switch unloads mms_tts.
+        VRAM-pressure eviction still applies — this is NOT
         ``pinned=True``; the backend still yields when the machine
         genuinely needs the memory.
 
         No-op when:
           * the ModelLifecycleManager isn't importable (isolated test
             env, or a pre-HARTOS build),
-          * the backend has no VRAM tool name (Piper is CPU-only,
-            nothing to track),
-          * ``prev`` and ``new`` are the same (same-lang re-call).
+          * no voice named has a worker to keep (Piper is CPU-only,
+            nothing to track).
         """
-        if prev_backend == new_backend:
+        try:
+            names = [n for n in map(self._get_lifecycle_name, unloaded) if n]
+            new_tool = self._get_lifecycle_name(new_backend) if new_backend else None
+        except Exception as e:
+            # No tts_router (pre-HARTOS build): nothing tracks the voices.
+            logger.debug(f"J214: voice names unavailable ({e}); skipping TTS pin flip")
+            return
+        if not (names or new_tool):
             return
         try:
             from integrations.service_tools.model_lifecycle import (
@@ -4074,18 +4099,15 @@ class TTSEngine:
             logger.debug(f"J214: lifecycle manager init failed ({e})")
             return
 
-        if prev_backend:
-            prev_tool = self._get_lifecycle_name(prev_backend)
-            if prev_tool:
-                try:
-                    mgr.set_pressure_evict_only(prev_tool, False)
-                    logger.info(
-                        f"J214: unpinned prev TTS {prev_tool!r} "
-                        f"(idle eviction re-enabled)")
-                except Exception as e:
-                    logger.warning(f"J214: unpin {prev_tool!r} failed: {e}")
+        for old_tool in names:
+            try:
+                mgr.set_pressure_evict_only(old_tool, False)
+                logger.info(
+                    f"J214: unpinned TTS {old_tool!r}, unloaded for "
+                    f"another GPU voice (idle eviction re-enabled)")
+            except Exception as e:
+                logger.warning(f"J214: unpin {old_tool!r} failed: {e}")
 
-        new_tool = self._get_lifecycle_name(new_backend)
         if new_tool:
             try:
                 result = mgr.set_pressure_evict_only(new_tool, True)
@@ -4126,6 +4148,8 @@ class TTSEngine:
                     if tool_name:
                         self._vram_manager.release(tool_name)
                 logger.info(f"Unloaded {old}")
+        # J214: the voices unloaded here, and only they, are no longer kept (#242).
+        self._pin_active_tts_backend(None, unloaded=to_unload)
 
         self._active_backend = new_backend
         # Allocate VRAM for new backend

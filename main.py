@@ -2445,6 +2445,15 @@ def avatar_idle_face(prompt_id):
     return send_file(str(path), mimetype='video/mp4', conditional=True)
 
 
+#: How long the relay below waits on the face sidecar for a stream's next bytes (#244).  A reply is
+#: one stream that pauses between sentences while the next one's voice is made (Rumi, 10 Dec: 22 s
+#: while a cold Tamil voice loaded), and the sidecar waits up to its own OPEN_REPLY_IDLE_S (HARTOS
+#: servers/avatarforcing/stream_server.py, its own venv, so not imported here) for that sentence
+#: before it ends the stream.  60 s cut a longer pause, and the rest of the reply was never seen.
+#: Longer than the sidecar's wait, so the sidecar's end of the stream comes first.
+LIVE_FACE_RELAY_READ_S = 240
+
+
 @app.route('/avatar/live/<sid>.mp4', methods=["GET", "DELETE"])
 @require_local_token_or_device
 def avatar_live_stream(sid):
@@ -2515,7 +2524,8 @@ def avatar_live_stream(sid):
             logging.warning(f"avatar stream {sid}: stop not delivered: {e}")
             return jsonify({'error': 'the talking-avatar model did not answer'}), 502
     try:
-        upstream = requests.get(sidecar, params={'sid': sid}, stream=True, timeout=(5, 60))
+        upstream = requests.get(sidecar, params={'sid': sid}, stream=True,
+                                timeout=(5, LIVE_FACE_RELAY_READ_S))
     except requests.RequestException as e:
         logging.warning(f"avatar stream {sid}: sidecar unreachable: {e}")
         return jsonify({'error': 'the talking-avatar model did not answer'}), 502
@@ -6979,6 +6989,44 @@ def start_background_services():
             # agent's first reply started its voice cold: 60 s (walk
             # 2026-11-23).
             _order = [preferred_lang] + engine.last_spoken_languages()
+            # #242: last, the language of the agent the page reopens at start,
+            # the one likeliest to speak first.  The page keeps that agent's id
+            # (localStorage active_agent_id); here it is the agent with the
+            # newest conversation row (build #39: agent 365 both), and its
+            # newest reply's script names the language, as the engine picks a
+            # voice by script.  Only words a voice with a VRAM budget says
+            # count (the switch rule below): a CPU voice is warmed anyway, and
+            # ending the boot on English (Piper) left the GPU voice unkept,
+            # stopped 300 s later (rv_voicewarm2 F1; the demo greeting has more
+            # Latin letters than Tamil).  Nothing on file: the language spoken
+            # last stays last.  routes.db_routes has no public accessor for the
+            # db; _get_db is the one the routes use.
+            try:
+                from routes.db_routes import _get_db
+                from tts.language_segmenter import segment
+                _conn = _get_db()
+                try:
+                    _row = _conn.execute(
+                        "SELECT response FROM conversations WHERE response <> '' AND topic = "
+                        "(SELECT topic FROM conversations WHERE substr(topic, 1, 6) = 'agent_' "
+                        "ORDER BY created_date DESC LIMIT 1) "
+                        "ORDER BY created_date DESC LIMIT 1").fetchone()
+                finally:
+                    _conn.close()
+                _chars, _unloads_others = {}, {}
+                for _seg in (segment(_row[0]) if _row else []):
+                    _lg = _seg.get('lang')
+                    if _seg.get('type') != 'speech' or not _lg:
+                        continue
+                    if _lg not in _unloads_others:
+                        _unloads_others[_lg] = engine._get_vram_tool_name(
+                            engine._select_backend_for_language(_lg)) is not None
+                    if _unloads_others[_lg]:
+                        _chars[_lg] = _chars.get(_lg, 0) + len(_seg.get('text') or '')
+                if _chars:
+                    _order.append(max(_chars, key=_chars.get))
+            except Exception as _ae:
+                logging.info(f"TTS warm-up: the reopened agent's language is unknown: {_ae!r}")
             _warm_langs = [_lg for _i, _lg in enumerate(_order)
                            if _lg not in _order[_i + 1:]]
             if _can_preload:
@@ -6987,7 +7035,35 @@ def start_background_services():
                 from tts.tts_engine import _runs_on_cpu
                 from tts.verified_synth import _pick_test_phrase
                 _test_path = os.path.join(_tf.gettempdir(), '_nunba_tts_warmup.wav')
+                # One voice with a VRAM budget stays loaded: a switch to one
+                # unloads every other one (TTSEngine._switch_backend), so
+                # warming each in turn threw all but the last away (#242,
+                # build #39 boot: Tamil's warm unloaded 10 s later for Hindi's).
+                # The budgeted voice of the language likeliest needed first
+                # (latest in _warm_langs) that may load is the one kept, warmed
+                # last; CPU voices all are.  Another budgeted voice is skipped
+                # when setup has measured it already or it may not load: one
+                # never measured is still warmed once, as before, for its
+                # measure (setup's only caller after setup; owner goals #134,
+                # #226; rv_voicewarm2 F2).  The engine's own selector and budget
+                # name a language's voice, as set_language and the switch do,
+                # with the switch's own test: a VRAM tool name that is not None
+                # (DviTTS-Nano's is '', and a switch to it unloads mms_tts).
+                _voice_of = {_lg: engine._select_backend_for_language(_lg)
+                             for _lg in _warm_langs}
+                _may_load = {_v: _gpu_room or _runs_on_cpu(_v) for _v in _voice_of.values()}
+                _kept = next((_voice_of[_lg] for _lg in reversed(_warm_langs)
+                              if engine._get_vram_tool_name(_voice_of[_lg]) is not None
+                              and _may_load[_voice_of[_lg]]), None)
                 for _lang in _warm_langs:
+                    _v = _voice_of[_lang]
+                    if (_kept and _v != _kept and engine._get_vram_tool_name(_v) is not None
+                            and (not _may_load[_v]
+                                 or engine.speech_cost_on_file(_v, _lang, any_device=True))):
+                        logging.info(f"TTS warm-up: {_v} ({_lang}) not pre-loaded: one GPU "
+                                     f"voice stays loaded, {_kept}; this one is measured "
+                                     f"or has no room")
+                        continue
                     engine.set_language(_lang)
                     for _wait in range(20):
                         if not getattr(engine, '_pending_backend', None):
