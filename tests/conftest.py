@@ -180,6 +180,50 @@ def _no_real_first_voice_check(monkeypatch):
     yield
 
 
+def _speaker_stand_in(wav_path):
+    """Stands in for tts.tts_handshake._play_locally: keeps the file it was
+    asked to play and plays nothing."""
+    _speaker_stand_in.played.append(wav_path)
+
+
+_speaker_stand_in.played = []
+
+
+@pytest.fixture(autouse=True)
+def _no_real_speaker(request, monkeypatch):
+    """A test's handshake never plays the greeting on the machine's speaker.
+
+    A handshake that passes plays "Hey, I'm Nunba. Can you hear me?" on the
+    default output device (tts/tts_handshake.py _play_locally, sounddevice,
+    not blocking).  About 20 test files reach run_handshake and three
+    replaced the player, so on 10 Dec 2026 the owner heard the line stutter
+    on his speakers three times, once per Nunba TTS pytest run: each new
+    play cut the one before it.
+
+    The stand-in is put on the module and left there, not taken off when the
+    test ends: an install checks its voice on a background thread
+    (TTSEngine._bg_install) that can finish after its test, when a patch
+    undone at teardown would have given the real player back.  A test's own
+    monkeypatch of _play_locally still wins inside that test.  Yields the
+    list of files this test would have played.  A module that checks the
+    player itself, with sounddevice.play replaced by its own double, sets
+    REAL_SPEAKER_PATH = True (tests/journey/test_J212_real_engine_handshake.py).
+    tests/test_no_test_plays_on_the_real_speaker.py pins it.
+    """
+    try:
+        import tts.tts_handshake as hs
+    except Exception:
+        yield _speaker_stand_in.played      # no handshake module, no player
+        return
+    if hs._play_locally is not _speaker_stand_in:
+        _speaker_stand_in.real = hs._play_locally
+        hs._play_locally = _speaker_stand_in
+    del _speaker_stand_in.played[:]
+    if getattr(request.module, 'REAL_SPEAKER_PATH', False):
+        monkeypatch.setattr(hs, '_play_locally', _speaker_stand_in.real)
+    yield _speaker_stand_in.played
+
+
 @pytest.fixture(autouse=True)
 def _no_real_background_cut(monkeypatch):
     """An avatar a test uploads is never handed to the real background model.
