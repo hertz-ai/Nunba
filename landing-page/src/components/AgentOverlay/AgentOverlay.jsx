@@ -44,8 +44,9 @@ const AUTO_DISMISS_MS = 15000;
 // file_request: an agent waits on her files (HARTOS person_ask), so the card
 // stays until it is answered here or anywhere else (ask.answered).
 const PERSIST_TYPES = new Set(['checkout', 'approval', 'form', 'meet_copilot', 'consent.request', 'qr_pair', 'file_request']);
-// "Later" on an agent's ask puts its card off on this surface for this long,
-// the period the phone's Later uses (Android PersonAskSurface.LATER_MS).
+// "Later" on an agent's ask puts it off on every surface for this long
+// (HARTOS person_ask.LATER_S, the same period; Android PersonAskSurface
+// .LATER_MS): this window brings it back by itself at the end too.
 export const ASK_LATER_MS = 5 * 60 * 1000;
 
 // The card's frosted surface is the ONE HART glass (src/theme/hartGlass,
@@ -701,11 +702,36 @@ export function askBelongsInChat(card, chat) {
   return true;
 }
 
+/**
+ * Later on an ask, from this window: HARTOS puts it off on every surface
+ * (ask.later {ask_id, until} on her topic and SSE, and a data-only push to
+ * her phones) and sends it again everywhere when the period ends (owner
+ * 2026-12-10: "Later means at all places").  An agent's question goes by its
+ * ask_id (person_ask.later_ask, through the approval door); a consent ask by
+ * its row id, the note's request_id (consent_service.put_off_ask).  The ask
+ * stays open.  A refusal is only logged: the card is off this screen either
+ * way and comes back here by itself when the period ends.
+ */
+export function putOffEverywhere(card) {
+  if (!card) return Promise.resolve();
+  let send = null;
+  if (card.ask_id) {
+    send = () => postApproval({ ask_id: card.ask_id, later: true }).then((res) => {
+      if (!res.ok) console.warn(`ask ${card.ask_id}: the Later was refused (HTTP ${res.status})`);
+    });
+  } else if (card.type === 'consent.request' && card.request_id) {
+    send = () => consentApi.later({ request_id: card.request_id });
+  }
+  return send ? Promise.resolve().then(send)
+    .catch((err) => console.warn('the Later did not reach HARTOS', err))
+    : Promise.resolve();
+}
+
 // The person closed the ask's card here with its X (Dismiss): every surface
 // drops it.  The card goes from this screen whatever HARTOS answers (an ask
 // already answered or gone elsewhere is closed there too), so a refusal is
-// only logged.  "Later" is not this: it puts the card off on this surface
-// only (ASK_LATER_MS).
+// only logged.  "Later" is not this: it puts the ask off on every surface
+// and it comes back (putOffEverywhere).
 function dismissAsk(askId) {
   answeredHere.add(askId);
   dismissedHere.add(askId);
@@ -898,13 +924,11 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
   // MEANS: the game-sound card offers 'Keep it' / 'Compose another'.
   // Only approve | deny are answers /api/agent/approval records; HARTOS
   // refuses 'later' with 400, so on a plain approval the defer button closes
-  // the card and sends nothing, like "Not now" on the consent card (the
-  // producer asks again).  On an agent's ask it puts the card off on this
-  // surface only, for ASK_LATER_MS, as the phone's Later does: the ask stays
-  // open on her other surfaces and comes back here unless she answers or
-  // dismisses it meanwhile.  Only the X dismisses an ask everywhere.  (Owner
-  // 2026-11-04 had Later dismiss everywhere, 8d6bc928; the 11-23 review made
-  // it this surface's, as Android's.)
+  // the card and sends nothing (the producer asks again).  On an agent's ask
+  // it puts the ask off on every surface (onLater: AgentOverlay.putOff,
+  // putOffEverywhere; owner 2026-12-10 "Later means at all places"): it stays
+  // open and comes back everywhere unless she answers or dismisses it
+  // meanwhile.  Only the X dismisses an ask everywhere.
   const later = () => {
     if (data.ask_id && onLater) onLater();
     else if (onDismiss) onDismiss();
@@ -1903,7 +1927,10 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
         </Typography>
       )}
       <Box sx={{display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end'}}>
-        <button className="btn-feedback" onClick={onDismiss} disabled={Boolean(busy)}
+        {/* Not now puts the ask off on every surface, not only here
+            (putOffEverywhere; owner 2026-12-10). */}
+        <button className="btn-feedback" disabled={Boolean(busy)}
+          onClick={() => { putOffEverywhere({...data, type: 'consent.request'}); onDismiss(); }}
           style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #555', background: 'transparent', color: '#ccc', cursor: 'pointer'}}>
           Not now
         </button>
@@ -2379,18 +2406,13 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       toThisChat, waitForChat]);
   handleEventRef.current = handleEvent;
 
-  // "Later" on an ask's card: off this screen now, back after ASK_LATER_MS
-  // as if the ask had just arrived.  Nothing is sent: the ask stays open on
-  // her other surfaces.
-  const putOff = useCallback((overlay) => {
-    dismiss(overlay._id);
-    const askId = overlay.ask_id;
-    if (!askId) return;
+  // Hold ask `askId` off this screen for `ms`, then bring `card` back as if
+  // the ask had just arrived (routed again: into its chat if that is in front
+  // by then, else as a card).  One hold per ask: a newer one replaces it.
+  const holdOff = useCallback((askId, card, ms) => {
     const prior = laterRef.current.get(askId);
     if (prior) clearTimeout(prior.timer);
-    // A waiting notice brings back the card it waits with (waitForChat), so it
-    // is routed again; any other card comes back itself.
-    const held = { card: overlay.waits || overlay, timer: null };
+    const held = { card, timer: null };
     held.timer = setTimeout(() => {
       if (laterRef.current.get(askId) !== held) return;
       laterRef.current.delete(askId);
@@ -2399,12 +2421,50 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       if (!inChatRef.current.has(askId) && bubbledRef.current.has(askId)) {
         tellChat({ askId, state: 'moved' });
       }
-    }, ASK_LATER_MS);
+    }, Math.max(0, ms));
     laterRef.current.set(askId, held);
     // Its chat's bubble (if it has one) says it is put off: no card shows
     // meanwhile.
     if (bubbledRef.current.has(askId)) tellChat({ askId, state: 'later' });
-  }, [dismiss, handleEvent, tellChat]);
+  }, [handleEvent, tellChat]);
+
+  // "Later" on an ask's card: off this screen now and off every other surface
+  // (putOffEverywhere: HARTOS tells them and sends the ask again when the
+  // period ends), back here after ASK_LATER_MS in case that send is lost.
+  const putOff = useCallback((overlay) => {
+    dismiss(overlay._id);
+    const askId = overlay.ask_id;
+    if (!askId) return;
+    // A waiting notice brings back the card it waits with (waitForChat), so it
+    // is routed again; any other card comes back itself.
+    const card = overlay.waits || overlay;
+    holdOff(askId, card, ASK_LATER_MS);
+    putOffEverywhere(card);
+  }, [dismiss, holdOff]);
+
+  // Later pressed on another surface (HARTOS ask.later {ask_id, until}): the
+  // ask's card, its waiting notice and a copy waiting for its chat leave this
+  // screen until `until`, and come back then as after this window's own Later.
+  // A consent ask is named by its row id, its card's request_id.  Nothing of
+  // it here, nothing to do: its chat row hears ask.later itself.
+  const putOffHere = useCallback((later) => {
+    const askId = later && later.ask_id;
+    if (!askId) return;
+    const its = (o) => o.ask_id === askId || o.request_id === askId
+      || o.msg_id === `waiting:${askId}`;
+    const shown = overlaysRef.current.filter(its);
+    const waiting = pendingRef.current.find((c) => c.ask_id === askId || c.request_id === askId);
+    const prior = laterRef.current.get(askId);
+    const card = (prior && prior.card) || waiting || inChatRef.current.get(askId)
+      || (shown[0] && (shown[0].waits || shown[0]));
+    if (!card) return;
+    shown.forEach((o) => dismiss(o._id));
+    pendingRef.current = pendingRef.current.filter((c) => c !== waiting);
+    parkedRef.current = parkedRef.current.filter((o) => !its(o));
+    inChatRef.current.delete(askId);
+    const until = Number(later.until);
+    holdOff(askId, card, Number.isFinite(until) && until > 0 ? until - Date.now() : ASK_LATER_MS);
+  }, [dismiss, holdOff]);
 
   // A slot freed (a card answered, closed, timed out or replaced): the oldest
   // parked asks come back into it.
@@ -2430,14 +2490,16 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
     const unsubAnswers = CONSENT_ANSWER_TYPES.map(
       (t) => realtimeService.on(t, settleAsks));
     const unsubRead = realtimeService.on('ask.answered', dropAnswered);
+    const unsubLater = realtimeService.on('ask.later', putOffHere);
 
     return () => {
       unsub();
       unsubAnswers.forEach((u) => u && u());
       if (unsubRead) unsubRead();
+      if (unsubLater) unsubLater();
       Object.values(timersRef.current).forEach(clearTimeout);
     };
-  }, [handleEvent, settleAsks, dropAnswered, subscribe]);
+  }, [handleEvent, settleAsks, dropAnswered, putOffHere, subscribe]);
 
   // Put-off asks do not come back to a page that is gone.
   useEffect(() => () => {

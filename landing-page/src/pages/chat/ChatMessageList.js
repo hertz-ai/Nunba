@@ -242,6 +242,20 @@ function InlineAgentCard({message, setMessages}) {
     }));
     return () => offs.forEach((off) => { if (typeof off === 'function') off(); });
   }, [component, state]);
+  // Put off on any surface (HARTOS ask.later, owner 2026-12-10: "Later means
+  // at all places"): this row is put off too, as its own "Not now" does, and
+  // HARTOS sending the ask again when the period ends opens it again
+  // (AgentOverlay.chatMessagesAfterCard).  An agent's ask is named by its
+  // ask_id, a consent ask by its row id (request_id).
+  useEffect(() => {
+    if (state || !component) return undefined;
+    const id = component.ask_id || component.request_id;
+    if (!id) return undefined;
+    const off = realtimeService.on('ask.later', (later) => {
+      if (later && later.ask_id === id) setState('put_off');
+    });
+    return () => { if (typeof off === 'function') off(); };
+  }, [component, state]);
   if (state === 'done' || state === 'elsewhere') {
     return (
       <div data-testid="chat-card-done" style={{opacity: 0.75}}>

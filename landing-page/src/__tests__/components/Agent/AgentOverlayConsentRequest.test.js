@@ -44,6 +44,7 @@ jest.mock('../../../services/socialApi', () => ({
   consentApi: {
     grant: jest.fn(() => Promise.resolve({})),
     decline: jest.fn(() => Promise.resolve({})),
+    later: jest.fn(() => Promise.resolve({})),
   },
   notificationsApi: {markRead: jest.fn(() => Promise.resolve({}))},
   chatApi: {vaultStore: jest.fn(() => Promise.resolve({success: true}))},
@@ -125,6 +126,30 @@ describe('AgentOverlay consent.request', () => {
 
     send(ASK);
     expect(await screen.findByText(ASK.reason)).toBeInTheDocument();
+  });
+
+  // Owner 2026-12-10: "Later means at all places".  "Not now" puts the ask
+  // off on every surface (HARTOS consent_api later_consent, by the row id its
+  // note carries), and HARTOS sends it again everywhere when the period ends.
+  test('"Not now" tells HARTOS to put the ask off on every surface', async () => {
+    const send = mountOverlay();
+    send({...ASK, request_id: 'row-1'});
+    fireEvent.click(await screen.findByRole('button', {name: 'Not now'}));
+    await waitFor(() => {
+      expect(consentApi.later).toHaveBeenCalledWith({request_id: 'row-1'});
+    });
+    expect(consentApi.grant).not.toHaveBeenCalled();
+    expect(consentApi.decline).not.toHaveBeenCalled();
+  });
+
+  test('put off on another surface, the card leaves here', async () => {
+    const send = mountOverlay();
+    send({...ASK, request_id: 'row-1'});
+    await screen.findByText(ASK.reason);
+    send({type: 'ask.later', ask_id: 'row-1', until: Date.now() + 60000}, 'ask.later');
+    await waitFor(() => {
+      expect(screen.queryByText(ASK.reason)).not.toBeInTheDocument();
+    });
   });
 
   test('after the card is answered a later ask with the same id shows again', async () => {

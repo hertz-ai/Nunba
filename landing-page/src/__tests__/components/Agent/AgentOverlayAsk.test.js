@@ -417,15 +417,16 @@ describe('an ask dismissed here', () => {
     }
   });
 
-  // Owner 2026-11-04 had "Later" dismiss an ask everywhere, as the X does
-  // (8d6bc928).  Review 2026-11-23 (a finished agent's card came back over
-  // the screen minutes later): Later puts the card off on THIS surface for
-  // the phone's Later period (Android PersonAskSurface.LATER_MS, 5 min) and
-  // tells HARTOS nothing; only the X dismisses everywhere.
+  // Owner 2026-12-10: "Later means at all places".  Later tells HARTOS
+  // (POST {ask_id, later: true}, person_ask.later_ask), which puts the ask off
+  // on every surface (ask.later {ask_id, until}) and sends it again when the
+  // period ends.  The ask stays open: only the X dismisses it everywhere.
+  // Here the card also comes back by itself at the end, in case HARTOS's
+  // send is lost (an offline window, a restart).
   const LATER_ASK = {type: 'approval', msg_id: ASK, ask_id: ASK, agent_id: '342',
                      action: 'post_the_reel', title: 'Post today\'s reel?'};
 
-  test("Later on an ask's card puts it off here only: nothing is sent, and it is back after 5 minutes", async () => {
+  test("Later on an ask's card tells HARTOS, as her, to put it off everywhere; it is back after 5 minutes", async () => {
     jest.useFakeTimers();
     try {
       const send = mountOverlay();
@@ -434,16 +435,60 @@ describe('an ask dismissed here', () => {
       fireEvent.click(screen.getByText('Later'));
 
       expect(screen.queryByText('Approve')).toBeNull();
+      await act(() => Promise.resolve());
+      expect(calls('/api/agent/approval')).toHaveLength(1);
+      const [, init] = calls('/api/agent/approval')[0];
+      expect(JSON.parse(init.body)).toEqual({ask_id: ASK, later: true});
+      expect(init.headers.Authorization).toBe('Bearer tok-owner');
       act(() => { jest.advanceTimersByTime(5 * 60 * 1000 - 1000); });
       expect(screen.queryByText('Approve')).toBeNull();
       act(() => { jest.advanceTimersByTime(1000); });
       expect(screen.getByText('Approve')).toBeTruthy();
       expect(screen.getByText("Post today's reel?")).toBeTruthy();
-      await act(() => Promise.resolve());
-      expect(calls('/api/agent/approval')).toHaveLength(0);
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test('Later pressed on another surface takes the card off here until the moment it names', () => {
+    jest.useFakeTimers();
+    try {
+      const send = mountOverlay();
+      send(LATER_ASK);
+
+      act(() => { handlers['ask.later']({type: 'ask.later', ask_id: ASK, until: Date.now() + 2 * 60 * 1000}); });
+
+      expect(screen.queryByText('Approve')).toBeNull();
+      act(() => { jest.advanceTimersByTime(2 * 60 * 1000 - 1000); });
+      expect(screen.queryByText('Approve')).toBeNull();
+      act(() => { jest.advanceTimersByTime(1000); });
+      expect(screen.getAllByText('Approve')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('HARTOS sending the ask again when its Later ends shows it once, with the card this window brings back', () => {
+    jest.useFakeTimers();
+    try {
+      const send = mountOverlay();
+      send(LATER_ASK);
+      act(() => { handlers['ask.later']({type: 'ask.later', ask_id: ASK, until: Date.now() + 60 * 1000}); });
+      act(() => { jest.advanceTimersByTime(60 * 1000); });
+
+      send(LATER_ASK);
+
+      expect(screen.getAllByText('Approve')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("another ask's Later leaves this card up", () => {
+    const send = mountOverlay();
+    send(LATER_ASK);
+    act(() => { handlers['ask.later']({type: 'ask.later', ask_id: 'other', until: Date.now() + 60000}); });
+    expect(screen.getByText('Approve')).toBeTruthy();
   });
 
   test('an ask put off here and answered or dismissed anywhere meanwhile does not come back', () => {
@@ -483,12 +528,15 @@ describe('an ask dismissed here', () => {
       const send = mountOverlay();
       send(LATER_ASK);
       fireEvent.click(screen.getByText('Later'));
+      await act(() => Promise.resolve());
       act(() => { jest.advanceTimersByTime(5 * 60 * 1000); });
       fireEvent.click(screen.getByLabelText('Dismiss'));
       expect(screen.queryByText('Approve')).toBeNull();
       await act(() => Promise.resolve());
-      expect(calls('/api/agent/approval')).toHaveLength(1);
-      expect(JSON.parse(calls('/api/agent/approval')[0][1].body)).toEqual({ask_id: ASK, dismiss: true});
+      // The Later went first (it puts the ask off everywhere); the X is the
+      // dismissal.
+      expect(calls('/api/agent/approval').map(([, init]) => JSON.parse(init.body)))
+        .toEqual([{ask_id: ASK, later: true}, {ask_id: ASK, dismiss: true}]);
     } finally {
       jest.useRealTimers();
     }

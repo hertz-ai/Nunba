@@ -7,7 +7,9 @@
  * reached the floating window: with Nunba in the background it was a card
  * inside the hidden page, with nothing on screen.  Open brings the main
  * window forward on that agent's chat, where the question is (the host's
- * on_companion_open_ask); Later puts it off here only; ask.answered (from
+ * on_companion_open_ask); Later puts it off on every surface (HARTOS
+ * person_ask.later_ask, owner 2026-12-10 "Later means at all places"), and a
+ * Later from any surface (ask.later) puts it off here; ask.answered (from
  * any surface) takes it away.  Whether the window is on screen at all stays
  * the host's gate (desktop/main_page_presence.py).
  *
@@ -182,6 +184,40 @@ test('Later puts the question off here, and it comes back', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Later'}));
     expect(screen.queryByTestId('companion-question')).toBeNull();
     act(() => { jest.advanceTimersByTime(5 * 60 * 1000 + 1000); });
+    expect(screen.getByTestId('companion-question')).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('Later tells HARTOS, as her, to put the question off on every surface', async () => {
+  localStorage.setItem('access_token', 'tok-owner');
+  global.fetch = jest.fn(() => Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({})}));
+  try {
+    render(<VoiceOrbPage />);
+    act(() => uiHandler(QUESTION));
+    fireEvent.click(screen.getByRole('button', {name: 'Later'}));
+    await act(() => Promise.resolve());
+    const sent = global.fetch.mock.calls.filter(([url]) => url === '/api/agent/approval');
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0][1].body)).toEqual({ask_id: ASK, later: true});
+    expect(sent[0][1].headers.Authorization).toBe('Bearer tok-owner');
+  } finally {
+    delete global.fetch;
+    localStorage.removeItem('access_token');
+  }
+});
+
+test('Later on another surface puts the question off here until the moment it names', () => {
+  jest.useFakeTimers();
+  try {
+    render(<VoiceOrbPage />);
+    act(() => uiHandler(QUESTION));
+    act(() => handlers['ask.later']({type: 'ask.later', ask_id: ASK, until: Date.now() + 90 * 1000}));
+    expect(screen.queryByTestId('companion-question')).toBeNull();
+    act(() => { jest.advanceTimersByTime(89 * 1000); });
+    expect(screen.queryByTestId('companion-question')).toBeNull();
+    act(() => { jest.advanceTimersByTime(1000); });
     expect(screen.getByTestId('companion-question')).toBeInTheDocument();
   } finally {
     jest.useRealTimers();

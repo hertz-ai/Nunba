@@ -7,7 +7,7 @@ import realtimeService from '../../services/realtimeService';
 import { dashboardApi } from '../../services/socialApi';
 import { COMPANION_CARD_RADIUS, COMPANION_GLASS_SURFACE } from '../../theme/hartGlass';
 import { makeMsgId, rememberOwnTurn } from '../../utils/chatRetry';
-import { ASK_LATER_MS, ConsentPromptOverlay, OverlayContent, isAgentQuestion } from '../AgentOverlay/AgentOverlay';
+import { ASK_LATER_MS, ConsentPromptOverlay, OverlayContent, isAgentQuestion, putOffEverywhere } from '../AgentOverlay/AgentOverlay';
 import VoiceVisualizer from '../VoiceVisualizer';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -510,9 +510,23 @@ export default function VoiceOrbPage() {
   // front (the host hides this window over it, desktop/main_page_presence.py).
   // Keyed by ask_id; ask.answered from any surface takes one away.
   const [questions, setQuestions] = useState([]);
-  // Questions put off here with Later: ask_id -> the timer that brings the
-  // question back after ASK_LATER_MS, as the main window's Later does.
+  // Questions put off (Later here or on any surface): ask_id -> the timer
+  // that brings the question back when the Later ends, as the main window's
+  // does.
   const laterRef = useRef(new Map());
+  const questionsRef = useRef(questions);
+  questionsRef.current = questions;
+  // Hold question `q` off this window for `ms`, then show it again unless it
+  // was answered or closed anywhere meanwhile (ask.answered clears the timer).
+  const holdQuestion = useCallback((q, ms) => {
+    const later = laterRef.current;
+    setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
+    clearTimeout(later.get(q.ask_id));
+    later.set(q.ask_id, setTimeout(() => {
+      later.delete(q.ask_id);
+      setQuestions((prev) => (prev.some((x) => x.ask_id === q.ask_id) ? prev : [...prev, q]));
+    }, Math.max(0, ms)));
+  }, []);
   const asking = asks.length > 0 || questions.length > 0;
   // The computer-use projection, reduced by the ONE hook NunbaChat also
   // reads: the card and the guidance route can never disagree.
@@ -584,17 +598,31 @@ export default function VoiceOrbPage() {
     function onAnswer(answer) {
       setAsks((prev) => prev.filter((a) => !answerCoversAsk(answer, a)));
     }
+    // Put off on any surface (HARTOS ask.later {ask_id, until}; owner
+    // 2026-12-10: "Later means at all places"): it leaves here until then.  A
+    // consent ask (named by its row id, request_id) comes back when HARTOS
+    // sends it again at the end; an agent's question comes back by itself too.
+    function onPutOff(put) {
+      const askId = put && put.ask_id;
+      if (!askId) return;
+      setAsks((prev) => prev.filter((a) => a.request_id !== askId));
+      const q = questionsRef.current.find((x) => x.ask_id === askId);
+      if (!q) return;
+      const until = Number(put.until);
+      holdQuestion(q, Number.isFinite(until) && until > 0 ? until - Date.now() : ASK_LATER_MS);
+    }
     const unsubs = [
       realtimeService.on('agent.ui.update', onAgentUi),
       ...CONSENT_ANSWER_TYPES.map((t) => realtimeService.on(t, onAnswer)),
       realtimeService.on('ask.answered', onQuestionClosed),
+      realtimeService.on('ask.later', onPutOff),
     ];
     return () => {
       unsubs.forEach((u) => u && u());
       later.forEach((timer) => clearTimeout(timer));
       later.clear();
     };
-  }, []);
+  }, [holdQuestion]);
   // The floating window takes the person's keys only while they type in it.
   // It is set never to take keys when it appears (it shows up while the
   // person works in another app), so a click gave its fields a caret while
@@ -673,19 +701,14 @@ export default function VoiceOrbPage() {
     setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
     companionApi('on_companion_open_ask', q.prompt_id, q.ask_id, q.agent_name);
   }, [endReach]);
-  // Later: off this window now, back after ASK_LATER_MS unless it is answered
-  // anywhere meanwhile.  Nothing is sent: the question stays open on every
-  // other surface.
+  // Later: off this window now and off every other surface (putOffEverywhere),
+  // back after ASK_LATER_MS unless it is answered anywhere meanwhile.  The
+  // question stays open.
   const putOffQuestion = useCallback((q) => {
-    const later = laterRef.current;
     endReach();
-    setQuestions((prev) => prev.filter((x) => x.ask_id !== q.ask_id));
-    clearTimeout(later.get(q.ask_id));
-    later.set(q.ask_id, setTimeout(() => {
-      later.delete(q.ask_id);
-      setQuestions((prev) => (prev.some((x) => x.ask_id === q.ask_id) ? prev : [...prev, q]));
-    }, ASK_LATER_MS));
-  }, [endReach]);
+    holdQuestion(q, ASK_LATER_MS);
+    putOffEverywhere(q);
+  }, [endReach, holdQuestion]);
 
   // Skin follows the admin setting, live across documents.
   useEffect(() => {

@@ -391,6 +391,13 @@ export const consentApi = {
       never_ask_again,
     }),
 
+  // POST /api/social/consent/later — put an open ask off on every surface
+  // (the card's "Not now"): nothing is answered, HARTOS sends no copy of it
+  // meanwhile and sends it again everywhere when the period ends
+  // (consent_service.put_off_ask; owner 2026-12-10: "Later means at all
+  // places").  request_id is the ask's row id, as its note carries it.
+  later: ({request_id}) => socialApi.post('/consent/later', {request_id}),
+
   // POST /api/social/consent/reopen — take a no back: the (type, scope) is
   // undecided again for every agent and the next ask shows the card;
   // nothing is granted (the privacy page's "Allow asking again").
