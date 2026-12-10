@@ -20,6 +20,8 @@ import os
 import struct
 import sys
 
+import pytest
+
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, PROJECT_ROOT)
 
@@ -98,8 +100,17 @@ class _CrashEngine:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _own_handshake_cache(monkeypatch):
+    """Each test gets its own handshake cache: a verdict left in the
+    module's cache (is_known_failed / is_verified_backend) changes what the
+    TTS ladder picks in every test file that runs after this one."""
+    from tts import tts_handshake
+    monkeypatch.setattr(tts_handshake, '_cache', {})
+
+
 # Each test clears the handshake cache so results don't leak across
-# tests.  The module-level lock makes the clear thread-safe.
+# tests when this file runs as a script (__main__, no fixtures).
 def _clear_cache():
     from tts import tts_handshake
     tts_handshake.invalidate()
@@ -281,9 +292,6 @@ def test_greeting_lang_fallback_to_english():
 # 0.5 s of audio came out 0.36 s and failed the 0.5 s gate (ubuntu CI on
 # #92, test_the_first_reply_in_an_agents_language_finds_its_voice_warm).
 
-import pytest  # noqa: E402
-
-
 @pytest.fixture
 def no_soundfile(monkeypatch):
     """soundfile does not import, as on a box without it."""
@@ -306,7 +314,7 @@ def test_a_file_that_is_not_a_wav_still_gets_the_byte_estimate(no_soundfile, tmp
     assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(1.0)
 
 
-def test_a_16khz_voice_passes_the_handshake_without_soundfile(no_soundfile, monkeypatch):
+def test_a_16khz_voice_passes_the_handshake_without_soundfile(no_soundfile):
     from tts import tts_handshake
 
     class _SixteenKhzEngine(_ValidWavEngine):
@@ -314,7 +322,6 @@ def test_a_16khz_voice_passes_the_handshake_without_soundfile(no_soundfile, monk
             _write_valid_wav(output_path, n_samples=9000, rate=16000)  # 0.56 s
             return output_path
 
-    monkeypatch.setattr(tts_handshake, '_cache', {})
     result = tts_handshake.run_handshake(_SixteenKhzEngine(), 'fake_16k', lang='en',
                                          timeout_s=5, broadcast=False, play_audio=False)
     assert result.ok is True, result.err

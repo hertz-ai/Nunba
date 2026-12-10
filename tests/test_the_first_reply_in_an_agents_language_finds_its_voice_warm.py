@@ -473,8 +473,9 @@ def test_the_handshakes_kept_sample_is_not_on_file(speech, monkeypatch):
     monkeypatch.setattr(
         vs, 'verify_backend_synth',
         lambda *a, **k: vs.Result(ok=True, n_bytes=48000, err='', elapsed_s=0.1))
-    with hs._cache_lock:
-        hs._cache.clear()
+    # Its own cache: a verdict left in the module's cache changes what the
+    # TTS ladder picks in every test that runs after this one.
+    monkeypatch.setattr(hs, '_cache', {})
     hs.run_handshake(speech.eng, speech.mod.BACKEND_MMS_TTS, lang='ta',
                      broadcast=False, play_audio=False)
     assert speech.said, 'the handshake never spoke its sample'
