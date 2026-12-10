@@ -16,6 +16,7 @@
  * Uses the existing 12-endpoint gamesApi + crossbar/SSE broadcast infrastructure.
  */
 
+import {gameSessionFrom} from '../../../../services/gameApiBody';
 import gameRealtimeService from '../../../../services/gameRealtimeService';
 import realtimeService from '../../../../services/realtimeService';
 import {gamesApi} from '../../../../services/socialApi';
@@ -66,8 +67,8 @@ export default function useMultiplayerSync({
           context_type: 'kids_learning',
         });
 
-        if (res.data?.success || res.data?.data?.id) {
-          const session = res.data?.data || res.data;
+        const session = gameSessionFrom(res);
+        if (session?.id) {
           setSessionId(session.id);
           setIsHost(true);
           setStatus('waiting');
@@ -92,8 +93,8 @@ export default function useMultiplayerSync({
 
       try {
         const res = await gamesApi.join(id);
-        if (res.data?.success || res.data?.data) {
-          const session = res.data?.data || res.data;
+        const session = gameSessionFrom(res);
+        if (session) {
           setSessionId(id);
           setIsHost(false);
           setStatus('waiting');
@@ -121,8 +122,8 @@ export default function useMultiplayerSync({
         game_config_id: gameConfigId,
       });
 
-      if (res.data?.success || res.data?.data) {
-        const session = res.data?.data || res.data;
+      const session = gameSessionFrom(res);
+      if (session?.id) {
         setSessionId(session.id);
         setIsHost(session.is_host || false);
         setStatus('waiting');
@@ -232,7 +233,7 @@ export default function useMultiplayerSync({
     if (!sessionId) return null;
     try {
       const res = await gamesApi.results(sessionId);
-      return res.data?.data || res.data;
+      return gameSessionFrom(res);
     } catch (err) {
       return null;
     }
@@ -313,7 +314,7 @@ export default function useMultiplayerSync({
     pollRef.current = setInterval(async () => {
       try {
         const res = await gamesApi.get(sessionId);
-        const session = res.data?.data || res.data;
+        const session = gameSessionFrom(res);
         if (session) {
           setParticipants(session.participants || []);
           if (session.status === 'active' && !gameStarted) {
