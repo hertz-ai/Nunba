@@ -112,16 +112,23 @@ def test_a_public_download_still_works_without_a_key(hub):
 
 def test_setup_passes_the_needs_a_key_answer_through_unwrapped(hub, monkeypatch):
     pi, _ = hub
+    import tts.backend_venv as bv
+
+    def _no_real_venv(*a, **k):
+        raise AssertionError('the test reached a real venv install (pip)')
     monkeypatch.setattr(pi, 'install_backend_packages', lambda b, progress_cb=None: (True, 'ok'))
     monkeypatch.setattr(pi, '_apply_post_install_patches', lambda b: None)
     monkeypatch.setattr(pi, '_acquire_file_lock', lambda name: True)
     monkeypatch.setattr(pi, '_release_file_lock', lambda name: None, raising=False)
-    monkeypatch.setattr(pi, 'get_install_target', lambda b: 'main')
     # Indic Parler has its own venv, and setup installs into it before the
     # weights step: a real venv and a real pip of torch and parler-tts.  This
     # test is about the weights answer, so setup takes the stubbed path.
     monkeypatch.delitem(pi.BACKEND_VENV_PACKAGES,
                         pi.registry_engine_id('indic_parler'), raising=False)
+    # And fails, instead of running pip, if setup ever reaches the venv
+    # again (when it did, pytest stopped the real pip at 60 s: cacadb3f).
+    monkeypatch.setattr(bv, 'ensure_venv', _no_real_venv)
+    monkeypatch.setattr(bv, 'install_into_venv', _no_real_venv)
     ok, answer = pi.install_backend_full('indic_parler')
     assert ok is False
     assert answer.startswith('needs HEVOLVE_HF_TOKEN:')
