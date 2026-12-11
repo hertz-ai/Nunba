@@ -63,9 +63,15 @@ def _write_wav(path):
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
-    from tts import backend_venv
+    from tts import backend_venv, tts_handshake
     from tts import tts_engine as mod
     monkeypatch.setenv('NUNBA_TTS_STATE_PATH', str(tmp_path / 'tts_state.json'))
+    # No saved import checks or handshakes from earlier tests: the ladder
+    # leaves out a voice whose packages were found not importing unless a
+    # handshake of it passed, and on CI parler_tts and transformers do not
+    # import, so Indic Parler and mms_tts were left out of these lines.
+    monkeypatch.setattr(mod.TTSEngine, '_import_check_cache', {})
+    monkeypatch.setattr(tts_handshake, '_cache', {})
     collector = types.ModuleType('hartos.exception_collector')
     collector.report_subsystem_failure = lambda **_k: None
     monkeypatch.setitem(sys.modules, 'hartos.exception_collector', collector)

@@ -112,6 +112,18 @@ def test_normalize_lang():
 # ---------------------------------------------------------------------------
 # 1. _synthesize_with_fallback behavior — build a minimal fake engine
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_verdicts_from_earlier_tests(monkeypatch):
+    """Each test starts with no saved import checks and no handshakes.
+    The ladder leaves out a voice whose packages an earlier test found not
+    importing (TTSEngine._import_check_cache) unless a handshake of it
+    passed (tts_handshake._cache): on CI, where parler_tts does not
+    import, Indic Parler was left out and these tests read None."""
+    from tts import tts_handshake
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {})
+    monkeypatch.setattr(tts_handshake, '_cache', {})
+
+
 def _make_stub_engine(active_backend=BACKEND_COSYVOICE3):
     """Construct a TTSEngine instance without running __init__ (which
     imports torch / loads GPU backends).  We only need the attributes
