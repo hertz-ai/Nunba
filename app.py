@@ -7188,7 +7188,23 @@ def start_flask():
                 _loop = asyncio.get_running_loop()
                 _loop.set_default_executor(ThreadPoolExecutor(
                     max_workers=_worker_threads, thread_name_prefix='nunba'))
-                await _hcserve(_asgi_app, _hc_config)
+                # The signal.signal patch above only covers Windows, where
+                # hypercorn's loop.add_signal_handler raises
+                # NotImplementedError and it falls back to signal.signal.
+                # On macOS/Linux add_signal_handler raises RuntimeError
+                # ("set_wakeup_fd only works in main thread"), which
+                # hypercorn does not catch: Hypercorn died, Waitress took
+                # over, and ws://<desktop>/peer_link answered 401 from
+                # Flask, so no phone ever held a PeerLink to this desktop.
+                # Off the main thread, hand hypercorn a shutdown trigger
+                # so it installs no signal handlers at all (they are dead
+                # code here, see above).  It never fires: the process ends
+                # through the tray / window-close path, as before.
+                if _th_check.current_thread() is _th_check.main_thread():
+                    await _hcserve(_asgi_app, _hc_config)
+                else:
+                    await _hcserve(_asgi_app, _hc_config,
+                                   shutdown_trigger=asyncio.Event().wait)
 
             logger.info(
                 f"Starting Hypercorn (ASGI) on 0.0.0.0:{args.port} "
