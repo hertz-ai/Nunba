@@ -46,7 +46,7 @@ import { normalizeRestoredMessages } from '../utils/normalizeRestoredMessages';
 import { holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../utils/serverChatHistory';
 import VoiceVisualizer from '../components/VoiceVisualizer';
 import { decrypt, encrypt } from '../utils/encryption';
-import useAuthSession, { setGuestIdentity, clearAuth, silentGuestRefresh } from '../hooks/useAuthSession';
+import useAuthSession, { setGuestIdentity, clearAuth, silentGuestRefresh, postDesktopSignInRecord } from '../hooks/useAuthSession';
 import { logger } from '../utils/logger';
 import { useShellBridge } from '../utils/shellBridge';
 import { matchAgentBySlug, agentPath } from '../utils/agentSlug';
@@ -3418,13 +3418,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // user_data.json stale until the WAMP path delivers a status
     // beacon.  Strict improvement: POST now always fires when any
     // identity/agent field changes.
+    // Through the one poster of the desktop's sign-in record (plain axios:
+    // a refused post must not delete the tab's token as the shared API
+    // clients do on a 401).  It never rejects.
     const sendPostRequest = async () => {
-      try {
-        const data = await chatApi.post('/api/storage/set', payload);
-        logger.log('POST request response:', data);
-      } catch (error) {
-        console.error('Failed to send POST request:', error);
-      }
+      const posted = await postDesktopSignInRecord(payload);
+      logger.log('Desktop sign-in record posted:', posted);
     };
     sendPostRequest();
   }, [
