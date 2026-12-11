@@ -243,6 +243,7 @@ build_exe_options = {
         "llama.llama_health_endpoint",
         "desktop.tray_handler",
         "desktop.platform_utils",
+        "desktop.clipboard_monitor",
         "tts.piper_tts",
         "tts.package_installer",
         "tts.tts_engine",
