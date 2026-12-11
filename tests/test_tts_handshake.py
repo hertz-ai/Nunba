@@ -20,6 +20,8 @@ import os
 import struct
 import sys
 
+import pytest
+
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, PROJECT_ROOT)
 
@@ -98,8 +100,17 @@ class _CrashEngine:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _own_handshake_cache(monkeypatch):
+    """Each test gets its own handshake cache: a verdict left in the
+    module's cache (is_known_failed / is_verified_backend) changes what the
+    TTS ladder picks in every test file that runs after this one."""
+    from tts import tts_handshake
+    monkeypatch.setattr(tts_handshake, '_cache', {})
+
+
 # Each test clears the handshake cache so results don't leak across
-# tests.  The module-level lock makes the clear thread-safe.
+# tests when this file runs as a script (__main__, no fixtures).
 def _clear_cache():
     from tts import tts_handshake
     tts_handshake.invalidate()
@@ -273,6 +284,48 @@ def test_greeting_lang_fallback_to_english():
     # The result reports the effective lang used, not the requested one.
     assert result.lang == GREETING_FALLBACK_LANG
     assert result.phrase == GREETINGS[GREETING_FALLBACK_LANG]
+
+
+# ── Without soundfile, a WAV is measured from its own header ─────────────
+# _measure_duration used to fall back to bytes / (2 x 22050) whenever
+# soundfile did not import, so a 16 kHz voice (mms_tts) was read short:
+# 0.5 s of audio came out 0.36 s and failed the 0.5 s gate (ubuntu CI on
+# #92, test_the_first_reply_in_an_agents_language_finds_its_voice_warm).
+
+@pytest.fixture
+def no_soundfile(monkeypatch):
+    """soundfile does not import, as on a box without it."""
+    monkeypatch.setitem(sys.modules, 'soundfile', None)
+
+
+@pytest.mark.parametrize('rate', [16000, 22050, 24000])
+def test_a_wav_is_measured_from_its_header_without_soundfile(no_soundfile, tmp_path, rate):
+    from tts.tts_handshake import _measure_duration
+    path = str(tmp_path / 'half_second.wav')
+    _write_valid_wav(path, n_samples=rate // 2, rate=rate)
+    assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(0.5)
+
+
+def test_a_file_that_is_not_a_wav_still_gets_the_byte_estimate(no_soundfile, tmp_path):
+    from tts.tts_handshake import _measure_duration
+    path = str(tmp_path / 'not_a_wav.bin')
+    with open(path, 'wb') as f:
+        f.write(b'\x00' * (44 + 2 * 22050))
+    assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(1.0)
+
+
+def test_a_16khz_voice_passes_the_handshake_without_soundfile(no_soundfile):
+    from tts import tts_handshake
+
+    class _SixteenKhzEngine(_ValidWavEngine):
+        def synthesize(self, text, output_path, language=None, **kwargs):
+            _write_valid_wav(output_path, n_samples=9000, rate=16000)  # 0.56 s
+            return output_path
+
+    result = tts_handshake.run_handshake(_SixteenKhzEngine(), 'fake_16k', lang='en',
+                                         timeout_s=5, broadcast=False, play_audio=False)
+    assert result.ok is True, result.err
+    assert result.duration_s == pytest.approx(0.5625)
 
 
 if __name__ == '__main__':

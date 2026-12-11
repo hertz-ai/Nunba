@@ -149,10 +149,13 @@ def _measure_duration(wav_path: str, n_bytes: int) -> float:
     """Return audio duration in seconds.
 
     Preferred path: ``soundfile`` gives us an accurate frames/rate
-    reading.  If soundfile isn't available (degraded Piper-only
-    install), fall back to a rough estimate from byte count assuming
-    16-bit mono at 22kHz — enough to distinguish "empty" from
-    "half-second phrase" which is the whole point of this gate.
+    reading.  Without soundfile (it does not import), a WAV is read by
+    the standard library's ``wave``, which gives the same frames/rate
+    from the file's own header.  Only a file neither can read gets a
+    rough estimate from byte count assuming 16-bit mono at 22kHz —
+    enough to distinguish "empty" from "half-second phrase".  The
+    estimate is no longer used for a WAV: it read a 16 kHz voice
+    (mms_tts) short, 0.5 s of audio as 0.36 s, and failed the gate.
     """
     try:
         import soundfile as sf  # type: ignore[import-not-found]
@@ -161,8 +164,14 @@ def _measure_duration(wav_path: str, n_bytes: int) -> float:
                 return 0.0
             return len(f) / float(f.samplerate)
     except Exception:
+        pass
+    try:
+        import wave
+        with wave.open(wav_path, "rb") as w:
+            rate = w.getframerate()
+            return w.getnframes() / float(rate) if rate > 0 else 0.0
+    except Exception:
         # Fallback: bytes → seconds, 2 bytes/sample × 22050 Hz.
-        # Undershoots for 24kHz engines but errs on the safe side.
         return max(0.0, (n_bytes - 44) / (2 * 22050.0))
 
 
