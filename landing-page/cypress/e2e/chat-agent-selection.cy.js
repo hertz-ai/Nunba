@@ -1159,7 +1159,13 @@ describe('Chat Agent Selection', () => {
         cy.get('body').should(($b) => {
           const box = header($b).parentElement;
           expect(box.scrollHeight - box.clientHeight, 'px the chat can scroll').to.be.greaterThan(600);
-          expect(box.scrollHeight - box.scrollTop - box.clientHeight, 'px from the chat end').to.be.at.most(2);
+          // The page lands on the end marker after the last row (scrollIntoView), so the list's own
+          // bottom padding (16 px) stays below the fold: measured 12 Dec, marker bottom 756.3 at the
+          // box's 757, 15 px left to scroll.  "At the end" is that marker in view.
+          const list = $b[0].ownerDocument.querySelector('[role="log"]');
+          const pad = parseFloat($b[0].ownerDocument.defaultView.getComputedStyle(list).paddingBottom) || 0;
+          expect(box.scrollHeight - box.scrollTop - box.clientHeight, 'px from the chat end, past the list\'s own padding')
+            .to.be.at.most(pad + 2);
         });
         // Scrolled up until the 4th message's top is 20 px above the chat's top edge: it runs under
         // the row, and the move up is more than the row's height, so the row comes back.
@@ -1244,6 +1250,13 @@ describe('Chat Agent Selection', () => {
           expect(v.left, 'the idle face sits beside the chat, not under it')
             .to.be.at.least(rect(chatCol).right - 1);
           expect(v.right, 'the idle face is in the window').to.be.at.most(row.right + 1);
+          // Owner 12 Dec: "the 14px overlap is coz of the video having a left offset or right margin
+          // pushed to left".  The 420 px face fits this 426 px column (agent list open); only its
+          // 20 px gap from the column's right edge pushed it 14 px over the chat.  The gap gives
+          // way; the face keeps the size the screen gives it.
+          expect(Math.round(v.width), 'the face keeps the width the screen gives it (420 px at 1707)')
+            .to.equal(420);
+          expect(v.right, 'the face is inside its own column').to.be.at.most(rect(col).right + 1);
           // The long word wraps in its own row: no part of the row runs past the chat's edge, and
           // no box in it holds text wider than itself (a text run past a box's edge, cut off).
           const loopRow = Array.from(chatCol.querySelectorAll(ROWS))

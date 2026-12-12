@@ -2200,6 +2200,16 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     return 260;
   };
 
+  // #268 (owner 12 Dec: "the 14px overlap is coz of the video having a left offset or right margin
+  // pushed to left"): the face's gap from its column's right edge.  1.25rem where the column has
+  // room for it; only what is spare where it has not (a 420 px face in the 426 px column beside an
+  // open agent list keeps 6 px), so the gap never pushes the face over the chat and the face keeps
+  // the size the screen gives it.
+  const faceRightGap = () => {
+    const w = getVideoWidthforMobile();
+    return typeof w === 'number' ? `clamp(0px, calc(100% - ${w}px), 1.25rem)` : '1.25rem';
+  };
+
   const changeMediaMode = (newMode, {remember = true} = {}) => {
     setMediaMode(newMode);
     // The person's own choice (the mode menu, the cycle button) is remembered for this agent and
@@ -6589,13 +6599,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           // #179 (Hevolve 723cc97): the cap keeps the whole clip above the 11rem
                           // on a short landscape screen; a tall one never reaches it.
                           // #268: the width is set by the screen (420 px at 1707), not by this
-                          // column; with the agent list open the 30% column is narrower (426 px),
-                          // and the face ran 14 px over the chat's right edge, where the person's
-                          // own messages sit.  max-w keeps it inside its column, right-5 included.
+                          // column; with the agent list open the 30% column is 426 px, and a fixed
+                          // 1.25rem gap from its right edge pushed the face 14 px over the chat.
+                          // The gap gives way (faceRightGap); max-w-full only where even no gap
+                          // leaves the column narrower than the face.
+                          style={window.innerWidth <= 768 ? undefined : {right: faceRightGap()}}
                           className={`${
                             window.innerWidth <= 768
                               ? 'absolute top-0 '
-                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] max-w-[calc(100%-1.25rem)] '
+                              : 'absolute bottom-44 max-h-[calc(100%-11rem)] max-w-full '
                           } object-contain rounded-lg transition-opacity duration-300 ${
                             clipSeen === videoUrl ? 'opacity-100' : 'opacity-0'}`}
                           autoPlay
@@ -6621,11 +6633,12 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           ref={liveVideoRef}
                           src={liveFace.url}
                           width={getVideoWidthforMobile()}
-                          // #268: the same box as the idle clip above, so the same width cap.
+                          // #268: the same box as the idle clip above, so the same gap.
+                          style={window.innerWidth <= 768 ? undefined : {right: faceRightGap()}}
                           className={`${
                             window.innerWidth <= 768
                               ? 'absolute top-0 '
-                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] max-w-[calc(100%-1.25rem)] '
+                              : 'absolute bottom-44 max-h-[calc(100%-11rem)] max-w-full '
                           } object-contain rounded-lg transition-opacity duration-300 ${
                             liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
                           playsInline
