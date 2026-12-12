@@ -381,14 +381,18 @@ export const consentApi = {
   // the card's "Never ask again for this agent" and Admin's Off, the
   // standing no for that agent (HARTOS ConsentService.decline); without it
   // a no on a camera or screen ask an agent's task filed is for that
-  // request only.
-  decline: ({consent_type, scope, agent_id, request_id, never_ask_again}) =>
+  // request only.  reply / dont_have: a credential ask answered with the
+  // owner's words instead of the value, by its request_id (decline_consent):
+  // a no for that request only, and the words reach the asking agent.
+  decline: ({consent_type, scope, agent_id, request_id, never_ask_again, reply, dont_have}) =>
     socialApi.post('/consent/decline', {
       consent_type,
       scope,
       agent_id,
       request_id,
       never_ask_again,
+      reply,
+      dont_have,
     }),
 
   // POST /api/social/consent/later — put an open ask off on every surface
