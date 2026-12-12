@@ -118,3 +118,38 @@ def test_one_starter_alone_still_starts_and_clears_the_lock(tmp_path, monkeypatc
     assert _cfg(tmp_path)._start_server_once() is True
     assert box.spawns == 1
     assert not (tmp_path / _SERVER_START_LOCK).exists()
+
+
+def test_a_lock_made_but_not_filled_is_still_cleared_by_its_holder(tmp_path, monkeypatch):
+    """The lock file is the holder's from the moment it exists.  A write that
+    fails after the create (a full disk) must not leave the file behind for
+    the next starter to wait out (review rv_dd2a F1, reproduced)."""
+    import builtins
+    import llama.llama_config as mod
+
+    class _WriteFails:
+        def __init__(self, f):
+            self._f = f
+
+        def __enter__(self):
+            self._f.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._f.__exit__(*exc)
+
+        def write(self, _text):
+            raise OSError(28, 'No space left on device')
+
+    def open_x_write_fails(path, mode='r', *a, **k):
+        f = builtins.open(path, mode, *a, **k)
+        return _WriteFails(f) if mode == 'x' else f
+
+    box = _Box()
+    monkeypatch.setattr(mod, 'open', open_x_write_fails, raising=False)
+    monkeypatch.setattr(LlamaConfig, '_do_start_server', box.spawn)
+    monkeypatch.setattr(LlamaConfig, 'is_llm_available', lambda self: box.serving)
+    assert _cfg(tmp_path)._start_server_once() is True
+    assert box.spawns == 1
+    assert not (tmp_path / _SERVER_START_LOCK).exists(), \
+        "an empty start lock was left behind after its holder's start ended"

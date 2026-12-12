@@ -2707,8 +2707,11 @@ class LlamaConfig:
                                    "starting our own", exc_info=True)
             try:
                 with open(lock_file, 'x') as f:
+                    # Ours from the moment it exists: a write that fails
+                    # after the create must not leave the file behind for
+                    # the next starter to wait out.
+                    held = True
                     f.write(str(os.getpid()))
-                held = True
                 break
             except FileExistsError:
                 continue
@@ -2726,8 +2729,8 @@ class LlamaConfig:
             if held:
                 try:
                     lock_file.unlink(missing_ok=True)
-                except Exception:
-                    pass
+                except OSError:
+                    logger.debug("Server start lock not removed", exc_info=True)
 
     def _derive_ctx_size(self, model_preset, model_path=None, experts_in_ram=False):
         """Context size for a llama-server spawn, derived from the box.
