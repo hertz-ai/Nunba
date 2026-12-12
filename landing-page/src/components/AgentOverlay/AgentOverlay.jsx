@@ -2253,6 +2253,16 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       });
       if (pointers.length) setOverlays((prev) => prev.filter((o) => !pointers.includes(o)));
     }
+    // One put off (Later, here or elsewhere) is done too: it never comes back
+    // answered.  A consent answer never reaches dropAnswered, which ends the
+    // hold of an agent's question (rv_hook1212 on 923f9746, D1).
+    for (const [askId, held] of Array.from(laterRef.current)) {
+      if ((held.card.type || held.card._type) === 'consent.request'
+          && answerCoversAsk(answer, held.card)) {
+        clearTimeout(held.timer);
+        laterRef.current.delete(askId);
+      }
+    }
     setOverlays((prev) => {
       const gone = prev.filter((o) => o._type === 'consent.request'
         && answerCoversAsk(answer, o));
@@ -2494,8 +2504,12 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   const putOffHere = useCallback((later) => {
     const askId = later && later.ask_id;
     if (!askId) return;
+    // A waiting notice is keyed by its card's ask_id, else its msg_id
+    // (waitForChat): a consent ask's notice is found by the card it waits
+    // with (rv_hook1212 on 923f9746, D2).
     const its = (o) => o.ask_id === askId || o.request_id === askId
-      || o.msg_id === `waiting:${askId}`;
+      || o.msg_id === `waiting:${askId}`
+      || Boolean(o.waits && o.waits.request_id === askId);
     const shown = overlaysRef.current.filter(its);
     const waiting = pendingRef.current.find((c) => c.ask_id === askId || c.request_id === askId);
     const prior = laterRef.current.get(askId);
@@ -2661,7 +2675,7 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
                   background: 'rgba(108,99,255,0.2)', color: ACCENT, border: '1px solid rgba(108,99,255,0.3)' }} />
             )}
             {/* Close button (Dismiss): on an ask's card it dismisses the ask
-                everywhere; its Later puts it off on this surface only */}
+                everywhere; its Later puts it off everywhere too (putOff) */}
             <IconButton size="small" aria-label="Dismiss"
               onClick={() => { if (overlay.ask_id) dismissAsk(overlay.ask_id); dismiss(overlay._id); }}
               sx={{ position: 'absolute', top: 4, right: 4, color: 'rgba(255,255,255,0.4)', '&:hover': { color: '#fff' } }}>
