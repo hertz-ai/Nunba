@@ -6588,10 +6588,14 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           onLoadedMetadata={handleLoadedMetadata}
                           // #179 (Hevolve 723cc97): the cap keeps the whole clip above the 11rem
                           // on a short landscape screen; a tall one never reaches it.
+                          // #268: the width is set by the screen (420 px at 1707), not by this
+                          // column; with the agent list open the 30% column is narrower (426 px),
+                          // and the face ran 14 px over the chat's right edge, where the person's
+                          // own messages sit.  max-w keeps it inside its column, right-5 included.
                           className={`${
                             window.innerWidth <= 768
                               ? 'absolute top-0 '
-                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] '
+                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] max-w-[calc(100%-1.25rem)] '
                           } object-contain rounded-lg transition-opacity duration-300 ${
                             clipSeen === videoUrl ? 'opacity-100' : 'opacity-0'}`}
                           autoPlay
@@ -6617,10 +6621,11 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                           ref={liveVideoRef}
                           src={liveFace.url}
                           width={getVideoWidthforMobile()}
+                          // #268: the same box as the idle clip above, so the same width cap.
                           className={`${
                             window.innerWidth <= 768
                               ? 'absolute top-0 '
-                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] '
+                              : 'absolute bottom-44 right-5 max-h-[calc(100%-11rem)] max-w-[calc(100%-1.25rem)] '
                           } object-contain rounded-lg transition-opacity duration-300 ${
                             liveFace.shown ? 'opacity-100' : 'opacity-0'}`}
                           playsInline
@@ -6769,10 +6774,21 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 the fixed-width media (orb) pane. The composer + its demarcator
                 line live BELOW the whole [messages | orb] row and span the FULL
                 width, so the media pane is md:h-full (NOT h-screen) and never
-                overflows down into the composer band. */}
+                overflows down into the composer band.
+                #260 (owner 11 Dec on #42: "i still see that in desktop", "just the gap"): the header
+                row pins (sticky top-0) at this column's content edge, so a top padding is a strip under
+                the video where the scrolled chat shows.  In portrait Video Mode (faceFillsColumn) the
+                column has none: the row starts at the video's bottom edge.
+                #268 (owner 11 Dec: maximized Video Mode showed no video): a word too long for a
+                line (a speech decode loop, 2400-3400 px of Tamil with no break) made this column's
+                minimum its width, and the media pane was squeezed to 0 px.  min-w-0 lets it take
+                only the rest of the row, and the messages wrap such a word (ChatMessageList).  Not
+                while an image or PDF fills the media pane (w-full): the chat then keeps its own
+                minimum, or it would be squeezed to nothing (rv_L1211 F1). */}
             <div
               ref={chatColumnRef}
-              className="flex-1 w-full min-h-0 flex flex-col overflow-x-clip overflow-y-auto pt-2 md:pt-0"
+              className={`flex-1 w-full ${uploadedImage || uploadedPdf ? '' : 'min-w-0'} min-h-0 flex flex-col overflow-x-clip overflow-y-auto ${
+                faceFillsColumn ? '' : 'pt-2 md:pt-0'}`}
             >
               {/* Chat header bar — GPU tier badge surfaces the speculation-capability
                   boundary (see components/chat/GpuTierBadge.jsx for the product-owner +

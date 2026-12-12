@@ -1074,6 +1074,11 @@ describe('Chat Agent Selection', () => {
     // starts at the video's bottom edge and the chat below it is not covered.  The orb (Audio Only)
     // keeps its 35vh box; the Video Mode orb waits in the video's box, so the chat never jumps at the
     // clip's fade-in (review rv_M1210 r3).  Red on df771ab1: the header row starts ~38 px under the video.
+    // The owner again on #42 (11 Dec ~12:20 IST, the chat scrolled up: "i still see that in desktop",
+    // then "not the original issue just the gap"): the row is pinned (sticky top-0) at the chat
+    // column's content edge, and the column's own top padding left an 8 px strip under the video
+    // where the scrolled chat showed.  The row now starts at the video's bottom edge, at the chat's
+    // top and scrolled, and no message shows above it.  Red on 923f9746: the row starts 8 px under it.
     it('5.10 #260: docked portrait Video Mode: the header row sits right under the video; the orb box is unchanged',
       () => {
         const agentFace = {
@@ -1089,11 +1094,15 @@ describe('Chat Agent Selection', () => {
           .as('facePrompts260');
         cy.intercept('GET', '**/cy-fixture/idle-clip-260.mp4', {fixture: 'idle-clip-260.mp4,null',
           headers: {'content-type': 'video/mp4', 'cache-control': 'no-store'}});
-        const open = (mode) => cy.visit('/local', {timeout: 60000, failOnStatusCode: false,
+        const open = (mode, chat) => cy.visit('/local', {timeout: 60000, failOnStatusCode: false,
           onBeforeLoad: (win) => {
             seed(mode)(win);
             win.localStorage.setItem('welcome_done', 'true');
             win.localStorage.setItem('active_agent_id', String(agentFace.prompt_id));
+            if (chat) {
+              win.localStorage.setItem(`chat_messages_${agentFace.prompt_id}`,
+                JSON.stringify({agentId: agentFace.prompt_id, messages: chat}));
+            }
             // The header row's top on every frame (rv_M1210 r3: the chat must not jump when the
             // clip fades in over the waiting orb).
             const tops = [];
@@ -1117,7 +1126,7 @@ describe('Chat Agent Selection', () => {
           const v = rect($b.find('video[src*="idle-clip-260.mp4"]')[0]);
           const h = rect(header($b));
           expect(v.height, 'the video is drawn').to.be.greaterThan(100);
-          expect(h.top - v.bottom, 'px of black between the video and the header row').to.be.within(-1, 10);
+          expect(h.top - v.bottom, 'px from the video\'s bottom edge to the header row').to.be.within(-1, 1);
         });
         cy.get('body').then(($b) => {
           const v = rect($b.find('video[src*="idle-clip-260.mp4"]')[0]);
@@ -1131,6 +1140,48 @@ describe('Chat Agent Selection', () => {
           expect(Math.max(...tops) - Math.min(...tops), `header row tops seen: ${[...new Set(tops)]}`)
             .to.be.at.most(2);
         });
+        // A long chat, scrolled to its end and back up as the owner did: the row is back, its top is
+        // the video's bottom, and no message shows between them (the scrolled chat runs under the row).
+        const LINE = 'A long note about rainbows, sunlight and raindrops, long enough to wrap. ';
+        const chat = Array.from({length: 14}, (_, i) => ({
+          type: 'user', content: `${i + 1}. ${LINE.repeat(3)}`, timestamp: Date.now() - (14 - i) * 60000,
+        }));
+        // The server copy of the chat adds nothing (utils/serverChatHistory restoreServerHistory).
+        cy.intercept('GET', '**/conversation*', {statusCode: 200, body: []});
+        open('video', chat);
+        cy.wait('@facePrompts260', {timeout: 300000});
+        cy.get('video[src*="idle-clip-260.mp4"]', {timeout: 30000}).should(($v) => {
+          expect($v[0].currentTime, 'the idle clip plays').to.be.greaterThan(0.5);
+        });
+        cy.get(ROWS, {timeout: 20000}).should('have.length.at.least', 14);
+        // The page lands on the newest message when the chat fills (#200, after a 50 ms timer); a
+        // scroll up before that would be undone.
+        cy.get('body').should(($b) => {
+          const box = header($b).parentElement;
+          expect(box.scrollHeight - box.clientHeight, 'px the chat can scroll').to.be.greaterThan(600);
+          expect(box.scrollHeight - box.scrollTop - box.clientHeight, 'px from the chat end').to.be.at.most(2);
+        });
+        // Scrolled up until the 4th message's top is 20 px above the chat's top edge: it runs under
+        // the row, and the move up is more than the row's height, so the row comes back.
+        cy.get('body').then(($b) => {
+          const h = header($b);
+          const box = h.parentElement;
+          const from = box.scrollTop;
+          box.scrollTop += rect(box.querySelectorAll(ROWS)[3]).top - rect(box).top + 20;
+          expect(from - box.scrollTop, 'px scrolled up').to.be.greaterThan(h.offsetHeight);
+        });
+        cy.get('body').should(($b) => {
+          const v = rect($b.find('video[src*="idle-clip-260.mp4"]')[0]);
+          const h = header($b);
+          const r = rect(h);
+          expect(h.hasAttribute('data-hidden'), 'the row is back after the scroll up').to.equal(false);
+          const msgs = Array.from(h.parentElement.querySelectorAll(ROWS), rect);
+          expect(msgs.some((m) => m.top < v.bottom && m.bottom > r.bottom),
+            'a message runs from above the chat\'s top to below the row').to.equal(true);
+          // Flush: no room between the video and the row for the message that runs under it to show.
+          expect(r.top - v.bottom, 'px from the video\'s bottom edge to the header row, chat scrolled')
+            .to.be.within(-1, 1);
+        });
         // The orb (Audio Only) keeps its 35vh box: an agent with no face (a face agent opens in
         // Video Mode whatever mode was saved).
         cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('audio')});
@@ -1140,6 +1191,69 @@ describe('Chat Agent Selection', () => {
           const h = header(Cypress.$(win.document.body));
           const col = h.parentElement.previousElementSibling; // the media column, before the chat column
           expect(Math.round(rect(col).height), 'the orb column height (35vh of 898)').to.be.within(312, 316);
+        });
+      });
+
+    it('5.11 #268: a wide window keeps its video column beside a chat holding a word too long for a line',
+      () => {
+        // Owner 11 Dec 21:49 IST, maximized window, Video Mode: Quick Lesson's chat held speech
+        // decode loops (one Tamil "word" of 180-218 letters, 2400-3400 px with no break), the chat
+        // column would not shrink below it, and the video column was squeezed to 0 px.
+        const agentFace = {
+          prompt_id: 990268, id: 990268, name: 'Cypress Quick Lesson 268', type: 'local',
+          teacher_avatar_id: 990268, // a face agent opens in Video Mode
+          fillers: [{type: 'idle', page_link: '/cy-fixture/idle-clip-268.mp4'}],
+          create_agent: false, is_active: true, is_public: false, user_id: 999, image_url: '',
+          created_date: '2026-12-11T00:00:00', description: 'Quick lessons with a face.',
+        };
+        cy.intercept('GET', '**/prompts*',
+          {statusCode: 200, body: {...promptsFixture, prompts: [localAssistant, agentA, agentFace]}})
+          .as('facePrompts268');
+        cy.intercept('GET', '**/cy-fixture/idle-clip-268.mp4', {fixture: 'idle-clip-260.mp4,null',
+          headers: {'content-type': 'video/mp4', 'cache-control': 'no-store'}});
+        // The server copy of the chat adds nothing (utils/serverChatHistory restoreServerHistory).
+        cy.intercept('GET', '**/conversation*', {statusCode: 200, body: []});
+        // The loop as it reached the chat: "voice B: " then irundhu + vittu x34, then two words.
+        const LOOP = `இருந்து${'விட்டு'.repeat(34)}`;
+        const chat = [
+          {type: 'user', content: 'Why is the sky blue?', timestamp: Date.now() - 120000},
+          {type: 'user', content: `voice B: ${LOOP} அந்த நேரம்`,
+            timestamp: Date.now() - 60000},
+        ];
+        cy.viewport(1707, 912); // the owner's maximized window, in CSS px (2560 x 1368 at 150%)
+        cy.visit('/local', {timeout: 60000, failOnStatusCode: false, onBeforeLoad: (win) => {
+          seed('video')(win);
+          win.localStorage.setItem('welcome_done', 'true');
+          win.localStorage.setItem('active_agent_id', String(agentFace.prompt_id));
+          win.localStorage.setItem(`chat_messages_${agentFace.prompt_id}`,
+            JSON.stringify({agentId: agentFace.prompt_id, messages: chat}));
+        }});
+        cy.wait('@facePrompts268', {timeout: 300000});
+        cy.get(ROWS, {timeout: 20000}).should('have.length.at.least', 2);
+        cy.get('video[src*="idle-clip-268.mp4"]', {timeout: 30000}).should(($v) => {
+          expect($v[0].currentTime, 'the idle clip plays').to.be.greaterThan(0.5);
+        });
+        const rect = (el) => el.getBoundingClientRect();
+        cy.get('body').should(($b) => {
+          const chatCol = $b.find('[data-testid="voice-privacy-pill"]').parent()[0].parentElement;
+          const col = chatCol.previousElementSibling; // the media column, before the chat column
+          const row = rect(chatCol.parentElement);
+          expect(rect(col).width / row.width, 'the video column\'s share of the row').to.be.within(0.29, 0.31);
+          const v = rect($b.find('video[src*="idle-clip-268.mp4"]')[0]);
+          expect(v.width, 'the idle face is drawn').to.be.greaterThan(100);
+          expect(v.left, 'the idle face sits beside the chat, not under it')
+            .to.be.at.least(rect(chatCol).right - 1);
+          expect(v.right, 'the idle face is in the window').to.be.at.most(row.right + 1);
+          // The long word wraps in its own row: no part of the row runs past the chat's edge, and
+          // no box in it holds text wider than itself (a text run past a box's edge, cut off).
+          const loopRow = Array.from(chatCol.querySelectorAll(ROWS))
+            .find((r) => r.textContent.includes('voice B:'));
+          const past = [loopRow, ...loopRow.querySelectorAll('*')]
+            .filter((el) => rect(el).right > rect(chatCol).right + 1
+              || (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1))
+            .map((el) => `${el.tagName}.${el.className}`.slice(0, 60));
+          expect(past, 'boxes of the long word\'s row past the chat\'s edge or cutting text off')
+            .to.deep.equal([]);
         });
       });
   });
