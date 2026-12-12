@@ -2683,35 +2683,51 @@ class LlamaConfig:
         # its own LlamaConfig instance, so in-memory flags don't work.
         lock_file = self.config_dir / _SERVER_START_LOCK
 
-        # Another process already starting: wait it out (one lock protocol,
-        # _wait_for_start_under_way); its server serving is reused.
-        waited = self._wait_for_start_under_way(done=self.is_llm_available)
-        if waited == 'served':
-            logger.info("Server started by another process — reusing")
-            return True
-        if waited in ('ended', 'timed_out'):
+        # Looking for the lock and taking it are one step (an exclusive
+        # create): two starters that looked together both found no lock and
+        # both started (live 2026-12-12 09:34 IST, two 4B servers in the same
+        # millisecond).  The starter that loses the create waits the winner
+        # out like any later starter.
+        held = False
+        for _ in range(3):
+            # Another process already starting: wait it out (one lock
+            # protocol, _wait_for_start_under_way); its server serving is reused.
+            waited = self._wait_for_start_under_way(done=self.is_llm_available)
+            if waited == 'served':
+                logger.info("Server started by another process — reusing")
+                return True
+            if waited in ('ended', 'timed_out'):
+                try:
+                    if self.is_llm_available():
+                        return True
+                    logger.warning("Server start by another process timed out")
+                    return False
+                except Exception:
+                    logger.warning("The server another process started could not be checked; "
+                                   "starting our own", exc_info=True)
             try:
-                if self.is_llm_available():
-                    return True
-                logger.warning("Server start by another process timed out")
-                return False
+                with open(lock_file, 'x') as f:
+                    f.write(str(os.getpid()))
+                held = True
+                break
+            except FileExistsError:
+                continue
             except Exception:
-                logger.warning("The server another process started could not be checked; "
-                               "starting our own", exc_info=True)
-
-        # Acquire lock
-        try:
-            lock_file.write_text(str(os.getpid()))
-        except Exception:
-            pass
+                logger.warning("Server start lock not written; starting without it",
+                               exc_info=True)
+                break
+        else:
+            logger.warning("Server start lock was taken at every try; starting without it")
 
         try:
             return self._do_start_server(model_preset, force_new_port)
         finally:
-            try:
-                lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
+            # The lock is its holder's until the start ends.
+            if held:
+                try:
+                    lock_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     def _derive_ctx_size(self, model_preset, model_path=None, experts_in_ram=False):
         """Context size for a llama-server spawn, derived from the box.
