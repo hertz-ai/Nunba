@@ -1,6 +1,6 @@
 import OTPModal from './OTPModal';
 
-import {setSessionPhone} from '../hooks/useAuthSession';
+import {postDesktopSignInRecord, setSessionPhone} from '../hooks/useAuthSession';
 import {mailerApi} from '../services/socialApi';
 import {encrypt} from '../utils/encryption';
 
@@ -183,6 +183,15 @@ export default function NewSignUp() {
       setExpireTime(expireTokenTime);
 
       if (result?.access_token) {
+        // A sign-in: the desktop takes this login only from a post that
+        // says so (app.py set_storage, 13 Dec), before the tab stores it,
+        // as useAuthSession.setAuthFromOtp does (review rv_login1213 M1).
+        const record = {user_id: String(result.user_id),
+          access_token: String(result.access_token), sign_in: true};
+        if (result.email_address && !['undefined', 'null'].includes(String(result.email_address))) {
+          record.email = String(result.email_address);
+        }
+        await postDesktopSignInRecord(record);
         const encryptedUserId = encryptData(String(result.user_id));
         const encryptedUserEmail = encryptData(result.email_address);
         localStorage.setItem('access_token', result.access_token);
