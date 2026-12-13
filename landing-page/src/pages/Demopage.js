@@ -6971,6 +6971,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 row pins (sticky top-0) at this column's content edge, so a top padding is a strip under
                 the video where the scrolled chat shows.  In portrait Video Mode (faceFillsColumn) the
                 column has none: the row starts at the video's bottom edge.
+                #280 (owner 13 Dec on #48, docked, Audio Only: "the gap above notification ... still
+                exists in latest install"): the orb sits above the chat the same way, and so does an
+                upload in Video Mode, so the padding is dropped whenever a media pane sits above the
+                chat (every narrow window but Text Mode, whose column has no height); at the chat's
+                end the slid-out row then shows nothing under the pane.  Text Mode keeps it, narrow
+                only, written as pt-[0.5rem]: the template stylesheet (assets/css/tailwind.css)
+                sets .pt-2 with !important, so md:pt-0 never won over pt-2 and the 8 px strip showed
+                in a wide window too (owner 13 Dec, maximized: "the gap exists in landscape page as
+                well").
                 #268 (owner 11 Dec: maximized Video Mode showed no video): a word too long for a
                 line (a speech decode loop, 2400-3400 px of Tamil with no break) made this column's
                 minimum its width, and the media pane was squeezed to 0 px.  min-w-0 lets it take
@@ -6980,7 +6989,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             <div
               ref={chatColumnRef}
               className={`flex-1 w-full ${uploadedImage || uploadedPdf ? '' : 'min-w-0'} min-h-0 flex flex-col overflow-x-clip overflow-y-auto ${
-                faceFillsColumn ? '' : 'pt-2 md:pt-0'}`}
+                isTextMode ? 'pt-[0.5rem] md:pt-0' : ''}`}
             >
               {/* Chat header bar — GPU tier badge surfaces the speculation-capability
                   boundary (see components/chat/GpuTierBadge.jsx for the product-owner +

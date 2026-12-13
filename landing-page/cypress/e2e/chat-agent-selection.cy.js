@@ -1079,7 +1079,7 @@ describe('Chat Agent Selection', () => {
     // column's content edge, and the column's own top padding left an 8 px strip under the video
     // where the scrolled chat showed.  The row now starts at the video's bottom edge, at the chat's
     // top and scrolled, and no message shows above it.  Red on 923f9746: the row starts 8 px under it.
-    it('5.10 #260: docked portrait Video Mode: the header row sits right under the video; the orb box is unchanged',
+    it('5.10 #260 #280: docked portrait: the header row sits right under the video, and under the orb; the orb box is unchanged',
       () => {
         const agentFace = {
           prompt_id: 990260, id: 990260, name: 'Cypress Quick Lesson 260', type: 'local',
@@ -1190,17 +1190,53 @@ describe('Chat Agent Selection', () => {
         });
         // The orb (Audio Only) keeps its 35vh box: an agent with no face (a face agent opens in
         // Video Mode whatever mode was saved).
-        cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('audio')});
+        // #280 (owner 13 Dec on #48, docked, Audio Only: "the gap above notification in nunba desktop
+        // still exists in latest install"): the orb sits above the chat as the video does, and the
+        // chat column's top padding kept the same 8 px strip there: at the chat's end the slid-out
+        // row's bottom edge showed under the orb, and the row came back 8 px under it.  The same long
+        // chat, under the orb.  Red on 6f7c787b: 8 px both ways.
+        cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: (win) => {
+          seed('audio')(win);
+          win.localStorage.setItem('welcome_done', 'true');
+          win.localStorage.setItem(`chat_messages_${agentA.prompt_id}`,
+            JSON.stringify({agentId: agentA.prompt_id, messages: chat}));
+        }});
         cy.wait('@facePrompts260', {timeout: 300000});
-        cy.wait(2000);
-        cy.window().then((win) => {
-          const h = header(Cypress.$(win.document.body));
+        cy.get(ROWS, {timeout: 20000}).should('have.length.at.least', 14);
+        // Retried: the column animates its height (transition-all duration-300) as the mode settles
+        // (t278c caught it at 276 px mid-change).
+        cy.get('body', {timeout: 10000}).should(($b) => {
+          const h = header($b);
           const col = h.parentElement.previousElementSibling; // the media column, before the chat column
           expect(Math.round(rect(col).height), 'the orb column height (35vh of 898)').to.be.within(312, 316);
         });
+        // At the chat's end the row has slid out, and none of it shows under the orb.
+        cy.get('body', {timeout: 20000}).should(($b) => {
+          const h = header($b);
+          const col = h.parentElement.previousElementSibling;
+          expect(h.hasAttribute('data-hidden'), 'the row slid out at the chat\'s end').to.equal(true);
+          expect(rect(h).bottom - rect(col).bottom, 'px of the slid-out row showing under the orb')
+            .to.be.at.most(1);
+        });
+        // Scrolled up as above: the row is back, flush under the orb, with a message running under it.
+        cy.get('body').then(($b) => {
+          const box = header($b).parentElement;
+          box.scrollTop += rect(box.querySelectorAll(ROWS)[3]).top - rect(box).top + 20;
+        });
+        cy.get('body').should(($b) => {
+          const h = header($b);
+          const col = h.parentElement.previousElementSibling;
+          const r = rect(h);
+          expect(h.hasAttribute('data-hidden'), 'the row is back after the scroll up').to.equal(false);
+          const msgs = Array.from(h.parentElement.querySelectorAll(ROWS), rect);
+          expect(msgs.some((m) => m.top < rect(col).bottom && m.bottom > r.bottom),
+            'a message runs from above the chat\'s top to below the row').to.equal(true);
+          expect(r.top - rect(col).bottom, 'px from the orb column\'s bottom edge to the header row, chat scrolled')
+            .to.be.within(-1, 1);
+        });
       });
 
-    it('5.11 #268: a wide window keeps its video column beside a chat holding a word too long for a line',
+    it('5.11 #268 #280: a wide window keeps its video column beside a chat holding a word too long for a line, and its header row flush with the chat\'s top',
       () => {
         // Owner 11 Dec 21:49 IST, maximized window, Video Mode: Quick Lesson's chat held speech
         // decode loops (one Tamil "word" of 180-218 letters, 2400-3400 px with no break), the chat
@@ -1268,6 +1304,56 @@ describe('Chat Agent Selection', () => {
           expect(past, 'boxes of the long word\'s row past the chat\'s edge or cutting text off')
             .to.deep.equal([]);
         });
+        // #280 (owner 13 Dec on #48, maximized: "the gap exists in landscape page as well"): the
+        // template stylesheet (assets/css/tailwind.css) sets .pt-2 with !important, so md:pt-0 never
+        // won and the chat column kept an 8 px top padding in a wide window too: a scrolled card
+        // showed between the title bar and the header row.  A long chat, landed at its end and
+        // scrolled back up: the row's top is the chat column's top, in Video Mode and in Text Mode.
+        // Red on 51e08ae7: 8 px.
+        const LINE = 'A long note about rainbows, sunlight and raindrops, long enough to wrap. ';
+        const longChat = Array.from({length: 14}, (_, i) => ({
+          type: 'user', content: `${i + 1}. ${LINE.repeat(6)}`, timestamp: Date.now() - (14 - i) * 60000,
+        }));
+        const header = ($b) => $b.find('[data-testid="voice-privacy-pill"]').parent()[0];
+        const rowFlushAfterScrollUp = (label) => {
+          cy.get(ROWS, {timeout: 20000}).should('have.length.at.least', 14);
+          // The page lands on the newest message when the chat fills (#200); a scroll up before
+          // that would be undone.
+          cy.get('body', {timeout: 20000}).should(($b) => {
+            const box = header($b).parentElement;
+            expect(box.scrollHeight - box.clientHeight, `${label}: px the chat can scroll`).to.be.greaterThan(300);
+            expect(box.scrollTop, `${label}: landed at the chat's end`)
+              .to.be.greaterThan(box.scrollHeight - box.clientHeight - 40);
+          });
+          cy.get('body').then(($b) => {
+            const box = header($b).parentElement;
+            box.scrollTop += rect(box.querySelectorAll(ROWS)[3]).top - rect(box).top + 20;
+          });
+          cy.get('body').should(($b) => {
+            const h = header($b);
+            const box = h.parentElement;
+            expect(h.hasAttribute('data-hidden'), `${label}: the row is back after the scroll up`).to.equal(false);
+            expect(rect(h).top - rect(box).top, `${label}: px from the chat column's top to the header row`)
+              .to.be.within(-1, 1);
+          });
+        };
+        cy.visit('/local', {timeout: 60000, failOnStatusCode: false, onBeforeLoad: (win) => {
+          seed('video')(win);
+          win.localStorage.setItem('welcome_done', 'true');
+          win.localStorage.setItem('active_agent_id', String(agentFace.prompt_id));
+          win.localStorage.setItem(`chat_messages_${agentFace.prompt_id}`,
+            JSON.stringify({agentId: agentFace.prompt_id, messages: longChat}));
+        }});
+        cy.wait('@facePrompts268', {timeout: 300000});
+        rowFlushAfterScrollUp('Video Mode');
+        cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: (win) => {
+          seed('text')(win);
+          win.localStorage.setItem('welcome_done', 'true');
+          win.localStorage.setItem(`chat_messages_${agentA.prompt_id}`,
+            JSON.stringify({agentId: agentA.prompt_id, messages: longChat}));
+        }});
+        cy.wait('@facePrompts268', {timeout: 300000});
+        rowFlushAfterScrollUp('Text Mode');
       });
   });
 });
