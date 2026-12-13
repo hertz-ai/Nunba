@@ -40,6 +40,7 @@ import tts.tts_handshake as hs  # noqa: E402
 from tts.tts_engine import BACKEND_KOKORO, TTSEngine  # noqa: E402
 
 _REAL_FINGERPRINT = te._install_fingerprint
+_REAL_PROBE = te._probe_backend_runnable
 
 
 class _Machine:
@@ -439,3 +440,41 @@ def test_a_voice_that_spoke_here_with_no_new_set_up_is_still_left_alone(
     machine.imports = True
     _start(monkeypatch)
     assert machine.synthesised == []
+
+
+def _on_audio_cpp_with_a_broken_package(monkeypatch):
+    """Kokoro set up to speak through audio.cpp, and its venv's 'kokoro' does not
+    import: the engine's own probe runs (not the machine's stand-in)."""
+    from tts import audio_cpp
+    monkeypatch.setattr(te, '_probe_backend_runnable', _REAL_PROBE)
+    monkeypatch.setattr(bv, 'is_venv_healthy', lambda engine_id, probe_module=None: False)
+    monkeypatch.setattr(audio_cpp, 'runtime',
+                        lambda b: {'server': 'audiocpp_server.exe'} if b == BACKEND_KOKORO else None)
+
+
+def test_a_voice_on_audio_cpp_whose_package_does_not_import_is_checked_and_comes_back(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """Live on build #48 (13 Dec 13:51:23, #265): kokoro was set up on audio.cpp,
+    the recheck stopped at the venv import ('kokoro stays demoted: kokoro is on
+    disk in its venv and does not import'), and kokoro never spoke again."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.speaks = True
+    engine = _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO]
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    assert BACKEND_KOKORO not in _on_file(state_path)['demoted']
+
+
+def test_a_voice_on_audio_cpp_is_runnable_without_its_package(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """The ladder's own question (_can_run_backend, through the same probe):
+    without this, kokoro stays off the ladder after every restart."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    # This test's own copy of the class-wide cache, CUDA known to work: kokoro's
+    # 0.2 GB GPU row asks for CUDA, and nothing here leaks into later tests
+    # (review rv_265b N1; the pattern of test_f5_is_judged_by_its_own_venv).
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {'_torch_cuda': True})
+    engine = TTSEngine(auto_init=False)
+    assert engine._can_run_backend(BACKEND_KOKORO)

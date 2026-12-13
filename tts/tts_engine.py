@@ -1861,8 +1861,16 @@ def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
     Returns False on any probe error (never raises) — the caller can
     choose to retry install rather than propagate an exception.
     None means the probe did not finish (tts._torch_probe): no answer.
+
+    A voice set up to speak through audio.cpp (_speaks_through_audio_cpp) is
+    runnable without its Python package: its worker starts audio.cpp's server
+    before any import (HARTOS kokoro_tool._load).  Live on build #48 (13 Dec
+    13:51:23, #265): kokoro was set up on audio.cpp and stayed demoted, and off
+    the ladder, because its venv's 'kokoro' did not import.
     """
     try:
+        if _speaks_through_audio_cpp(backend):
+            return True
         if _is_venv_backend(backend):
             from tts.backend_venv import is_venv_healthy
             from tts.package_installer import registry_engine_id
@@ -3060,8 +3068,25 @@ class TTSEngine:
             language=language)
 
     def _is_demoted(self, backend: str) -> bool:
+        """True while ``backend`` is demoted.  A demotion past its expires_at is
+        lifted here, the rule hydration applies at boot (_load_persisted_demotions
+        drops expired rows): live 13 Dec 19:52, kokoro's 7-day demotion from 6 Dec
+        18:25 was still in force in a process started before it expired."""
         with self._state_lock:
-            return backend in self._demoted_backends
+            if backend not in self._demoted_backends:
+                return False
+            expires_at = (self._demotion_meta.get(backend) or {}).get('expires_at')
+            if not isinstance(expires_at, (int, float)) or expires_at >= time.time():
+                return True
+            self._demoted_backends.discard(backend)
+            self._demotion_meta.pop(backend, None)
+            self._consecutive_failures[backend] = 0
+            try:
+                self._save_persisted_demotions()
+            except Exception as e:
+                logger.debug(f"TTS: persisting the expired demotion of {backend} failed: {e}")
+        logger.info(f"TTS: {backend} demotion expired; back on the ladder")
+        return False
 
     def _repaired_voice_candidates(self) -> list[tuple[str, str, str]]:
         """(backend, required package, install on disk now) for each demoted
@@ -3161,8 +3186,9 @@ class TTSEngine:
                         if imports:
                             logger.info(
                                 f"TTS: {backend} is demoted and its install "
-                                f"changed: '{required}' imports from its venv "
-                                f"now; checking it with one synthesis")
+                                f"changed: it is runnable now (its venv imports "
+                                f"'{required}', or it speaks through audio.cpp); "
+                                f"checking it with one synthesis")
                             try:
                                 self._check_and_heal(backend)
                             except Exception as e:
@@ -3192,7 +3218,7 @@ class TTSEngine:
                                 f"is on disk in its venv and does not import")
                         else:
                             logger.info(
-                                f"TTS: {backend} stays demoted: it imports "
+                                f"TTS: {backend} stays demoted: it is runnable "
                                 f"and its synthesis check did not pass")
                     finally:
                         with TTSEngine._auto_install_lock:
