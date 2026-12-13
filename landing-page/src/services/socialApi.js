@@ -1,3 +1,4 @@
+import {apiCache} from './apiCache';
 import {createApiClient} from './axiosFactory';
 
 import {
@@ -844,6 +845,23 @@ const chatApiClient = createApiClient(CHAT_API_URL, {
   cache: false,
 });
 
+// The agent list read through the page's one cache (services/apiCache): every
+// caller at once shares one request, a fresh copy answers with none, and a copy
+// in use is renewed before its TTL.  Measured 13 Dec: one agent switch read
+// /prompts 2-6 times (owner: "understand why we need redudant calls and why
+// it's not cached").  Its own client, from the same factory, so the chat
+// client's other GETs (status polls, health, vault) stay uncached.
+const chatReadClient = createApiClient(CHAT_API_URL, {timeout: 180000});
+// Every cached agent list, whatever user it was read for.
+const PROMPTS_CACHE_KEY = /:GET:\/prompts:/;
+const forgetPrompts = () => apiCache.invalidate(PROMPTS_CACHE_KEY);
+// A change to the agents drops the cached list once the server has it.
+const thenForgetPrompts = (request) =>
+  request.then((r) => {
+    forgetPrompts();
+    return r;
+  });
+
 // #119 — progress-aware chat deadline. A long autogen/recipe turn streams
 // thinking-traces while it works; the FIXED 180s axios timeout aborts a turn
 // that is still progressing. Instead each chat request runs under an
@@ -865,9 +883,25 @@ const cloudApiClient = createApiClient(CLOUD_API_URL, {
 });
 
 export const chatApi = {
-  // Get prompts/agents (local and cloud)
-  getPrompts: (userId) =>
-    chatApiClient.get('/prompts', {params: {user_id: userId}}),
+  // Get prompts/agents (local and cloud), through the cache.  fresh: the caller
+  // must see the list as the server has it now (#230: All Agents re-reads it so
+  // an agent built since shows), so the cached copy is dropped first and the
+  // answer stored for the next reader.
+  getPrompts: (userId, {fresh = false} = {}) => {
+    if (fresh) forgetPrompts();
+    return chatReadClient.get('/prompts', {params: {user_id: userId}});
+  },
+  // An agent was made or changed outside this module (a chat turn built it):
+  // the next list read asks the server.
+  forgetPrompts,
+
+  // An agent's saved chat rows (routes/db_routes.py GET /conversation: user_id,
+  // topic, limit, before), newest first, through the same cache as the list:
+  // the loads of one switch share one read (utils/serverChatHistory
+  // restoreServerHistory; forgetServerHistory drops an agent's pages).
+  // silentError: the chat shows what it holds when this fails, as before.
+  getConversation: (params) =>
+    chatReadClient.get('/conversation', {params, silentError: true}),
 
   // Get ALL public prompts (local-first, includes cloud merge)
   getPublicPrompts: () => chatApiClient.get('/prompts/public'),
@@ -932,7 +966,7 @@ export const chatApi = {
   syncAgents: (agents) => chatApiClient.post('/agents/sync', {agents}),
 
   // Agent migration (guest → authenticated)
-  migrateAgents: (data) => chatApiClient.post('/agents/migrate', data),
+  migrateAgents: (data) => thenForgetPrompts(chatApiClient.post('/agents/migrate', data)),
 
   // LLM config (AI provider management)
   getLlmConfig: () => chatApiClient.get('/api/llm/config'),
@@ -1152,7 +1186,8 @@ export const mailerApi = {
     mailerApiClient.get('/get_all_QAs_by_assessment_name', {
       params: {assessment_name: name},
     }),
-  createPromptList: (data) => mailerApiClient.post('/createpromptlist', data),
+  // Local /prompts merges these cloud prompts: its cached list is dropped.
+  createPromptList: (data) => thenForgetPrompts(mailerApiClient.post('/createpromptlist', data)),
   updateQA: (id, data) => mailerApiClient.put(`/updateQA/${id}`, data),
   deleteQA: (id) => mailerApiClient.delete(`/deleteQA/${id}`),
 

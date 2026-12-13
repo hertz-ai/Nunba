@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars, camelcase, import/order, import/no-unresolved, prettier/prettier, valid-jsdoc, react-hooks/exhaustive-deps, react/no-unescaped-entities */
-import React, {useState, useRef, useEffect, useCallback, useMemo} from 'react';
+import React, {useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo} from 'react';
 import {createPortal} from 'react-dom';
 import {useTitleBarRightSlot} from '../components/Shell/TitleBarSlotContext';
 import {v4 as uuidv4} from 'uuid';
@@ -41,9 +41,9 @@ import {
 } from '../utils/liveAvatar';
 import { afterVideoError, idleLinkOf, sameMediaUrl } from '../utils/idleFace';
 import { agentKey, openingMode, rememberChoice } from '../utils/agentMediaMode';
-import { mergeRestoredMessages } from '../utils/mergeRestoredMessages';
+import { firstChatTime, isChatMessage, mergeRestoredMessages, timeOf } from '../utils/mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../utils/normalizeRestoredMessages';
-import { holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../utils/serverChatHistory';
+import { forgetServerHistory, holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../utils/serverChatHistory';
 import VoiceVisualizer from '../components/VoiceVisualizer';
 import { decrypt, encrypt } from '../utils/encryption';
 import useAuthSession, { setGuestIdentity, clearAuth, silentGuestRefresh } from '../hooks/useAuthSession';
@@ -129,6 +129,30 @@ const DEFAULT_ASSISTANT_SEND_HOLD_MS = 2500;
 // reply came.  The same 2 minutes the cloud branch waited before.
 const PUSHED_REPLY_WAIT_MS = 120000;
 
+// The chat draws the newest CHAT_WINDOW messages of the open agent; scrolling
+// to the top draws CHAT_WINDOW more (owner 2026-12-13: "load the last 100
+// messages chunk first folowed by the older on scrolling up just like whatsapp
+// teams etc but do not rtegress").  Measured 13 Dec: the whole history was
+// drawn, 19,020 DOM nodes and 3.4 s of long tasks for a 1000-row chat.
+const CHAT_WINDOW = 100;
+// How near the top of the chat (px) a scroll up draws the older messages.
+const CHAT_OLDER_AT_PX = 80;
+
+// Where the drawn part of the chat starts in `messages`.  `held` is what the
+// last render drew: its first message (`anchor`, by identity), its index and
+// the agent it was for.  A message added at the end leaves the start where it
+// is (no row is re-keyed); messages put in front (the server's older copy)
+// move it with its anchor; another agent, or a chat short enough to draw
+// whole, starts again at the newest CHAT_WINDOW.
+export function chatWindowStart(messages, held, agent, size = CHAT_WINDOW) {
+  if (!Array.isArray(messages) || messages.length <= size) return 0;
+  if (!held || held.agent !== agent || !held.anchor) return messages.length - size;
+  const at = messages.indexOf(held.anchor);
+  if (at >= 0) return at;
+  // The anchor row itself changed (a card answered, a trace opened): same place.
+  return Math.min(held.start, messages.length - size);
+}
+
 // The box the chat scrolls in: the nearest ancestor of endEl (the marker
 // after the last row) that scrolls, or null.
 export function chatScrollBox(endEl) {
@@ -157,8 +181,14 @@ export function boxAtEnd(box) {
 // unknown reason"): a new row, or the last row grew (endBefore -> endNow,
 // both from chatEnd).  A toggle changes neither.  Without them every change
 // counts, as before.
+// Rows put in front (the server's older history, a page loaded on scrolling up) leave the last
+// row the same: that is no move of the end, so it never pulls a reader who scrolled up down,
+// even under their own last message; a reader at the end stays there (rv_278 M3).
 export function followsNewMessages({lastType, shouldScroll, wasAtEnd, endBefore, endNow}) {
   if (shouldScroll) return true;
+  const prepended = Boolean(endBefore && endNow && endNow.rows > endBefore.rows && endNow.last
+    && endNow.last === endBefore.last && endNow.first !== endBefore.first);
+  if (prepended) return Boolean(wasAtEnd);
   const endMoved = !endBefore || !endNow || endNow.rows > endBefore.rows
     || (endNow.rows === endBefore.rows && endNow.size > endBefore.size);
   return endMoved && (lastType === 'user' || Boolean(wasAtEnd));
@@ -179,8 +209,13 @@ export function chatEnd(messages) {
   // retry countdown and a card sent again unchanged leave the end as it was (review rv_demo3).
   const line = last && (last.status === 'failed' || last.status === 'retrying') ? 1 : 0;
   const openCard = last && last.type === 'agent_ui' && !last.cardState ? 1 : 0;
-  return {rows: rows.length,
+  const end = {rows: rows.length,
     size: text(last) + steps.reduce((n, step) => n + 1 + text(step), 0) + line + openCard};
+  // The first and last rows themselves, to tell rows put in front from a new last row
+  // (followsNewMessages).  Not enumerable: two ends still compare by what they count.
+  Object.defineProperty(end, 'first', {value: rows[0]});
+  Object.defineProperty(end, 'last', {value: last});
+  return end;
 }
 
 // Samples per captured mic frame (the Whisper tier's ScriptProcessor).
@@ -1434,6 +1469,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           if (_switchToId) {
             localStorage.setItem('active_agent_id', String(_switchToId));
           }
+          // An open reads the agent's history from the server, never the cache: that read tells
+          // HARTOS the agent was opened (#195 face; rv_278 C1).  This switch's other loads share it.
+          forgetServerHistory(_switchToId);
 
           setTimeout(() => {
             const savedMessages = loadMessagesFromStorage(
@@ -1501,6 +1539,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   useEffect(() => {
     const listOnly = agentListOnlyRef.current && Boolean(currentAgentRef.current);
     agentListOnlyRef.current = false;
+    // The list comes through the cache (chatApi.getPrompts).  A #230 re-read, and a retry while
+    // the page holds no agent (the server still starting), ask the server itself: a cached list
+    // would hide an agent built since, or keep an empty boot-time answer.
+    const freshList = listOnly || allAgents.length === 0;
     if (agentData && !listOnly) {
       setCurrentAgent(agentData);
     }
@@ -1512,7 +1554,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
         // ── Fetch from LOCAL backend first (offline-first) via existing chatApi ──
         try {
-          const localResult = await chatApi.getPrompts(effectiveUserId);
+          const localResult = await chatApi.getPrompts(effectiveUserId, {fresh: freshList});
           // Backend returns { prompts: [...], success: true, ... }
           const responseData = localResult || {};
           const promptsArray = responseData.prompts || responseData;
@@ -2094,6 +2136,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       const last = kept[kept.length - 1];
       const prev = kept.length >= 2 ? kept[kept.length - 2] : null;
       if (last) {
+        // A save that repeats the agent's newest row adds none: POST /conversation keeps one
+        // (routes/db_routes.py; a switch saved the chat it left two or three times, 13 Dec).
         fetch('/conversation', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2104,6 +2148,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             topic: `agent_${promptId}`,
           }),
         }).catch(() => {});
+        // The cached copy may lack this row: the agent's next read asks the server.
+        forgetServerHistory(promptId);
       }
     } catch (_) {}
   };
@@ -2165,7 +2211,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     if (!promptId) return [];
 
     restoreServerHistory({
-      fetchFn: (url) => fetch(url),
+      readFn: chatApi.getConversation,
       userId: effectiveUserId || localStorage.getItem('guest_user_id') || 'guest',
       promptId,
       isOpen: (id) => {
@@ -4069,6 +4115,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       // Quick Lesson's).
       const pickedId = chat.prompt_id || chat.id;
       if (pickedId) localStorage.setItem('active_agent_id', String(pickedId));
+      // An open reads the agent's history from the server, never the cache: that read tells
+      // HARTOS the agent was opened (#195 face; rv_278 C1).  This switch's other loads share it.
+      forgetServerHistory(pickedId);
 
       setTimeout(() => {
         const savedMessages = loadMessagesFromStorage(chat.prompt_id);
@@ -4188,6 +4237,133 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     if (typedRowRef.current !== null && animatingMessageIndex === null) followTyping();
     typedRowRef.current = animatingMessageIndex;
   }, [animatingMessageIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── The drawn part of the chat (CHAT_WINDOW, chatWindowStart; owner 2026-12-13) ──
+  // What the last commit drew: its first message (anchor), its start, the agent, the list.
+  const chatWindowRef = useRef({anchor: null, first: null, start: 0, agent: null, list: []});
+  const [, setChatWindowGrown] = useState(0);
+  // The box's height and scrollTop before older rows are drawn at the top, so the rows the
+  // reader was looking at stay where they were (WhatsApp/Teams); used by one commit within 2 s.
+  const chatKeepRef = useRef(null);
+  // The older-page read of the open agent: one at a time, none once the server has no more.
+  // reveal: the list before its older rows were put in front, until a commit draws them.
+  const olderChatRef = useRef({agent: null, loading: false, done: false, reveal: null});
+  const openChatKey = String(currentAgent?.prompt_id || currentAgent?.id || '');
+  const chatFrom = chatWindowStart(messages, chatWindowRef.current, openChatKey);
+  const shownMessages = useMemo(
+    () => (chatFrom > 0 ? messages.slice(chatFrom) : messages), [messages, chatFrom]);
+  // ChatMessageList's updaters find rows by their index in what it draws: they run on that part.
+  const setShownMessages = useCallback((update) => setMessages((prev) => {
+    if (typeof update !== 'function') return update;
+    const held = chatWindowRef.current;
+    const at = held.anchor ? prev.indexOf(held.anchor) : 0;
+    const from = at >= 0 ? at : held.start;
+    return from > 0 ? [...prev.slice(0, from), ...update(prev.slice(from))] : update(prev);
+  }), []);
+  useLayoutEffect(() => {
+    const first = messages[chatFrom] || null;
+    chatWindowRef.current = {
+      anchor: messages.length > CHAT_WINDOW ? first : null,
+      first,
+      start: chatFrom,
+      agent: openChatKey,
+      list: messages,
+    };
+    const keep = chatKeepRef.current;
+    if (keep && Date.now() - keep.at > 2000) {
+      chatKeepRef.current = null;
+    } else if (keep && keep.first !== first) { // the top of the chat changed: keep the reader's rows
+      chatKeepRef.current = null;
+      const box = chatScrollBox(messagesEndRef.current);
+      if (box) box.scrollTop = keep.top + (box.scrollHeight - keep.height);
+    }
+    // The server's older rows are in the list now (loadOlderChat): draw them above.
+    // Only when they landed hidden behind the drawn part (its first row is the same).
+    const older = olderChatRef.current;
+    if (older.reveal && older.reveal.list !== messages) {
+      const {first: firstBefore} = older.reveal;
+      older.reveal = null;
+      if (chatFrom > 0 && first === firstBefore) showOlderMessages();
+    }
+  });
+  const keepChatScroll = () => {
+    const box = chatScrollBox(messagesEndRef.current);
+    chatKeepRef.current = box
+      ? {height: box.scrollHeight, top: box.scrollTop, first: chatWindowRef.current.first, at: Date.now()}
+      : null;
+  };
+  // CHAT_WINDOW more of the messages the page holds, drawn above.  False when it holds none.
+  const showOlderMessages = () => {
+    const held = chatWindowRef.current;
+    const at = held.anchor ? held.list.indexOf(held.anchor) : -1;
+    if (at <= 0) return false;
+    keepChatScroll();
+    const start = Math.max(0, at - CHAT_WINDOW);
+    chatWindowRef.current = {...held, anchor: held.list[start], start};
+    setChatWindowGrown((n) => n + 1);
+    return true;
+  };
+  // The page holds no older message: the server's page of rows before the oldest one, through
+  // the same loader as the agent's open (restoreServerHistory, `before`), put in front.
+  const loadOlderChat = () => {
+    const open = currentAgentRef.current;
+    const id = open?.prompt_id || open?.id;
+    if (!id) return;
+    if (olderChatRef.current.agent !== String(id)) {
+      olderChatRef.current = {agent: String(id), loading: false, done: false, reveal: null};
+    }
+    const older = olderChatRef.current;
+    if (older.loading || older.done) return;
+    const list = chatWindowRef.current.list;
+    const firstTime = firstChatTime(list);
+    // No timed message to page back from (a switch in progress shows only setup cards).
+    if (firstTime === Infinity) return;
+    // A server message carries its row's created_date as it is stored: the exact cut.
+    const oldest = list.find((m) => isChatMessage(m) && timeOf(m) === firstTime);
+    const before = typeof oldest?.timestamp === 'string' ? oldest.timestamp : new Date(firstTime).toISOString();
+    older.loading = true;
+    restoreServerHistory({
+      readFn: chatApi.getConversation,
+      userId: effectiveUserId || localStorage.getItem('guest_user_id') || 'guest',
+      promptId: id,
+      before,
+      isOpen: (pid) => {
+        const now = currentAgentRef.current;
+        return String(now?.prompt_id || now?.id) === String(pid);
+      },
+      setMessages: (update) => {
+        setMessages((prev) => {
+          const next = update(prev);
+          if (next !== prev) {
+            keepChatScroll(); // runs before the commit, so it reads the box as it is now
+            // They arrive behind the anchor, so hidden: the commit that holds them draws them.
+            older.reveal = {list: prev, first: chatWindowRef.current.first};
+          }
+          return next;
+        });
+      },
+    }).then((added) => {
+      older.loading = false;
+      // 0: the server has no older row.  null: it could not be read (Flask busy), so the next
+      // scroll up asks again (rv_278 m4).
+      if (added === 0) older.done = true;
+    });
+  };
+  // A scroll up to near the top draws the older messages: those held first, then the server's.
+  // Attached on every render, as the listener above, so it always sees this render's list.
+  useEffect(() => {
+    const box = chatScrollBox(messagesEndRef.current);
+    if (!box) return undefined;
+    let lastTop = box.scrollTop;
+    const onScroll = () => {
+      const up = box.scrollTop < lastTop;
+      lastTop = box.scrollTop;
+      if (!up || box.scrollTop > CHAT_OLDER_AT_PX) return;
+      if (!showOlderMessages()) loadOlderChat();
+    };
+    box.addEventListener('scroll', onScroll, {passive: true});
+    return () => box.removeEventListener('scroll', onScroll);
+  });
 
   const handlePlay = async () => {
     if (isTextMode) {
@@ -5504,6 +5680,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   { type: 'system', content: `Agent "${agentName}" created successfully! You can now chat with your new agent.` },
                   { type: 'system', content: `Your agent "${agentName}" has been shared to the social feed! View it in Thought Experiments.` },
                 ]);
+                // The agent exists now: a cached agent list lacks it, and the page it is opened
+                // in below reads that list (#230: a just-built agent missing from All Agents).
+                chatApi.forgetPrompts();
                 if (decryptedUserId && !isGuestMode) {
                   const pid = resultData.prompt_id || turnAgent?.prompt_id;
                   chatApi.syncAgents([{
@@ -7067,11 +7246,13 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                 </>
               ) : (
                 <ChatMessageList
-                  messages={messages}
-                  setMessages={setMessages}
+                  // The newest CHAT_WINDOW messages and any drawn above them (chatWindowStart);
+                  // its indexes are into that part, so its setter and the typing index are too.
+                  messages={shownMessages}
+                  setMessages={chatFrom > 0 ? setShownMessages : setMessages}
                   isRequestInFlight={isRequestInFlight}
                   currentThinkingId={currentThinkingId}
-                  animatingMessageIndex={animatingMessageIndex}
+                  animatingMessageIndex={animatingMessageIndex === null ? null : animatingMessageIndex - chatFrom}
                   duration={duration}
                   typingHold={typingHold}
                   onTyped={followTyping}
