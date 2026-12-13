@@ -862,15 +862,50 @@ def _gpu_voice_on_cpu_torch(backend: str) -> bool:
     the CPU torch build, so it runs on the CPU whatever room the GPU has:
     backend_venv.gpu_engine_on_cpu_torch, the one predicate for that state,
     asked by the voice's registry engine id.  A voice with no venv of its own,
+    one that speaks through audio.cpp (no torch: _speaks_through_audio_cpp),
     or anything that cannot be read, answers False."""
     try:
-        if not _is_venv_backend(backend):
+        if not _is_venv_backend(backend) or _speaks_through_audio_cpp(backend):
             return False
         from tts.backend_venv import gpu_engine_on_cpu_torch
         from tts.package_installer import registry_engine_id
         return gpu_engine_on_cpu_torch(registry_engine_id(backend))
     except Exception:
         return False
+
+
+def _speaks_through_audio_cpp(backend: str) -> bool:
+    """``backend`` speaks through audio.cpp's server, which runs on the CPU:
+    its server, GGUF and eSpeak-ng are set up here (tts.audio_cpp.runtime;
+    owner 2026-12-11).  False when that cannot be read."""
+    try:
+        from tts import audio_cpp
+        return audio_cpp.runtime(backend) is not None
+    except Exception:
+        return False
+
+
+# The first sentence the real-time rule (_falls_behind_playback) asks about:
+# 60 chars, the shorter of the two English lines Kokoro was compared with
+# Piper on (2026-12-11; Piper about 0.59 s for it).
+_FIRST_SENTENCE_CHARS = 60
+
+
+def _falls_behind_playback(backend: str) -> bool:
+    """What setup measured of ``backend`` on the CPU (record_speech_cost)
+    says a first sentence of _FIRST_SENTENCE_CHARS takes longer to make than
+    to play, in a language it was measured in.  False with nothing measured
+    or no engine running: the voice keeps its place, so the check that
+    measures it can reach it."""
+    engine = _engine
+    if engine is None:
+        return False
+    n = _FIRST_SENTENCE_CHARS
+    with engine._state_lock:
+        rows = [(devices or {}).get('cpu')
+                for devices in (engine._speech_cost.get(backend) or {}).values()]
+    return any(row['per_call_s'] + row['per_char_s'] * n > row['audio_per_char_s'] * n
+               for row in rows if row)
 
 
 def _registry_key_to_catalog_id(registry_key: str) -> str:
@@ -1119,7 +1154,13 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # GPU voices whose venv holds the CPU torch build (_gpu_voice_on_cpu_torch):
     # in the key, so a swap to the GPU build reorders on the next read.
     on_cpu_torch = frozenset(be for be in prefs if _gpu_voice_on_cpu_torch(be))
-    cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch)
+    # Voices that speak through audio.cpp's server, on the CPU whatever the
+    # room: their measured speed places them (owner 2026-12-11), so a new
+    # measure reorders on the next read too.
+    on_audio_cpp = frozenset(be for be in prefs if _speaks_through_audio_cpp(be))
+    behind = frozenset(be for be in on_audio_cpp if _falls_behind_playback(be))
+    cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch,
+                 on_audio_cpp, behind)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
     if cached is not None:
         _remember_vram_skips(prefs, cached, free_gb)
@@ -1134,7 +1175,7 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
         registry_key = _BACKEND_TO_REGISTRY_KEY.get(be)
         if not registry_key:
             return True  # CPU backend (piper/espeak) — no GPU budget entry
-        if _runs_on_cpu(be):
+        if _runs_on_cpu(be) or be in on_audio_cpp:
             return True  # runs on the CPU when the GPU has no room
         # By the voice's own vram_key (#225), not 'tts_' + its registry id.
         budget = VRAM_BUDGETS.get(TTSEngine._get_vram_tool_name(be) or '')
@@ -1154,9 +1195,14 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # CPU torch spoke English at 9.9 s a line while Piper's first sentence
     # takes 0.59 s; "realtime ... take more priority than ladder won engine
     # working via CPU").
+    # A voice that speaks through audio.cpp runs on the CPU too, but not on
+    # torch: it fits as it is while what setup measured of it keeps up with
+    # playback (_falls_behind_playback), and goes after the others when not.
     def _fits_as_is(be: str) -> bool:
         if be in on_cpu_torch:
             return False
+        if be in on_audio_cpp:
+            return be not in behind
         return not _runs_on_cpu(be) or _backend_fits_without_cpu(be)
 
     def _backend_fits_without_cpu(be: str) -> bool:
@@ -1761,7 +1807,31 @@ def _install_fingerprint(backend: str, required_pkg: str | None) -> str:
     Two stats and no import: this is the cheap question "did anything get
     installed since I last looked", asked where the ladder skips a demoted
     voice.  Whether the install WORKS is _probe_backend_runnable's question.
+
+    A voice set up to speak through audio.cpp also has that set-up's stamp in
+    it (audio_cpp.installed_stamp, after '|audiocpp:'; a few more stats once
+    audio_cpp.runtime has found it), so a fetch of the server or its GGUF is
+    an install change too (_audio_cpp_set_up_since).
     """
+    try:
+        from tts import audio_cpp
+        audio = audio_cpp.installed_stamp(backend)
+    except Exception:
+        audio = ''
+    venv = _venv_install_fingerprint(backend, required_pkg)
+    return f"{venv}|audiocpp:{audio}" if audio else venv
+
+
+def _audio_cpp_set_up_since(seen: str | None, now_on_disk: str) -> bool:
+    """``now_on_disk`` (an _install_fingerprint) carries an audio.cpp set-up
+    that ``seen`` (one recorded earlier, or None) does not."""
+    _, _, audio = now_on_disk.partition('|audiocpp:')
+    return bool(audio) and f'|audiocpp:{audio}' not in (seen or '')
+
+
+def _venv_install_fingerprint(backend: str, required_pkg: str | None) -> str:
+    """_install_fingerprint's venv part: the package folder's and its
+    site-packages' modification stamps, or ''."""
     try:
         if not required_pkg or not _is_venv_backend(backend):
             return ''
@@ -3008,11 +3078,16 @@ class TTSEngine:
                     for b in self._demoted_backends]
         found = []
         for backend, meta, successes in rows:
-            if meta.get('needs_key') or successes:
+            if meta.get('needs_key'):
                 continue
             required = self._get_required_package(backend)
             now_on_disk = _install_fingerprint(backend, required)
             if not now_on_disk or now_on_disk == meta.get('probed_on'):
+                continue
+            # A voice that spoke here is left alone, unless what is new is an
+            # audio.cpp set-up: it then speaks through another runtime, and
+            # its demotion was earned on the one it had (owner 2026-12-11).
+            if successes and not _audio_cpp_set_up_since(meta.get('probed_on'), now_on_disk):
                 continue
             found.append((backend, required, now_on_disk))
         return found
@@ -3129,6 +3204,59 @@ class TTSEngine:
         import threading as _threading
         _threading.Thread(target=_check_each, daemon=True,
                           name='tts-repaired-voice-recheck').start()
+
+    def _set_up_audio_cpp_voices(self) -> None:
+        """Fetch audio.cpp for each voice set up here that can speak through it
+        and does not yet (tts.audio_cpp; owner 2026-12-11: "wire it similar to
+        how llama.cpp is autosetup"): what is missing of its server and GGUF
+        is fetched (audio_cpp.install), silently (required setup, owner
+        12-03), and the voice's worker is pointed at them.  Then the one check
+        any install gets: a voice that is not demoted gets _check_and_heal's
+        real synthesis, which also records what a line costs it now (its place
+        on the ladder: _filter_ladder_by_vram_budget); a demoted one gets the
+        repaired-voice check (_recheck_repaired_voices), whose install
+        fingerprint carries the audio.cpp set-up, so one set-up earns one
+        check across restarts.  A voice already set up gets nothing here: its
+        worker is pointed at it when the app starts (package_installer
+        ._wire_existing_venv_workers).
+
+        Started by get_tts_engine for the engine that speaks, once, as
+        _recheck_repaired_voices is; on a background thread, under the
+        install guard (_auto_install_pending)."""
+        if self is not _engine:
+            return
+        from tts import audio_cpp
+        voices = [be for be, key in _BACKEND_TO_REGISTRY_KEY.items() if key in audio_cpp.GGUF]
+
+        def _set_up() -> None:
+            for backend in voices:
+                if audio_cpp.runtime(backend) or not audio_cpp.can_set_up(backend):
+                    continue
+                with TTSEngine._auto_install_lock:
+                    if backend in TTSEngine._auto_install_pending:
+                        continue
+                    TTSEngine._auto_install_pending.add(backend)
+                demoted = False
+                try:
+                    if not audio_cpp.install(backend):
+                        continue
+                    TTSEngine._import_check_cache.pop(f'venv:{backend}', None)
+                    demoted = self._is_demoted(backend)
+                    if not demoted:
+                        logger.info(f"TTS: {backend} set up to speak through audio.cpp; "
+                                    f"checking it with one synthesis")
+                        if self._check_and_heal(backend).ok:
+                            self._initialized = False  # the next line chooses again
+                except Exception as e:
+                    logger.warning(f"TTS: audio.cpp setup of {backend} stopped: {e}")
+                finally:
+                    with TTSEngine._auto_install_lock:
+                        TTSEngine._auto_install_pending.discard(backend)
+                if demoted:
+                    self._recheck_repaired_voices()
+
+        import threading as _threading
+        _threading.Thread(target=_set_up, daemon=True, name='tts-audio-cpp-setup').start()
 
     def _queue_first_check(self, prefs, picked, language, is_verified) -> None:
         """Give the voices above the one pass 1 picked a first check, when it is quiet.
@@ -4995,8 +5123,9 @@ class TTSEngine:
             try:
                 from integrations.service_tools.vram_manager import vram_manager
                 already_on_cuda = getattr(inst, '_device', None) == 'cuda'
-                if _gpu_voice_on_cpu_torch(speaking):
-                    # Its venv holds the CPU torch build: it runs on the CPU
+                if _gpu_voice_on_cpu_torch(speaking) or _speaks_through_audio_cpp(speaking):
+                    # Its venv holds the CPU torch build, or it speaks through
+                    # audio.cpp's CPU server: it runs on the CPU
                     # whatever the GPU has, so a load takes nothing from it.
                     # Its running worker reads as 'cuda' all the same, and a
                     # load that left under 0.4 GB sent its line to another
@@ -6008,6 +6137,10 @@ def get_tts_engine(**kwargs) -> TTSEngine:
                 _engine._recheck_repaired_voices()
             except Exception as _re:
                 logger.debug(f"TTS repaired-voice recheck skipped: {_re}")
+            try:
+                _engine._set_up_audio_cpp_voices()
+            except Exception as _ae:
+                logger.debug(f"TTS audio.cpp setup skipped: {_ae}")
         return _engine
 
 

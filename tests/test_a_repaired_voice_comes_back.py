@@ -368,3 +368,74 @@ def test_the_check_is_in_a_language_the_voice_speaks(
     engine._language = desktop
     engine._check_and_heal(BACKEND_KOKORO)
     assert machine.spoken_in == [checked_in]
+
+
+# Owner 2026-12-11: kokoro is set up to speak through audio.cpp (tts/audio_cpp.py).
+# Its demotion (here until 13 Dec, 4 failures) was earned on its Python pipeline,
+# so the new set-up is an install change (_install_fingerprint carries its stamp)
+# and earns the one check, even for a voice that spoke here (203 lines on the
+# owner's desktop): the same record, so once per set-up, across restarts, and a
+# voice lifted on it and demoted again waits for the next one.
+
+@pytest.fixture
+def audio_cpp_set_up(monkeypatch):
+    from tts import audio_cpp
+    stamp = {'now': 'S1'}
+    monkeypatch.setattr(audio_cpp, 'installed_stamp',
+                        lambda b: stamp['now'] if b == BACKEND_KOKORO else '')
+    return stamp
+
+
+def test_a_voice_that_spoke_here_is_checked_once_when_audio_cpp_is_set_up(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.imports = True
+    engine = _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO]
+    assert engine._is_demoted(BACKEND_KOKORO)
+    assert '|audiocpp:S1' in _on_file(state_path)['demoted'][BACKEND_KOKORO]['probed_on']
+    _start(monkeypatch)                          # the same set-up: not again
+    assert machine.synthesised == [BACKEND_KOKORO]
+    audio_cpp_set_up['now'] = 'S2'               # fetched again: checked again
+    _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO, BACKEND_KOKORO]
+
+
+def test_a_voice_that_spoke_here_and_passes_on_audio_cpp_is_back(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.imports = machine.speaks = True
+    engine = _start(monkeypatch)
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    assert BACKEND_KOKORO not in _on_file(state_path)['demoted']
+
+
+def test_lifted_on_audio_cpp_and_demoted_again_waits_for_the_next_set_up(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """Review rv_K1211 finding 2: not lifted again at every start."""
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.imports = machine.speaks = True
+    engine = _start(monkeypatch)
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    for _ in range(3):                           # it stops speaking on real lines
+        engine._record_backend_failure(BACKEND_KOKORO)
+    assert engine._is_demoted(BACKEND_KOKORO)
+    machine.synthesised.clear()
+    again = _start(monkeypatch)                  # next start, same set-up
+    assert machine.synthesised == [] and again._is_demoted(BACKEND_KOKORO)
+
+
+def test_a_voice_that_spoke_here_with_no_new_set_up_is_still_left_alone(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """The audio.cpp set-up it was checked on is on file: its venv changing
+    (the check writes __pycache__ there) does not earn another check."""
+    machine.install()
+    seen = f"{te._venv_install_fingerprint(BACKEND_KOKORO, 'kokoro')}|audiocpp:S1"
+    _demoted_row(state_path, successes=203, probed_on=seen)
+    machine.install()                            # the venv changes after it
+    machine.imports = True
+    _start(monkeypatch)
+    assert machine.synthesised == []
