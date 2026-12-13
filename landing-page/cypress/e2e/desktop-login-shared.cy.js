@@ -61,9 +61,11 @@ function stubTheNetwork(record) {
   // own reads before it calls the window signed out.
   let held = {};
   const readsAfterSignIn = [];
+  const readsBeforeSignIn = [];
   cy.intercept('GET', '**/api/storage/get/*', (req) => {
     const key = req.url.split('/').pop().split('?')[0];
     if (held === record) readsAfterSignIn.push(key);
+    else readsBeforeSignIn.push(key);
     req.reply(held[key]
       ? {statusCode: 200, body: {success: true, data: held[key]}}
       : {statusCode: 200, body: {success: false, error: 'Key not found'}});
@@ -77,10 +79,10 @@ function stubTheNetwork(record) {
       email_address: ACCOUNT.email, refresh_token: 'r', expires_in: 3600,
     }});
   }).as('verifyOtp');
-  return readsAfterSignIn;
+  return {readsAfterSignIn, readsBeforeSignIn};
 }
 
-function signInOnTheChatPage() {
+function signInOnTheChatPage(reads) {
   cy.visit('/agents/Hevolve', {
     failOnStatusCode: false,
     onBeforeLoad(win) {
@@ -89,6 +91,13 @@ function signInOnTheChatPage() {
     },
   });
   cy.get('#root', {timeout: 120000}).should('exist');
+  // The start-up hydration (useStorageSync) reads the empty record once and
+  // retries the login 4 times over ~7.5 s; a sign-in inside that window let
+  // the retry, not the refused-login restore, write the desktop's record
+  // (13 Dec run: the other-account case took the desktop's login that way).
+  cy.wrap(reads.readsBeforeSignIn, {timeout: 30000}).should((r) => {
+    expect(r.filter((k) => k === 'access_token').length).to.be.at.least(5);
+  });
   cy.contains(/Please login to talk to agent|Login|Log in/i, {timeout: 60000})
     .first().click({force: true});
   cy.contains('h2', 'User Sign in', {timeout: 60000}).should('exist');
@@ -120,9 +129,9 @@ function theWindowHolds(login) {
 
 describe('a window with an older login of its account takes the desktop\'s login', () => {
   it('the same account: the window goes on with the desktop\'s login, signed in', () => {
-    stubTheNetwork({access_token: DESKTOP_LOGIN, user_id: ACCOUNT.user_id,
+    const reads = stubTheNetwork({access_token: DESKTOP_LOGIN, user_id: ACCOUNT.user_id,
       email: ACCOUNT.email});
-    signInOnTheChatPage();
+    signInOnTheChatPage(reads);
     theWindowHolds(DESKTOP_LOGIN);
     cy.contains('span', ACCOUNT.email, {timeout: 60000}).should('be.visible');
     cy.contains('Please login to talk to agent').should('not.exist');
@@ -131,16 +140,16 @@ describe('a window with an older login of its account takes the desktop\'s login
   it('another account on the desktop: the window is signed out, not given its login', () => {
     const reads = stubTheNetwork({access_token: DESKTOP_LOGIN,
       user_id: OTHER_ACCOUNT_ID, email: 'y-account@example.com'});
-    signInOnTheChatPage();
-    theRestoreDecided(reads);
+    signInOnTheChatPage(reads);
+    theRestoreDecided(reads.readsAfterSignIn);
     theWindowHolds(null);
   });
 
   it('a login the desktop itself no longer has: the window is signed out', () => {
     const reads = stubTheNetwork({access_token: WINDOW_LOGIN,
       user_id: ACCOUNT.user_id, email: ACCOUNT.email});
-    signInOnTheChatPage();
-    theRestoreDecided(reads);
+    signInOnTheChatPage(reads);
+    theRestoreDecided(reads.readsAfterSignIn);
     theWindowHolds(null);
   });
 });
