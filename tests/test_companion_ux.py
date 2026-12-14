@@ -7,6 +7,7 @@ tests/test_glass.py.  This file kept a partial mirror of them until
 2026-09-22 and the mirror went stale; the NOTE where it used to sit says
 what moved where, and why a second copy was the wrong shape.
 """
+import ctypes
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -63,7 +64,11 @@ class TestSetWindowShapeBehavior(unittest.TestCase):
     def test_an_unusable_shape_touches_nothing_and_says_so(self):
         from desktop.platform_utils import set_window_shape
         mock_user32 = MagicMock()
-        with patch('ctypes.windll.user32', mock_user32):
+        # The whole loader, created where it is absent: ctypes has windll on
+        # Windows only, and patch('ctypes.windll.user32') cannot reach into a
+        # windll that is not there (CI run 47710153497, ubuntu and macOS).
+        with patch.object(ctypes, 'windll', MagicMock(user32=mock_user32),
+                          create=True):
             self.assertFalse(set_window_shape(1001, None))
         mock_user32.SetWindowRgn.assert_not_called()
 
@@ -93,8 +98,9 @@ class TestSetWindowShapeBehavior(unittest.TestCase):
         mock_gdi32.CreateRoundRectRgn.return_value = 0xBEEF
         shape = {'x': 10, 'y': 20, 'w': 100, 'h': 100, 'r': 50,
                  'vw': 200, 'vh': 300}
-        with patch('ctypes.windll.user32', mock_user32), \
-                patch('ctypes.windll.gdi32', mock_gdi32):
+        with patch.object(ctypes, 'windll',
+                          MagicMock(user32=mock_user32, gdi32=mock_gdi32),
+                          create=True):
             self.assertTrue(set_window_shape(1001, shape))
         self.assertTrue(mock_gdi32.CreateRoundRectRgn.called)
         self.assertEqual(0xBEEF, mock_user32.SetWindowRgn.call_args[0][1])

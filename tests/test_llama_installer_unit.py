@@ -143,22 +143,32 @@ class TestLlamaInstallerInit:
             result = installer.get_model_path(MODEL_PRESETS[0])
             assert result is None or isinstance(result, str)
 
-    def test_get_model_path_finds_existing_file(self):
-        """When model GGUF exists on disk, returns its full path."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            models = os.path.join(tmpdir, 'models')
-            os.makedirs(models, exist_ok=True)
-            # Create a fake model file
-            preset = MODEL_PRESETS[0]
-            fake_path = os.path.join(models, preset.file_name)
-            with open(fake_path, 'w') as f:
-                f.write('fake model')
-            installer = LlamaInstaller(
-                install_dir=os.path.join(tmpdir, 'llama'),
-                models_dir=models)
-            result = installer.get_model_path(preset)
-            assert result is not None
-            assert preset.file_name in result
+    def test_get_model_path_finds_existing_file(self, tmp_path, monkeypatch):
+        """When a whole model GGUF is on disk, returns its full path.
+
+        Whole is HARTOS's one rule (model_catalog.gguf_complete): the GGUF
+        magic and at least gguf_min_bytes of the registered size, never under
+        GGUF_MIN_BYTES (100 MB).  A 10-byte text file never met it, so this
+        test failed on every machine without a real 4B (CI run 47710153497).
+        The floor is lowered here so a small file can stand for a model; the
+        rule itself runs unchanged.  The model is this test's own, so no
+        model already on the machine and no catalog row can answer instead.
+        """
+        from integrations.service_tools import model_catalog
+        monkeypatch.setattr(model_catalog, 'GGUF_MIN_BYTES', 1024)
+        preset = ModelPreset('Test model', 'org/test-model', 'test-model.gguf',
+                             size_bytes=4096)
+        models = tmp_path / 'models'
+        models.mkdir()
+        model_file = models / preset.file_name
+        model_file.write_bytes(b'GGUF' + bytes(4092))
+        installer = LlamaInstaller(install_dir=str(tmp_path / 'llama'),
+                                   models_dir=str(models))
+
+        result = installer.get_model_path(preset)
+
+        assert result is not None
+        assert os.path.samefile(result, model_file)
 
     def test_is_model_downloaded_returns_bool(self):
         """is_model_downloaded returns bool — caller uses it for UI display."""

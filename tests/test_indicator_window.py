@@ -40,6 +40,12 @@ def mock_tkinter():
     imports AND already-cached modules.
     """
     import desktop.indicator_window as iw_mod
+    # Where pyautogui cannot load (the Linux and macOS CI runners),
+    # get_screen_size asks this mocked Tk.  Give it a real screen, or
+    # RibbonIndicator's panel width compares a MagicMock with an int:
+    # "TypeError: '<' not supported" in CI run 47710153497.
+    tk_mock.Tk.return_value.winfo_screenwidth.return_value = 1920
+    tk_mock.Tk.return_value.winfo_screenheight.return_value = 1080
     with patch.dict('sys.modules', {'tkinter': tk_mock, 'tkinter.ttk': ttk_mock}), \
          patch.object(iw_mod, 'tk', tk_mock):
         yield
@@ -145,3 +151,27 @@ class TestModuleFunctions:
         # May fail due to mocked Tk — the important thing is it returns bool
         result = initialize_indicator(server_port=9090)
         assert isinstance(result, bool)
+
+
+class TestNoRibbonOnMacOS:
+    """macOS lets Tk build a window only on the process's main thread, and the
+    ribbon is built on a thread of its own.  CI run 47710153497's macOS job
+    died at tests/test_flask_routes.py's GET /indicator/stop ("Fatal Python
+    error: Aborted", exit 134), and the same path runs when /execute shows its
+    caption.  On macOS no route builds the ribbon."""
+
+    def test_show_and_hide_on_macos_build_no_ribbon(self, monkeypatch):
+        import desktop.indicator_window as iw
+        monkeypatch.setattr(sys, 'platform', 'darwin')
+        monkeypatch.setattr(iw, '_indicator_window', None)
+        monkeypatch.setattr(iw, '_window_thread', None)
+        monkeypatch.setattr(iw, 'indicator_active', False)
+        built = []
+        monkeypatch.setattr(iw, 'RibbonIndicator',
+                            lambda *a, **k: built.append(a) or MagicMock())
+
+        assert iw.toggle_indicator(True, text='Running: ls') is False
+        assert iw.toggle_indicator(False) is False
+        assert iw.initialize_indicator(server_port=5000) is False
+        assert built == [], 'a ribbon was built on macOS'
+        assert iw._window_thread is None, 'a ribbon thread was started on macOS'

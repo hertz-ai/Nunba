@@ -85,9 +85,11 @@ def test_try_auto_install_uses_subprocess_probe_not_find_spec(monkeypatch):
     "wheel is there but CUDA torch is missing so it can't import".
 
     Both _can_run_backend AND _try_auto_install_backend must consult
-    the SAME probe (check_backend_runnable) so they agree on
+    the SAME probe (_probe_backend_runnable) so they agree on
     runnable-ness.  Otherwise install never triggers for a half-
-    installed backend.
+    installed backend.  That probe asks Indic Parler's own venv, where
+    it has installed since cc245727, and _torch_probe for a voice of
+    the main interpreter.
     """
     from tts.tts_engine import TTSEngine
 
@@ -96,10 +98,12 @@ def test_try_auto_install_uses_subprocess_probe_not_find_spec(monkeypatch):
     engine._ensure_hw_detected = lambda: None
     engine._vram_allows = lambda b: True
 
-    # Reset class state for test isolation
-    TTSEngine._auto_install_pending = set()
-    TTSEngine._auto_install_failed = set()
-    TTSEngine._import_check_cache = {}
+    # Class state, reset here and put back after the test: the install
+    # this test starts never ends (its thread is a stand-in), so the
+    # voice would stay "in progress" for every later test.
+    monkeypatch.setattr(TTSEngine, '_auto_install_pending', set())
+    monkeypatch.setattr(TTSEngine, '_auto_install_failed', set())
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {})
 
     bg_install_called = {'flag': False}
 
@@ -111,7 +115,7 @@ def test_try_auto_install_uses_subprocess_probe_not_find_spec(monkeypatch):
         return m
 
     # Probe says "not runnable" (CUDA torch missing scenario)
-    with patch('tts._torch_probe.check_backend_runnable', return_value=False) as mock_probe, \
+    with patch('tts.tts_engine._probe_backend_runnable', return_value=False), \
          patch('threading.Thread', side_effect=_fake_thread):
         engine._try_auto_install_backend('indic_parler')
 
@@ -132,9 +136,11 @@ def test_try_auto_install_skips_when_probe_says_runnable(monkeypatch):
     engine._ensure_hw_detected = lambda: None
     engine._vram_allows = lambda b: True
 
-    TTSEngine._auto_install_pending = set()
-    TTSEngine._auto_install_failed = set()
-    TTSEngine._import_check_cache = {}
+    # Put back after the test: a runnable answer is kept in the import
+    # cache, and a later test would read Indic Parler as importable.
+    monkeypatch.setattr(TTSEngine, '_auto_install_pending', set())
+    monkeypatch.setattr(TTSEngine, '_auto_install_failed', set())
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {})
 
     bg_install_called = {'flag': False}
 
@@ -144,7 +150,11 @@ def test_try_auto_install_skips_when_probe_says_runnable(monkeypatch):
         m.start = MagicMock()
         return m
 
-    with patch('tts._torch_probe.check_backend_runnable', return_value=True), \
+    # The probe both gates ask (see the test above).  Patching _torch_probe
+    # here asked nothing: Indic Parler is a venv voice, so the gate asked
+    # its venv, which CI does not have, and started an install (run
+    # 47710153497).
+    with patch('tts.tts_engine._probe_backend_runnable', return_value=True), \
          patch('threading.Thread', side_effect=_fake_thread):
         result = engine._try_auto_install_backend('indic_parler')
 
@@ -166,10 +176,16 @@ def test_install_backend_packages_triggers_cuda_torch_when_missing(monkeypatch):
     Fix: for GPU backends, check is_cuda_torch() directly.  If GPU
     backend and no CUDA torch, install CUDA torch first regardless of
     torchaudio presence.
+
+    The voice is Chatterbox multilingual, a GPU voice whose packages
+    install into the main interpreter, where this gate is.  Indic
+    Parler, the voice of the original bug, has installed into its own
+    venv since cc245727; asked here it stops before the gate (06dcbb3c).
     """
     from tts import package_installer
+    from tts.tts_engine import BACKEND_CHATTERBOX_ML
 
-    # Scenario: parler_tts + torchaudio present (find_spec True), CUDA torch missing
+    # Scenario: the voice's packages + torchaudio present (find_spec True), CUDA torch missing
     def _is_pkg_installed(name):
         # All packages "already installed" — but CUDA torch is missing
         return True
@@ -187,8 +203,11 @@ def test_install_backend_packages_triggers_cuda_torch_when_missing(monkeypatch):
     monkeypatch.setattr(package_installer, '_run_pip',
                         lambda *a, **kw: (True, 'ok'))
     monkeypatch.setattr(package_installer, '_invalidate_import_cache', lambda: None)
+    # The deep import check after the install is not this test's subject.
+    monkeypatch.setattr(package_installer, '_self_heal_missing_transitives',
+                        lambda backend, **kw: (True, []))
 
-    ok, _msg = package_installer.install_backend_packages('indic_parler')
+    ok, _msg = package_installer.install_backend_packages(BACKEND_CHATTERBOX_ML)
 
     assert ok, "install should succeed in this scenario"
     assert install_gpu_called['flag'], (
@@ -200,8 +219,11 @@ def test_install_backend_packages_triggers_cuda_torch_when_missing(monkeypatch):
 
 
 def test_install_backend_packages_skips_cuda_torch_when_already_cuda(monkeypatch):
-    """Inverse: when CUDA torch is already there, don't reinstall."""
+    """Inverse: when CUDA torch is already there, don't reinstall.  Same
+    main-interpreter GPU voice as the test above: Indic Parler stops
+    before the gate, so it passed here without ever reaching it."""
     from tts import package_installer
+    from tts.tts_engine import BACKEND_CHATTERBOX_ML
 
     install_gpu_called = {'flag': False}
 
@@ -216,9 +238,12 @@ def test_install_backend_packages_skips_cuda_torch_when_already_cuda(monkeypatch
     monkeypatch.setattr(package_installer, '_run_pip',
                         lambda *a, **kw: (True, 'ok'))
     monkeypatch.setattr(package_installer, '_invalidate_import_cache', lambda: None)
+    monkeypatch.setattr(package_installer, '_self_heal_missing_transitives',
+                        lambda backend, **kw: (True, []))
 
-    package_installer.install_backend_packages('indic_parler')
+    ok, _msg = package_installer.install_backend_packages(BACKEND_CHATTERBOX_ML)
 
+    assert ok, "all packages present and CUDA torch there: nothing to do"
     assert not install_gpu_called['flag'], (
         "Must not reinstall CUDA torch when already present"
     )
