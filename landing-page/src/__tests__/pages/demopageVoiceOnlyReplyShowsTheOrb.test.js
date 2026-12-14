@@ -23,12 +23,13 @@
  * Demopage is too large to render in a unit test, so each piece is cut out of Demopage.js and run as
  * written, the way the other Demopage tests do (demopageVoiceOnTheDeviceUsed, twoAgentsOneName).
  */
+import {agentKey} from '../../utils/agentMediaMode';
+import {agentPath} from '../../utils/agentSlug';
+import {idleLinkOf} from '../../utils/idleFace';
+import {replyFace, replySeconds, sentencesFrom, faceHidden, faceShown} from '../../utils/liveAvatar';
+
 import fs from 'fs';
 import path from 'path';
-import {agentKey} from '../../utils/agentMediaMode';
-import {idleLinkOf} from '../../utils/idleFace';
-import {agentPath} from '../../utils/agentSlug';
-import {replyFace, replySeconds, sentencesFrom, faceHidden, faceShown} from '../../utils/liveAvatar';
 
 // CRLF read as LF: a Windows checkout must not hide the markers.
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')

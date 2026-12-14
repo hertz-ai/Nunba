@@ -10,9 +10,10 @@
  * Demopage is too large to render in a unit test, so the handler is cut out of Demopage.js and run as
  * written, the way the other Demopage tests do.
  */
+import {sameMediaUrl} from '../../utils/idleFace';
+
 import fs from 'fs';
 import path from 'path';
-import {sameMediaUrl} from '../../utils/idleFace';
 
 // CRLF read as LF: a Windows checkout must not hide the markers.
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')
