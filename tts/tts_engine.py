@@ -1264,6 +1264,13 @@ def _get_lang_preference(language: str) -> list[str]:
                     # support every language (piper, espeak) — a single
                     # spec covers all languages, no per-language duplication.
                     if language in langs or '*' in langs:
+                        # A row whose setup failed here (HARTOS
+                        # setup_failure_current) is left out, as
+                        # select_best leaves it out (#273: melotts could
+                        # never install and stayed first on 5 ladders).
+                        failed = getattr(entry, 'setup_failure_current', None)
+                        if callable(failed) and failed():
+                            continue
                         lang_prio = (getattr(entry, 'language_priority', None) or {})
                         prio_val = lang_prio.get(language, 999)
                         supporting.append((prio_val, -(getattr(entry, 'priority', 0) or 0), entry))
