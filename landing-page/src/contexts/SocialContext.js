@@ -65,9 +65,6 @@ export function SocialProvider({children}) {
   // guestRegister setItem blocks) stay on direct localStorage calls
   // and move in Phase 4.
   const _authSession = useAuthSession();
-  // The cloud account signed in on this tab, or null (a guest, or no one).
-  const signedInAccount =
-    _authSession.status === 'cloud' ? _authSession.identity?.user_id : null;
 
   const [currentUser, setCurrentUser] = useState(null);
   const [resonance, setResonance] = useState(null);
@@ -270,13 +267,8 @@ export function SocialProvider({children}) {
     } else {
       setLoading(false);
     }
-    // Runs again when the signed-in ACCOUNT changes (an email or phone
-    // sign-in in this tab, signing out, another account), not only on
-    // mount: without it Social kept the person it loaded first until a
-    // reload.  A guest's own refresh (a new guest token or id) is not an
-    // account change and does not reload Social: the guest stays shown
-    // even when the desktop's /auth/me refuses the guest token.
-  }, [fetchProfile, fetchResonance, fetchOnboarding, fetchUnread, signedInAccount]);
+    // A change of signed-in account is followed by main's #254 effect below.
+  }, [fetchProfile, fetchResonance, fetchOnboarding, fetchUnread]);
 
   // #254: the profile above is asked once, when the app opens, so a sign-in
   // or a second sign-in on the chat page (no reload) left the Feed naming the
