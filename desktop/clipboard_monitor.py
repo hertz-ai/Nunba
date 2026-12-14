@@ -14,7 +14,8 @@ HARTOS integrations/remote_desktop/clipboard_sync.py (ClipboardSync) is a
 second clipboard poller, for remote-desktop sync.  It is not reused here: it
 imports pyperclip at module scope and reads the clipboard in the caller's
 thread on start, the startup deadlock above.  Folding the two into one
-poller belongs to HARTOS; until then this one serves only the chat bar.
+poller belongs to HARTOS, tracked in hertz-ai/HARTOS#183; until then this
+one serves only the chat bar.
 """
 import threading
 import time
