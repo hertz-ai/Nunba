@@ -2369,9 +2369,10 @@ class TTSEngine:
         engine does this: models/orchestrator.py checks a voice with an
         engine of its own, whose demotions are a copy read when it was made.
         """
-        # Don't install GPU backends that can't run on this hardware.
+        # Don't install GPU backends that can't run on this hardware.  A voice
+        # that speaks through audio.cpp uses neither (rv_71f0 F1).
         cap = _get_engine_capabilities(backend)
-        if cap.get('vram_gb', 0) > 0:
+        if cap.get('vram_gb', 0) > 0 and not _speaks_through_audio_cpp(backend):
             self._ensure_hw_detected()
             if not self.has_gpu:
                 logger.debug(f"Skipping auto-install of '{backend}': no GPU detected")
@@ -3168,9 +3169,11 @@ class TTSEngine:
                 for backend, required, _seen in candidates:
                     # A voice that needs GPU memory it cannot have now is
                     # left for a later call: nothing is recorded, so the
-                    # same install is looked at again when there is room.
+                    # same install is looked at again when there is room.  A
+                    # voice that speaks through audio.cpp needs no GPU and no
+                    # room on it (rv_71f0 F1).
                     cap = _get_engine_capabilities(backend)
-                    if cap.get('vram_gb', 0) > 0:
+                    if cap.get('vram_gb', 0) > 0 and not _speaks_through_audio_cpp(backend):
                         self._ensure_hw_detected()
                         if not self.has_gpu or not self._vram_allows(backend):
                             continue
