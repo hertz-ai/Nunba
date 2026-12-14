@@ -275,7 +275,12 @@ if getattr(sys, 'frozen', False):
     # unless a console is explicitly attached. Before this hook, a
     # headless validate run looked like a hang; it was silently exiting.
     # Diagnosis: task #377.
-    if any(flag in sys.argv for flag in ('--validate', '--acceptance-test', '--diag')):
+    # Windows only: the GUI-subsystem problem above is a Windows one, and
+    # ctypes has windll on Windows alone.  A failure here is kept for the
+    # startup trace further down; _trace does not exist this early in boot.
+    _console_attach_error = None
+    if sys.platform == 'win32' and any(
+            flag in sys.argv for flag in ('--validate', '--acceptance-test', '--diag')):
         try:
             import ctypes
             # ATTACH_PARENT_PROCESS = -1: attach to invoking console if any,
@@ -286,8 +291,8 @@ if getattr(sys, 'frozen', False):
             # Re-wire stdio to the freshly-attached console FDs.
             sys.stdout = open('CONOUT$', 'w', buffering=1, encoding='utf-8', errors='replace')
             sys.stderr = open('CONOUT$', 'w', buffering=1, encoding='utf-8', errors='replace')
-        except Exception:
-            pass  # Non-Windows or no WinAPI — fall through; log file is still the source of truth.
+        except Exception as _e:
+            _console_attach_error = _e  # no console: the log files still hold the report
     try:
         import importlib.util
 
@@ -1032,6 +1037,8 @@ if getattr(sys, 'frozen', False):
     _trace(f"argv: {sys.argv}")
     _trace(f"frozen: {getattr(sys, 'frozen', False)}")
     _trace(f"executable: {sys.executable}")
+    if _console_attach_error is not None:
+        _trace(f"no console for this run's report: {_console_attach_error!r}")
     # Disk-free via `shutil.disk_usage` — pure Python, zero subprocess.
     # The previous implementation called `wmic logicaldisk ...` which is
     # deprecated on Windows 11 (Microsoft removed it from default installs)
@@ -1834,10 +1841,13 @@ if getattr(sys, 'frozen', False):
     # GPT2TokenizerFast`, the lazy lookup falls into convert_slow_tokenizer
     # repeatedly (60M+ iterations observed) and the process hangs.
     # Windows/Linux frozen builds don't exhibit this — scope to macOS only.
+    # Eager on purpose: frozen macOS only, and the hartos-init thread that
+    # tests/test_no_eager_hartos_imports.py guards against is not started yet
+    # (main.py starts it once Flask is up), so there is nothing to race.
     if sys.platform == 'darwin':
         try:
-            import transformers as _tf_pre  # triggers LazyModule install
-            from transformers.models.gpt2.tokenization_gpt2_fast import (
+            import transformers as _tf_pre  # allow:eager-hartos-import  (installs the LazyModule)
+            from transformers.models.gpt2.tokenization_gpt2_fast import (  # allow:eager-hartos-import
                 GPT2TokenizerFast as _GPT2TF_pre,
             )
             try:
@@ -2680,6 +2690,11 @@ if getattr(args, 'validate', False):
             ('recipe_sync_route', callable,
              'bundled HARTOS has no recipe_sync_route: every turn for a '
              'central agent with no recipe here would fail'),
+            # GET /agents/sync, the page's agent list, imports it the same
+            # way (#346).
+            ('one_card_per_agent', callable,
+             'bundled HARTOS has no one_card_per_agent: every GET '
+             '/agents/sync, the page\'s agent list, would fail'),
         ],
         # The pull _pull_central_agent_here runs before a central agent's
         # turn, imported the same way.
@@ -4570,14 +4585,18 @@ def apply_window_positioning(window_instance, position_info):
             # ourselves.  Only the default right-dock is snapped; sidebar /
             # explicit --x/--y keep the reposition-only path.
             snapped = False
-            if (sys.platform.startswith('win') and mode != 'sidebar'
-                    and position_info.get('custom_x') is None):
+            if (sys.platform.startswith('win')
+                    and position_info.get('right_dock')):
                 hwnd = _resolve_hwnd(window_instance)
                 if hwnd:
                     try:
-                        from desktop.win32_chrome import snap_to_work_area
+                        from desktop.win32_chrome import (
+                            PORTRAIT_DOCK_WIDTH_FRAC,
+                            snap_to_work_area,
+                        )
                         snapped = snap_to_work_area(
-                            hwnd, width_frac=709 / 2560, edge='right')
+                            hwnd, width_frac=PORTRAIT_DOCK_WIDTH_FRAC,
+                            edge='right')
                     except Exception as _se:
                         logger.debug("snap_to_work_area failed, using move(): %s", _se)
             if not snapped:
@@ -6020,6 +6039,9 @@ def start_flask():
         # read and rewrote it (review rv_aedb), and a phone the owner allowed
         # is told why it is refused (review rv_6546).
         from routes.auth import (
+            is_cross_site_browser_request as _from_another_site,
+        )
+        from routes.auth import (
             require_local_or_token_for_sign_in as _local_or_token_sign_in,
         )
 
@@ -6120,17 +6142,58 @@ def start_flask():
                         user_data.pop('user_id')
                         set_keys.remove('user_id')
 
+                    # The account signed in here, if any (a cloud id on
+                    # file), and whether this post names another one.
+                    _on_file = str(stored.get('user_id') or '')
+                    _account_on_file = _on_file.isascii() and _on_file.isdigit()
+                    _replaced = ('user_id' in user_data and _account_on_file
+                                 and str(user_data['user_id']) != _on_file)
+
+                    # A web page from another site (the hevolve.ai page's
+                    # sign-in post) signs in only a desktop with no account:
+                    # over a signed-in one it changes nothing, with or
+                    # without a login (owner 12-07: "no it shd not unless
+                    # the user wants to"; the person switches from this
+                    # desktop's own page).  Live 12-08 22:14:45 on #37, its
+                    # post switched 10202 to 10077 and stranded 10202's
+                    # login.  Any site can read this answer, so it names no
+                    # account.
+                    if _account_on_file and _from_another_site():
+                        logger.info(
+                            "user_data.json kept: a sign-in post from another "
+                            "site does not change the desktop signed in as "
+                            f"{_on_file}")
+                        return jsonify({
+                            'success': False,
+                            'error': ("This desktop is already signed in. To "
+                                      "use another account, sign in from "
+                                      "Nunba on this desktop."),
+                        })
+
+                    # A post naming another account replaces a signed-in one
+                    # (an account and its login on file) only when it brings
+                    # that account's login (#360, owner 12-07 SSO ruling):
+                    # the whole post is refused, nothing changes.
+                    if (_replaced and stored.get('access_token')
+                            and 'access_token' not in user_data):
+                        logger.info(
+                            "user_data.json kept: a post naming another "
+                            "account without its login does not replace "
+                            f"{_on_file}")
+                        return jsonify({
+                            'success': False,
+                            'error': ("A sign-in as another account needs "
+                                      "that account's login."),
+                        })
+
                     # Who leaves this desktop's sign-in, and the login they
                     # leave, read before the clear and the update below
-                    # replace them: a sign-out (it clears access_token), or a
-                    # sign-in as another account over a cloud account with
-                    # no sign-out between (A replaced by C).
-                    _on_file = str(stored.get('user_id') or '')
-                    _replaced = ('user_id' in user_data
-                                 and _on_file.isascii() and _on_file.isdigit()
-                                 and str(user_data['user_id']) != _on_file)
+                    # replace them: only a sign-out (it clears access_token).
+                    # A sign-in as another account keeps the first account's
+                    # login (owner 12-07: "it shd not restrict multiple user
+                    # logins"); until then the switch dropped it (rv_6546).
                     _signed_out = ((stored.get('user_id'), stored.get('access_token'))
-                                   if 'access_token' in clear_keys or _replaced
+                                   if 'access_token' in clear_keys
                                    else (None, None))
                     _cleared = []
                     for key in clear_keys:
@@ -6167,12 +6230,12 @@ def start_flask():
                     except Exception as _own_err:
                         logger.warning(f"desktop owner re-export failed: {_own_err}")
 
-                # Sign-out, and a sign-in that replaces the account, also drop
-                # the Hevolve login this desktop stored for the account that
-                # left, in the users row the sign-in wrote (the upsert below):
-                # HARTOS's central_login_for reads that api_token for a phone's
-                # cloud-agent turn and for recipe sync, so a signed-out or
-                # replaced account's login kept being used (review rv_6546).
+                # Sign-out also drops the Hevolve login this desktop stored
+                # for the account that left, in the users row the sign-in
+                # wrote (the upsert below): HARTOS's central_login_for reads
+                # that api_token for a phone's cloud-agent turn and for recipe
+                # sync, so a signed-out account's login kept being used
+                # (review rv_6546).  A switch to another account keeps it.
                 # The row is the one holding the login the record had, or the
                 # account's own cloud-id row; another account's row is never
                 # touched.  Ids only in the log, never a token.
@@ -8011,6 +8074,9 @@ def main():
         'sidebar_width': args.sidebar_width if args.sidebar else 0,
         'custom_x': custom_x,
         'custom_y': custom_y,
+        # The default portrait right-dock: snapped on first load and on each
+        # restore.  --sidebar and --x/--y windows are placed by their flags.
+        'right_dock': not args.sidebar and custom_x is None,
     }
     # Get initial URL - Launch in local mode by default
     initial_url = f"http://localhost:{args.port}/local"
@@ -8935,6 +9001,10 @@ def main():
         #     can close over it; the full recovery-guard block further down
         #     continues to use the SAME list instance). ──
         _page_loaded_ok = [False]  # set True when React mounts successfully
+        # Held while one restore thread does the #197 re-dock / paint nudge in
+        # step (0) of _force_remount_and_paint; a thread that arrives while
+        # it is held skips them, so their size changes never interleave.
+        _paint_nudge_lock = threading.Lock()
 
         # Reusable mount-recovery helper. Invoked from THREE entry points:
         #   1. _on_bg_shown             — pywebview's `shown` event after
@@ -9045,6 +9115,16 @@ def main():
                         # exists to prevent.
                         try:
                             from desktop.win32_chrome import (
+                                PORTRAIT_DOCK_WIDTH_FRAC,
+                                SWP_NOACTIVATE,
+                                SWP_NOMOVE,
+                                SWP_NOZORDER,
+                                snap_to_work_area,
+                            )
+                            from desktop.win32_chrome import (
+                                user32 as _w32,
+                            )
+                            from desktop.win32_chrome import (
                                 window_rect as _win_rect,
                             )
                             _rect_before = _win_rect(_hwnd)
@@ -9066,13 +9146,49 @@ def main():
                 # with nothing recording when: the snap that sets the initial
                 # rect is one-shot and unhooks itself, and this restore is the
                 # only thing the app itself does to the window afterwards.
-                # It records; it does not re-assert — re-asserting would undo
-                # the owner's own drags.
+                # It records only; the #197 snap below is the one re-assert.
                 if _hwnd and _win_rect is not None:
                     logger.info(
                         "[GEOMETRY:%s] restore(): iconic=%s maximized=%s "
                         "rect %s -> %s", origin, _was_iconic, _is_maximized,
                         _rect_before, _win_rect(_hwnd))
+                # #197, owner 12-08: "Ideally it shd snap to grid on top right
+                # and bottom in restored portrait mode".  A restored window
+                # takes the startup right-dock again (same snap, same width),
+                # which also undoes the 22x11 px each maximise -> normal cycle
+                # took off it ("everytie we resize we shrink").  Only a
+                # right-dock window still in the dock: a window Windows
+                # arranged or the person moved stays (only_if_docked).  A
+                # changed rect re-bounds the WebView, which repaints it as a
+                # maximise did.  Otherwise (exact dock, or not re-docked) the
+                # rect is unchanged and a minimise -> restore stayed black
+                # ("The WebView isn't painting"), so the height goes 1
+                # physical px up and back.  Not when maximised (guarded
+                # above) or still minimised.  The lock keeps two overlapping
+                # runs (events_restored and taskbar_restore) from interleaving
+                # their size changes; one that starts after (they came 0.39 s
+                # apart live) does one more harmless nudge.
+                if (_hwnd and _win_rect is not None and not _is_maximized
+                        and not _wc.windll.user32.IsIconic(_hwnd)
+                        and _paint_nudge_lock.acquire(blocking=False)):
+                    try:
+                        _r = _win_rect(_hwnd)
+                        if position_info.get('right_dock'):
+                            snap_to_work_area(
+                                _hwnd, width_frac=PORTRAIT_DOCK_WIDTH_FRAC,
+                                edge='right', only_if_docked=True)
+                        if _r and _win_rect(_hwnd) == _r:
+                            _swp = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                            _w32.SetWindowPos(
+                                _hwnd, 0, 0, 0, _r[2], _r[3] + 1, _swp)
+                            time.sleep(0.1)
+                            _w32.SetWindowPos(
+                                _hwnd, 0, 0, 0, _r[2], _r[3], _swp)
+                            logger.info(
+                                "[REMOUNT:%s] paint nudge: %sx%s, +1 px "
+                                "height and back", origin, _r[2], _r[3])
+                    finally:
+                        _paint_nudge_lock.release()
             except Exception as _wr_err:
                 logger.debug(
                     f"[REMOUNT:{origin}] window.restore() guard raised: {_wr_err}")
@@ -9106,16 +9222,19 @@ def main():
                 because pywebview's `shown` event didn't fire, leaving WebView2
                 compositor suspended even though React had already mounted.
                 """
+                # PRIMARY signal: index.html's MutationObserver sets
+                # window._reactMounted=true the instant React injects real
+                # content into #root (ignoring style/script/noscript noise and
+                # sub-50-char nodes).  The children.length check is a fallback
+                # for the window between observer install and first mutation.
+                # #197: these notes were `//` lines inside the script, which
+                # has no newlines, so pywebview's eval() saw everything after
+                # the first `//` as a comment and every probe was a
+                # SyntaxError reported as 'probe_failed'.  Keep the script
+                # free of `//` comments.
                 try:
                     return _window.evaluate_js(
                         "(function(){"
-                        "  // PRIMARY signal — index.html's MutationObserver"
-                        "  // sets window._reactMounted=true the instant React"
-                        "  // injects real content into #root (ignoring"
-                        "  // style/script/noscript noise + sub-50-char nodes)."
-                        "  // This is the canonical mount flag — Python's"
-                        "  // children.length check below is a fallback for the"
-                        "  // window between observer install and first mutation."
                         "  if (window._reactMounted === true) return 'mounted';"
                         "  var r = document.getElementById('root');"
                         "  if (!r) return 'no_root';"
@@ -9148,23 +9267,16 @@ def main():
 
                 if state == 'mounted':
                     _page_loaded_ok[0] = True
-                    # React is up but CSS transitions (opacity, blur) may not
-                    # have fired — WebView2 suspends CSS animations while hidden.
-                    # Force all transition-dependent elements to their final state.
+                    # Force a relayout + repaint.  #197: no opacity forcing.
+                    # ad7f89b11 (03-24) set every inline "opacity: 0" element
+                    # (and #hero-section) to 1 on a guess that hidden-time
+                    # transitions "may not have fired"; no case was cited, the
+                    # branch was dead 05-10..12-08 with no stuck-hero report,
+                    # and it would show what the page hides on purpose
+                    # (Agent.js hero/demo crossfade).
                     try:
                         _window.evaluate_js(
                             "(function(){"
-                            "  var hero = document.getElementById('hero-section');"
-                            "  if (hero) {"
-                            "    hero.style.transition = 'none';"
-                            "    hero.style.opacity = '1';"
-                            "    hero.style.filter = 'none';"
-                            "  }"
-                            "  document.querySelectorAll('[style*=\"opacity: 0\"]').forEach(function(el){"
-                            "    el.style.transition = 'none';"
-                            "    el.style.opacity = '1';"
-                            "    el.style.filter = 'none';"
-                            "  });"
                             "  document.body.style.display = 'none';"
                             "  void document.body.offsetHeight;"
                             "  document.body.style.display = '';"
@@ -9173,8 +9285,7 @@ def main():
                     except Exception:
                         pass
                     logger.info(
-                        f"[REMOUNT:{origin}] React mounted — "
-                        "transitions forced, repaint done")
+                        f"[REMOUNT:{origin}] React mounted — repaint done")
                     return
 
                 # 'probe_failed' is NOT a mount problem — evaluate_js

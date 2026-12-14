@@ -137,20 +137,72 @@ export function useAnimatedMount() {
 
 // ─── useScrollDirection ──────────────────────────────────────────────────────
 
-export function useScrollDirection() {
+/**
+ * Which way the person is scrolling: 'up' or 'down'.
+ *
+ * With no arguments it watches the window and returns the direction as state,
+ * as it always has.  With `{target, onFlip, threshold}` it watches the element
+ * in `target.current` (a ref, so an element mounted later is picked up) and
+ * calls `onFlip(direction)` only when the direction changes, never setting
+ * state: scrolling re-renders nothing (#385, the chat's header row).
+ *
+ * The direction flips once the person has moved `threshold` pixels from the
+ * turning point (the furthest point reached in the current direction), so a
+ * slow drag still flips and momentum wobble does not.  `threshold` may be a
+ * number or a getter, read only when a flip is being weighed.
+ *
+ * The listener is attached on every render and removed by that render's own
+ * cleanup, as Demopage's chat listener is (rv_onemic M1): a target that
+ * mounts after the first render is still watched.  Position, turning point
+ * and direction live in refs, so re-attaching loses nothing.
+ */
+export function useScrollDirection({target, onFlip, threshold = 0} = {}) {
   const [direction, setDirection] = useState('up');
-  const lastY = useRef(0);
+  const state = useRef({el: null, lastY: 0, turn: 0, dir: 'up'});
+  const onFlipRef = useRef(onFlip);
+  onFlipRef.current = onFlip;
+  const thresholdRef = useRef(threshold);
+  thresholdRef.current = threshold;
 
-  const handleScroll = useCallback(() => {
-    const y = window.scrollY;
-    setDirection(y > lastY.current ? 'down' : 'up');
-    lastY.current = y;
+  // The one sink for a direction change: the caller's onFlip, or state.
+  const emit = useCallback((dir) => {
+    if (onFlipRef.current) onFlipRef.current(dir);
+    else setDirection(dir);
   }, []);
 
-  useEffect(() => {
-    window.addEventListener('scroll', handleScroll, {passive: true});
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, [handleScroll]);
+  const handleScroll = useCallback((event) => {
+    const s = state.current;
+    const el = event.currentTarget;
+    const y = el === window ? window.scrollY : el.scrollTop;
+    const step = y - s.lastY;
+    s.lastY = y;
+    if (step === 0) return;
+    // The turning point follows the person while they keep going one way.
+    s.turn = s.dir === 'down' ? Math.max(s.turn, y) : Math.min(s.turn, y);
+    const moving = step > 0 ? 'down' : 'up';
+    if (moving === s.dir) return;
+    const t = thresholdRef.current;
+    if (Math.abs(y - s.turn) < (typeof t === 'function' ? t() : t)) return;
+    s.dir = moving;
+    s.turn = y;
+    emit(moving);
+  }, [emit]);
 
-  return direction;
+  useEffect(() => {
+    const el = target ? target.current : window;
+    if (!el) return undefined;
+    const s = state.current;
+    if (s.el !== el) {
+      // A new element starts at 'up'; if the old one had flipped down, say
+      // so, so nothing stays hidden for a scroll that no longer exists.
+      const y = el === window ? window.scrollY : el.scrollTop;
+      const wasDown = s.el !== null && s.dir === 'down';
+      state.current = {el, lastY: y, turn: y, dir: 'up'};
+      if (wasDown) emit('up');
+    }
+    el.addEventListener('scroll', handleScroll, {passive: true});
+    return () => el.removeEventListener('scroll', handleScroll);
+  });
+
+  return onFlip ? undefined : direction;
 }

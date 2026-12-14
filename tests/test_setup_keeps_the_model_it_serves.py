@@ -126,7 +126,7 @@ def _run(c, *, main_answers, start_returns, served_index=None, scan_after_wait=N
         saves.append(dict(c.config))
 
     with patch.object(c, 'check_server_type', side_effect=server_type), \
-         patch('core.resource_governor._listen_rows', return_value=listeners), \
+         patch('core.resource_governor.listen_rows', return_value=listeners), \
          patch.object(lc.requests, 'get', side_effect=models), \
          patch.object(lc, 'scan_existing_llm_endpoints',
                       side_effect=lambda *a, **k: scan_after_wait), \
