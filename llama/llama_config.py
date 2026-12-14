@@ -54,11 +54,15 @@ try:
 except ImportError:
     publish_geometry = None
 
-# A llama-server we spawn must die with Nunba.  The tray quits with
-# os._exit(0); an orphaned server kept its RAM and CPU, and the next launch
+# A llama-server we spawn must die with Nunba.  os._exit(0) does not end it
+# on Windows: an orphaned server kept its RAM and CPU, and the next launch
 # reused it as "external" (2026-10-01: 2.2 GB at full CPU, 1.4 GB free, chat
-# at 60-200 s).  HARTOS core.child_lifecycle binds it to a kill-on-close Job
-# Object.  With an older HARTOS that lacks it, spawn unbound, as before.
+# at 60-200 s).  The tray Quit now ends Nunba's own children itself
+# (desktop/tray_handler.quit_app).  Nothing in Nunba ends them when it crashes,
+# is killed (End task), or quits from the indicator's right-click menu
+# (desktop/indicator_window._quit_nunba calls os._exit(0) without quit_app).
+# HARTOS core.child_lifecycle binds it to a kill-on-close Job Object for
+# those.  With an older HARTOS that lacks it, spawn unbound, as before.
 try:
     from core.child_lifecycle import bind_to_parent as _bind_to_parent
 except ImportError:
@@ -69,12 +73,15 @@ def _bind_child(proc) -> bool:
     """Tie ``proc`` to Nunba's lifetime when HARTOS can.  Never raises.
 
     With a HARTOS that lacks core.child_lifecycle the server spawns unbound, as
-    before, but says so: otherwise an orphan after quit has no trace in the log.
+    before, but says so: otherwise an orphan after a crash has no trace in the
+    log.
     """
     if _bind_to_parent is None:
         logger.warning(
             "llama-server not bound to Nunba's lifetime: this HARTOS has no "
-            "core.child_lifecycle, so it will outlive Nunba on quit")
+            "core.child_lifecycle, so it will outlive Nunba if Nunba crashes, "
+            "is killed, or quits from the indicator's menu (the tray Quit "
+            "still ends it)")
         return False
     return bool(_bind_to_parent(proc))
 

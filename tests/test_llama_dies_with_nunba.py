@@ -1,8 +1,10 @@
 """A llama-server Nunba spawns dies when Nunba exits.
 
-The tray quits with os._exit(0).  On Windows an orphaned llama-server kept
-its RAM and CPU, and the next launch reused it as "external" (2026-10-01:
-2.2 GB at full CPU after quit, 1.4 GB free on relaunch, chat at 60-200 s).
+On Windows an orphaned llama-server kept its RAM and CPU, and the next
+launch reused it as "external" (2026-10-01: 2.2 GB at full CPU after quit,
+1.4 GB free on relaunch, chat at 60-200 s).  The tray Quit now ends Nunba's
+children itself (desktop/tray_handler.quit_app); a crash, an End task, or the
+indicator menu's Quit (os._exit(0) without quit_app) does not.
 llama_config binds both spawns (main and caption) through _bind_child,
 which uses HARTOS core.child_lifecycle when it is available.
 
@@ -54,7 +56,7 @@ def test_a_server_bound_by_llama_config_dies_when_nunba_os_exits():
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
         print(child.pid, _bind_child(child), flush=True)
-        os._exit(0)   # the tray quit
+        os._exit(0)   # an exit that skips quit_app
     """)
     out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
     pid, bound = out.stdout.split()[-2:]
