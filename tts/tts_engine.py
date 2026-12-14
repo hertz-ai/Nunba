@@ -2218,7 +2218,10 @@ class TTSEngine:
                     return False
 
         # ── GPU backends need working CUDA in torch ──
-        required_vram = cap.get('vram_gb', 0)
+        # A voice that speaks through audio.cpp needs neither torch nor the
+        # card's room, whatever its catalog row asks (rv_5c80 C-2); the
+        # ladder filter and the worker path exempt it the same way.
+        required_vram = 0 if _speaks_through_audio_cpp(backend) else cap.get('vram_gb', 0)
         if required_vram > 0:
             if '_torch_cuda' not in TTSEngine._import_check_cache:
                 try:

@@ -478,3 +478,22 @@ def test_a_voice_on_audio_cpp_is_runnable_without_its_package(
     monkeypatch.setattr(TTSEngine, '_import_check_cache', {'_torch_cuda': True})
     engine = TTSEngine(auto_init=False)
     assert engine._can_run_backend(BACKEND_KOKORO)
+
+
+def test_a_voice_on_audio_cpp_needs_no_cuda_torch_and_no_room_on_the_card(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """rv_5c80 C-2: audio.cpp speaks without torch and without the GPU's room,
+    yet kokoro's catalog row asks for VRAM, so the ladder's own check still
+    asked for CUDA torch (a machine without it never gets kokoro back) and
+    for room on the card (a full card asked the lifecycle to unload a model
+    for a voice that needs none).  The other two VRAM readers already exempt
+    it (the ladder filter and the worker path)."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    # No CUDA torch on this machine; this test's own copy of the cache.
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {'_torch_cuda': False})
+    asked = []
+    monkeypatch.setattr(TTSEngine, '_vram_allows',
+                        lambda self, backend: asked.append(backend) or False)
+    engine = TTSEngine(auto_init=False)
+    assert engine._can_run_backend(BACKEND_KOKORO)
+    assert asked == [], 'no room asked of the card for a voice that uses none'
