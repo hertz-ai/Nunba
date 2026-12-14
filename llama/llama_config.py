@@ -297,8 +297,8 @@ def _darwin_unified_free_gib() -> float:
     Used only by the ctx-size decision (see _derive_ctx_size).  0.0 keeps
     the caller's existing smallest-tier behaviour when psutil is missing.
 
-    TODO(remove): a stopgap until HARTOS fix/vram-metal-without-vendor-tools
-    (dc553d31, vram_manager._probe_gpu fills the Metal reading on a Mac
+    TODO(remove): a stopgap until hertz-ai/HARTOS#178
+    (vram_manager._probe_gpu fills the Metal reading on a Mac
     with no vendor tools) is merged and in the HARTOS Nunba ships.  Then the
     probe's free_gb is non-zero on a Mac, this branch never runs, and it and
     this helper are deleted.
