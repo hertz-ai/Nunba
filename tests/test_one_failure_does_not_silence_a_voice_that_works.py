@@ -710,6 +710,10 @@ def test_a_voice_left_out_for_gpu_memory_is_named_with_free_and_needed_gb(
     vram.VRAM_BUDGETS = {'tts_indic_parler': (2.0, 1.8)}
     vram.vram_manager = types.SimpleNamespace(get_free_vram=lambda: 1.0)
     monkeypatch.setitem(sys.modules, 'integrations.service_tools.vram_manager', vram)
+    # Indic Parler's registry vram_key, the row the stand-in budgets above hold (#225:
+    # the filter reads each voice's own key through this lookup).
+    monkeypatch.setattr(te.TTSEngine, '_get_vram_tool_name', classmethod(
+        lambda cls, b: 'tts_indic_parler' if b == te.BACKEND_INDIC_PARLER else None))
     monkeypatch.setattr(te, '_runs_on_cpu', lambda b: False)
     monkeypatch.setattr(te, '_get_lang_preference', lambda lang: (
         te._filter_ladder_by_vram_budget([te.BACKEND_INDIC_PARLER, te.BACKEND_PIPER])))

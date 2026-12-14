@@ -47,15 +47,8 @@ def app():
     return app
 
 
-@pytest.fixture(autouse=True)
-def _nothing_kept():
-    with cr._RUNNING_TURNS_LOCK:
-        cr._RUNNING_TURNS.clear()
-        getattr(cr, '_FINISHED_TURNS', {}).clear()
-    yield
-    with cr._RUNNING_TURNS_LOCK:
-        cr._RUNNING_TURNS.clear()
-        getattr(cr, '_FINISHED_TURNS', {}).clear()
+# Each test starts with no turn running or answered: tests/conftest.py
+# _no_chat_turn_from_another_test.
 
 
 class _Run:

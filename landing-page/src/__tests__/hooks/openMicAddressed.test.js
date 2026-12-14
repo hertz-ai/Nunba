@@ -35,9 +35,7 @@
  */
 const speechHook = require('../../hooks/useSpeechRecognition');
 
-const {
-  micTurnText, OPEN_MIC_CUE, hearsAgentVoice, agentVoiceTailMs,
-} = speechHook;
+const {micTurnText, OPEN_MIC_CUE} = speechHook;
 const {EMPTY_REPLY_REASON} = require('../../utils/chatRetry');
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 
@@ -47,8 +45,6 @@ const path = require('path');
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
-// The page's mic frame size, read from the page so it cannot drift.
-const MIC_FRAME_SAMPLES = Number(SRC.match(/const MIC_FRAME_SAMPLES = (\d+);/)[1]);
 
 // The three Whisper finals that reached agent 54 as turns on 2026-11-03, and
 // the owner's own words the old filter dropped on 2026-11-24.
@@ -89,10 +85,7 @@ function cut(src, start, end) {
 // was told about each (marks).  Timers run only when flushed, so "1 s of
 // silence" is a flush.
 function pageStubs() {
-  const page = { composer: [], live: [], sent: [], marks: [], logs: [], toasts: [],
-    ttsActiveRef: { current: false }, agentVoiceEndedAtRef: { current: null },
-    // The Whisper tier's agent-voice tail (one frame, as with no latencies).
-    tailMs: (MIC_FRAME_SAMPLES / 16000) * 1000 };
+  const page = { composer: [], live: [], sent: [], marks: [], logs: [], toasts: [] };
   // The chat's live row, as the person would see it change.
   page.setLiveHeard = (v) => { page.live.push(v); };
   const timers = new Map();
@@ -114,17 +107,19 @@ function pageStubs() {
   return page;
 }
 
+// The handlers run with the page's own names in scope, the agent's voice
+// included (tts.isSpeaking, isPlayingResponse, agentVoiceOn): `agentSpeaking`
+// says whether it plays.  A handler that read any of them to drop words would
+// fail the tests that hear the person while the agent speaks (#361).
 const TIER_ARGS = ['micTurnText', 'unprompted', 'setInputMessage',
-  'handleSendRef', 'setTimeout', 'clearTimeout', 'console',
-  'setLiveHeard', 'hearsAgentVoice', 'agentVoiceTailMs', 'ttsActiveRef', 'agentVoiceEndedAtRef',
-  'tailMs', 'MIC_FRAME_SAMPLES'];
-const tierArgs = (page, unprompted) => [micTurnText, unprompted,
+  'handleSendRef', 'setTimeout', 'clearTimeout', 'console', 'setLiveHeard',
+  'tts', 'isPlayingResponse', 'agentVoiceOn'];
+const tierArgs = (page, unprompted, agentSpeaking) => [micTurnText, unprompted,
   page.setInputMessage, page.handleSendRef, page.setTimeout, page.clearTimeout, page.console,
-  page.setLiveHeard, hearsAgentVoice, agentVoiceTailMs, page.ttsActiveRef, page.agentVoiceEndedAtRef,
-  page.tailMs, MIC_FRAME_SAMPLES];
+  page.setLiveHeard, { isSpeaking: agentSpeaking }, agentSpeaking, agentSpeaking];
 
 // Tier 1: the streaming-Whisper socket's onmessage.
-function whisperMic(unprompted) {
+function whisperMic(unprompted, { agentSpeaking = false } = {}) {
   const tier = cut(SRC, 'const _useStreamingWhisper = async () => {', 'const _useWebSpeech = () => {');
   // The socket's message handler, handed to the shared speech link
   // (openSttLink) since 2026-11-24.
@@ -133,7 +128,7 @@ function whisperMic(unprompted) {
   // eslint-disable-next-line no-new-func
   const onmessage = new Function(...TIER_ARGS,
     `let fullText = ''; let autoSendTimer = null;\n${handler}\nreturn onMessage;`,
-  )(...tierArgs(page, unprompted));
+  )(...tierArgs(page, unprompted, agentSpeaking));
   page.hear = (...msgs) => {
     msgs.forEach(([text, isFinal]) => onmessage({ data: JSON.stringify({ text, is_final: isFinal }) }));
     page.flush();
@@ -144,14 +139,14 @@ function whisperMic(unprompted) {
 
 // Tier 2: the browser's SpeechRecognition onresult.  Chrome keeps every
 // result of the session and marks where the new ones start.
-function webSpeechMic(unprompted) {
+function webSpeechMic(unprompted, { agentSpeaking = false } = {}) {
   const tier = cut(SRC, 'const _useWebSpeech = () => {', '// Tier cascade:');
   const handler = cut(tier, 'recognition.onresult = (event) => {', '\n      recognition.onerror');
   const page = pageStubs();
   // eslint-disable-next-line no-new-func
   const onresult = new Function(...TIER_ARGS,
     `let committedText = ''; let autoSendTimer = null; const recognition = {};\n${handler}\nreturn recognition.onresult;`,
-  )(...tierArgs(page, unprompted));
+  )(...tierArgs(page, unprompted, agentSpeaking));
   const results = [];
   page.hear = (...events) => {
     events.forEach((event) => {
@@ -214,18 +209,6 @@ describe('the 1 s pause counts from the last words heard, Whisper tier', () => {
     expect(page.sent).toEqual([]);
     page.hear(['the red ball', true]);
     expect(page.sent).toEqual(['I want the red ball']);
-  });
-
-  test('an interim decoded over the agent voice is not drawn but holds the turn for its final', () => {
-    const page = whisperMic(true);
-    page.ttsActiveRef.current = true;
-    page.hear(['I said', true], ['ball', false]);
-    expect(page.sent).toEqual([]);
-    expect(page.live).toEqual([]);
-    page.ttsActiveRef.current = false;
-    page.agentVoiceEndedAtRef.current = Date.now() - 10000;
-    page.hear(['ball', true]);
-    expect(page.sent).toEqual(['I said ball']);
   });
 
   test('an utterance that ends with no words still sends the words waiting', () => {
@@ -372,6 +355,7 @@ describe('an open-mic final is a turn like a typed one (owner 2026-11-30 / 12-01
       logger: { log: () => {}, warn: () => {} },
       console: page.console,
       EMPTY_REPLY_REASON,
+      mediaMode: 'text', typeWithVoice: () => {}, setDuration: () => {}, setAnimatingMessageIndex: () => {},
     };
     const names = Object.keys(scope);
     // eslint-disable-next-line no-new-func
@@ -506,14 +490,14 @@ describe.each([
   });
 });
 
-test('Web Speech tier: an interim heard while the agent speaks is not shown as the person\'s words', () => {
-  const page = webSpeechMic(true);
-  page.ttsActiveRef.current = true;
-  page.hear([['well done, try again', false]]);
-  expect(page.live).toEqual([]);
-  page.ttsActiveRef.current = false;
-  page.hear([['okay', false]]);
-  expect(page.live).toEqual(['okay']);
+// ── The mic stays on while the agent talks (#361) ──────────────────────────
+// Owner 12-08: "why will mic mute unmute?"  The browser's echo canceller takes
+// the agent's voice off the line (Demopage MIC_CONSTRAINTS), so what the mic
+// hears while the agent speaks is the person: drawn and sent like any words.
+test('R4: Web Speech tier: an interim heard while the agent speaks is shown as the person\'s words', () => {
+  const page = webSpeechMic(true, { agentSpeaking: true });
+  page.hear([['wait, I know this', false]]);
+  expect(page.live).toEqual(['wait, I know this']);
 });
 
 // The ghost text is pinned by rendering ChatInputBar: __tests__/chat/ChatInputBarLiveWords.test.js.
@@ -527,41 +511,26 @@ test('Whisper tier: an utterance the server ends with no words takes them off th
   expect(page.sent).toEqual([]);
 });
 
-test('Whisper tier: words decoded while the agent speaks, or inside its tail, are not drawn (d)', () => {
-  const page = whisperMic(true);
-  page.ttsActiveRef.current = true;
+test('R4: Whisper tier: interim words heard while the agent speaks are drawn', () => {
+  const page = whisperMic(true, { agentSpeaking: true });
   page.hear(['ball', false]);
-  expect(page.live).toEqual([]);
-  page.ttsActiveRef.current = false;
-  page.agentVoiceEndedAtRef.current = Date.now();
   page.hear(['ball again', false]);
-  expect(page.live).toEqual([]);
-  page.agentVoiceEndedAtRef.current = Date.now() - 10000;
-  page.hear(['my turn', false]);
-  expect(page.live).toEqual(['my turn']);
+  expect(page.live).toEqual(['ball', 'ball again']);
 });
 
-test('Whisper tier: a final of audio held from before the voice is still sent, but not drawn over it', () => {
-  const page = whisperMic(true);
-  page.ttsActiveRef.current = true;
+test('R4: Whisper tier: a final heard while the agent speaks is drawn and sent', () => {
+  const page = whisperMic(true, { agentSpeaking: true });
   page.hear(['I said ball', true]);
   expect(page.sent).toEqual(['I said ball']);
-  expect(page.live).toEqual(['']);
+  expect(page.live).toEqual(['I said ball', '']);
 });
 
-test('Web Speech tier: a final heard while the agent speaks, or inside the tail, is neither drawn nor sent (d)', () => {
-  const page = webSpeechMic(true);
-  page.ttsActiveRef.current = true;
-  page.hear([['well done, try again', true]]);
-  expect(page.sent).toEqual([]);
-  expect(page.live).toEqual([]);
-  page.ttsActiveRef.current = false;
-  page.agentVoiceEndedAtRef.current = Date.now();
-  page.hear([['again', false]]);
-  expect(page.live).toEqual([]);
-  page.agentVoiceEndedAtRef.current = Date.now() - 10000;
-  page.hear([['okay then', false]]);
-  expect(page.live).toEqual(['okay then']);
+test('R2: Web Speech tier: a final heard while the agent speaks is sent as the person\'s turn', () => {
+  const page = webSpeechMic(true, { agentSpeaking: true });
+  page.hear([['wait, I know this one', true]]);
+  expect(page.sent).toEqual(['wait, I know this one']);
+  expect(page.marks).toEqual([OPEN_MIC]);
+  expect(page.live).toEqual(['wait, I know this one', '']);
 });
 
 describe("the chat follows a new message: always the person's own, others only at the end (owner 2026-11-29)", () => {

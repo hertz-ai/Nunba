@@ -261,8 +261,10 @@ def _browser_origin_allowed():
     has one implementation.  A request with neither header is not from a
     browser (the scheduler, call_stop_api) and passes without HARTOS being
     importable.  If HARTOS's check cannot be loaded, anything a browser sent
-    is refused, Nunba's own loopback page included: none of the routes behind
-    this guard has a browser caller.
+    is refused, Nunba's own loopback page included.  Its browser callers (the
+    Providers page, and the SPA's card answers and uploads through the
+    in-process HARTOS door) all need HARTOS to do their work, so refusing
+    them while HARTOS cannot be loaded loses nothing.
     """
     global _origin_check_unavailable_logged
     if not (request.headers.get('Origin') or request.headers.get('Referer')):
@@ -279,12 +281,22 @@ def _browser_origin_allowed():
     return is_safe_csrf_origin()
 
 
+def is_cross_site_browser_request():
+    """Whether a web page from another site sent this request: its Origin
+    (or Referer) is not this server's own and it carries no NUNBA_API_TOKEN,
+    which a page in the browser cannot read.  The one test both readers use:
+    _refuse_cross_origin refuses such a request, and app.py's set_storage
+    lets it sign in only a desktop that has no account (the hevolve.ai
+    page's sign-in post is one; owner 12-07)."""
+    return not (_has_valid_token() or _browser_origin_allowed())
+
+
 def _refuse_cross_origin(f):
     """403 for a browser request from another origin.  A valid NUNBA_API_TOKEN
     skips the check: a page in the browser cannot read the token."""
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        if _has_valid_token() or _browser_origin_allowed():
+        if not is_cross_site_browser_request():
             return f(*args, **kwargs)
         return jsonify({
             'error': 'Forbidden',

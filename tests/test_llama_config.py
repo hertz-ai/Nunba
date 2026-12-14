@@ -707,7 +707,7 @@ class TestTheCaptionServerIsNeverAdoptedAsMain:
         no LLM URL points at it, and the start goes on to its own (no binary
         in this test, so it returns False before a spawn)."""
         monkeypatch.delenv('HEVOLVE_VLM_CAPTION_PORT', raising=False)
-        with patch('core.resource_governor._listen_rows', return_value=[]):
+        with patch('core.resource_governor.listen_rows', return_value=[]):
             cfg, result, propagate = self._start(tmp_config_dir, alive={8080})
         assert result is False
         assert cfg.config['server_port'] == self._UNUSED_PORT
