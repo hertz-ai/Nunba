@@ -153,12 +153,14 @@ describe('a barge-in cuts the message being said', () => {
     const cutEarlierSpeechRef = {};
     // eslint-disable-next-line no-new-func
     new Function('cutEarlierSpeechRef', 'cutSpeakingTurn', 'stopLiveAvatar', 'tts', 'setDuration',
-      'setAnimatingMessageIndex', 'document', body)(
+      'setAnimatingMessageIndex', 'document', 'typeWithVoice', body)(
       cutEarlierSpeechRef, () => calls.push('cut'), () => calls.push('face'),
-      {isSpeaking: false}, () => {}, () => {}, {getElementById: () => null});
+      {isSpeaking: false}, () => {}, () => {}, {getElementById: () => null},
+      () => calls.push('typing')); // #194: the cut line types on (demopageTypingFollowsTheVoice)
     cutEarlierSpeechRef.current();
     expect(calls[0]).toBe('cut'); // before the face's stop runs its handlers
     expect(calls).toContain('face');
+    expect(calls).toContain('typing');
   });
 
   it('a second copy of a cut sentence is never said (the page gets each clip over SSE and WAMP)',
@@ -231,6 +233,7 @@ describe("the page's barge-in on a reply spoken sentence by sentence", () => {
       playTtsClip: player.playTtsClip,
       audioRef: {current: null},
       setIsPlayingResponse: () => {},
+      typeWithClip: () => {}, // #194: the typing follows the clips (demopageTypingFollowsTheVoice)
       document: {addEventListener() {}, removeEventListener() {}},
       startLiveAvatar: ({streamUrl}) => {
         const live = {url: `blob:${streamUrl}`, stream: streamUrl, attached: false, active: true,

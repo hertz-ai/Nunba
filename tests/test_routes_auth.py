@@ -46,6 +46,22 @@ def _fresh_auth_module(api_token: str = ''):
     return importlib.reload(auth_mod)
 
 
+@pytest.fixture(autouse=True)
+def _the_runs_auth_module_comes_back(monkeypatch):
+    """After each test the run's own routes.auth and NUNBA_API_TOKEN are
+    put back.  Routes decorated earlier in the run hold that module's
+    require_local_or_token, which reads THAT module's API_TOKEN, so a later
+    test that patches routes.auth must find that module.  Left swapped by
+    _fresh_auth_module, a remote caller holding the patched token got 401
+    instead of 413 in test_upload_native_local_has_no_cap (CI run
+    47710153497)."""
+    import routes
+    import routes.auth as runs_auth
+    monkeypatch.setitem(sys.modules, 'routes.auth', runs_auth)
+    monkeypatch.setattr(routes, 'auth', runs_auth, raising=False)
+    monkeypatch.setenv('NUNBA_API_TOKEN', os.environ.get('NUNBA_API_TOKEN', ''))
+
+
 def _make_app(auth_mod):
     """Build a minimal Flask app with a single decorator-protected route."""
     app = Flask(__name__)

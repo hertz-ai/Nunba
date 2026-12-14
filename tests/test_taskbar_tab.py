@@ -89,6 +89,10 @@ def shell(monkeypatch):
 
     monkeypatch.setattr(win32_com, 'com_instance', com_instance)
     monkeypatch.setattr(win32_com, 'vcall', vcall)
+    # The helper names ctypes.HRESULT as each call's restype, and ctypes has
+    # it on Windows only (CI run 47710153497, ubuntu and macOS); the recorded
+    # vcall above never uses it.
+    monkeypatch.setattr(ctypes, 'HRESULT', ctypes.c_long, raising=False)
     return log
 
 
