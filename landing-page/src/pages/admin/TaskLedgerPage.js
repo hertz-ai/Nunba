@@ -120,6 +120,16 @@ function statusBreakdown(tasks) {
   return counts;
 }
 
+// A prompt group, session or flow holds live work when one of its tasks
+// is IN_PROGRESS or BLOCKED (any letter case).  The three default-expand
+// effects in TaskLedgerPage all open on this one rule.
+function hasLiveWork(node) {
+  return node.tasks.some((t) => {
+    const s = (t.status || '').toUpperCase();
+    return s === 'IN_PROGRESS' || s === 'BLOCKED';
+  });
+}
+
 
 function GroupHeaderRow({ group, expanded, onToggle, highlightId }) {
   const counts = statusBreakdown(group.tasks);
@@ -634,12 +644,7 @@ export default function TaskLedgerPage() {
     setExpandedGroups((prev) => {
       const next = {...prev};
       for (const g of groups) {
-        if (next[g.key] === undefined) {
-          next[g.key] = g.tasks.some(t => {
-            const s = (t.status || '').toUpperCase();
-            return s === 'IN_PROGRESS' || s === 'BLOCKED';
-          });
-        }
+        if (next[g.key] === undefined) next[g.key] = hasLiveWork(g);
       }
       return next;
     });
@@ -707,10 +712,6 @@ export default function TaskLedgerPage() {
   useEffect(() => {
     setExpandedFlows((prev) => {
       const next = {...prev};
-      const hasLiveWork = (f) => f.tasks.some(t => {
-        const s = (t.status || '').toUpperCase();
-        return s === 'IN_PROGRESS' || s === 'BLOCKED';
-      });
       for (const g of groups) {
         const flows = [
           ...(g.flowList || []),
@@ -733,12 +734,7 @@ export default function TaskLedgerPage() {
       const next = {...prev};
       for (const g of groups) {
         for (const s of (g.sessionList || [])) {
-          if (next[s.key] === undefined) {
-            next[s.key] = s.tasks.some(t => {
-              const st = (t.status || '').toUpperCase();
-              return st === 'IN_PROGRESS' || st === 'BLOCKED';
-            });
-          }
+          if (next[s.key] === undefined) next[s.key] = hasLiveWork(s);
         }
       }
       return next;
