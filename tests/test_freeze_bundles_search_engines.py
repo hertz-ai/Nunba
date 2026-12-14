@@ -14,7 +14,8 @@ WHAT WENT WRONG (owner's desktop, build 75, 16 Nov 2026)
 THE RULE
   Every freeze script names ddgs as a whole package (packages[] on Windows,
   the optional-package list where a platform has one), and a built bundle's
-  lib/ddgs/engines holds the engine modules.
+  lib/ddgs/engines holds the engine modules.  The same holds for chardet
+  (crawl4ai's page reads), whose misses are named at its tests below.
 
     python -m pytest tests/test_freeze_bundles_search_engines.py -q
 """
@@ -72,3 +73,31 @@ def test_a_built_bundle_carries_the_search_engines():
     assert {'yahoo', 'duckduckgo', 'brave'} <= modules, (
         f"build/Nunba/lib/ddgs/engines holds {sorted(modules) or 'no engine'}: "
         "ENGINES is empty in Nunba.exe and every search fails")
+
+
+# chardet, the same class of miss (installed build #49, 14 Dec 2026).
+# crawl4ai never imported in the frozen app: "No module named
+# 'chardet.pipeline.binary'", so every page read fell back to the plain
+# reader.  chardet 7 is mypyc-compiled; its orchestrator .pyd imports
+# chardet.pipeline.binary and .bom, two plain modules, and the tracer reads
+# imports in Python source, not inside a .pyd.  The traced copy in lib/ had
+# 13 of the 15 pipeline modules, and lib/ is first on the path.
+
+_CHARDET_PIPELINE = os.path.join(_REPO, 'build', 'Nunba', 'lib', 'chardet', 'pipeline')
+
+
+@pytest.mark.parametrize('script', FREEZE_SCRIPTS)
+def test_every_freeze_script_bundles_chardet_whole(script):
+    assert 'chardet' in _named_packages(script), (
+        f"scripts/{script} does not name 'chardet' as a package: the tracer "
+        "drops the modules its compiled orchestrator imports, and crawl4ai "
+        "cannot import in the frozen app")
+
+
+@pytest.mark.skipif(not os.path.isdir(_CHARDET_PIPELINE),
+                    reason='no frozen bundle with chardet at build/Nunba')
+def test_a_built_bundle_carries_the_modules_chardet_s_orchestrator_imports():
+    modules = {n.split('.')[0] for n in os.listdir(_CHARDET_PIPELINE)}
+    assert {'binary', 'bom'} <= modules, (
+        f"build/Nunba/lib/chardet/pipeline lacks {sorted({'binary', 'bom'} - modules)}: "
+        "crawl4ai cannot import in Nunba.exe and every page read is the plain reader's")
