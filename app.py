@@ -55,7 +55,7 @@ import sys
 # _isolate_frozen_imports; this is purely a belt for children.
 # Kept above the early-boot crash logger and the macOS -c/-m shim below:
 # 780b4fb inserted the logger above this line, after which it no longer ran
-# "before anything else" (tests/test_install_path_isolation.py).
+# "before anything else".  No test pins this placement.
 os.environ.setdefault('PYTHONNOUSERSITE', '1')
 
 

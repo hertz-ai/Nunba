@@ -562,7 +562,9 @@ def initialize_indicator_window():
     try:
         # Start in a separate thread to avoid blocking Flask startup
         def init_indicator_thread():
-            initialize_indicator()
+            if not initialize_indicator():
+                logging.info("LLM Control indicator not built")
+                return
             toggle_indicator(False)
             logging.info("LLM Control indicator initialized and hidden")
         threading.Thread(target=init_indicator_thread, daemon=True).start()

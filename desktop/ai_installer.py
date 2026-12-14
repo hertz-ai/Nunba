@@ -551,7 +551,8 @@ class AIInstaller:
         """
         Install all AI components — auto-downloads models based on hardware.
 
-        LLM: Scans for existing endpoints first, then installs llama.cpp + model.
+        LLM: Uses a local llama-server, else an existing endpoint
+             (llama_config.adopt_existing_llm), else installs llama.cpp + model.
         TTS: Installs Indic Parler (all), Chatterbox/CosyVoice3/F5 (if GPU fits).
         STT: Pre-downloads faster-whisper model (CTranslate2, auto-selects by hardware).
 
@@ -587,7 +588,6 @@ class AIInstaller:
 
         # First, scan for existing LLM endpoints (unless skipped or force_reinstall)
         if not skip_llama and not force_reinstall and not skip_endpoint_scan:
-            self._report_progress("Scanning for existing AI endpoints...", 5)
             try:
                 from llama.llama_config import adopt_existing_llm
                 from llama.llama_installer import LlamaInstaller
@@ -598,7 +598,10 @@ class AIInstaller:
                 # a found endpoint is adopted and saved as external.  Asked
                 # with the app's own folders (LlamaInstaller()), the ones
                 # install_llama and get_status use.
-                local_server, existing = adopt_existing_llm(LlamaInstaller())
+                local_server, existing = adopt_existing_llm(
+                    LlamaInstaller(),
+                    on_scan=lambda: self._report_progress(
+                        "Scanning for existing AI endpoints...", 5))
                 if local_server:
                     logger.info(f"Local llama-server at {local_server}: endpoint scan skipped")
 
