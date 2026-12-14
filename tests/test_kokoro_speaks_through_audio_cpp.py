@@ -20,8 +20,9 @@ What is pinned here:
     cannot hold gives way to the next;
   * what was installed is recorded beside it and named to the worker
     (AUDIOCPP_BACKEND); a CPU install on a machine with a GPU fetches the GPU
-    build once, into a staging folder swapped in only when whole, and a failed
-    fetch is not tried again until the machine's GPU facts change;
+    build, into a staging folder swapped in only when whole; a failed fetch is
+    tried again at the next start, and a machine with no GPU build to take is
+    not looked at again until its GPU facts change;
   * what is set up is found (server, GGUF, eSpeak-ng from the voice's venv),
     and the worker is pointed at it once, a running one stopped to take it,
     at the app's start (package_installer's worker wiring) and after a fetch;
@@ -435,7 +436,8 @@ def test_install_fetches_only_what_is_missing(box, worker, real_install, monkeyp
 # folder (never read back from the files: the Vulkan build is one static exe,
 # like the CPU one).  A CPU install on a machine with a GPU fetches the GPU
 # build into a staging folder and swaps it in only when it is whole; a fetch
-# that fails is not tried again until the machine's GPU facts change.
+# that fails is tried again at the next start, and a machine with no GPU build
+# to take is not looked at again until its GPU facts change.
 
 def _record(accel, **extra):
     folder = _installer().install_dir

@@ -1161,20 +1161,30 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # reorders on the next read too.
     on_audio_cpp = frozenset(be for be in prefs if _speaks_through_audio_cpp(be))
     behind = frozenset(be for be in on_audio_cpp if _falls_behind_playback(be))
-    # Those on a GPU build (the install record's AUDIOCPP_BACKEND): HARTOS
-    # starts them on the GPU when the card has their room, so with that room
-    # they fit as they are whatever their CPU speed.  In the key, so an upgrade
-    # reorders on the next read (rv_2848 F4: an upgraded voice whose CPU build
-    # was too slow stayed behind Piper).
-    try:
-        from tts import audio_cpp
-        on_gpu_build = frozenset(
-            be for be in on_audio_cpp
-            if ((audio_cpp.runtime(be) or {}).get('AUDIOCPP_BACKEND') or 'cpu') != 'cpu')
-    except Exception:
-        on_gpu_build = frozenset()
+    # Those on a GPU build (the install record's AUDIOCPP_BACKEND) that the
+    # card has room for: HARTOS starts them on the GPU exactly when
+    # vram_manager.can_fit says so (kokoro_tool._kokoro_placement, the test
+    # _fits_now asks too), so they fit as they are whatever their CPU speed.
+    # can_fit counts the voice's own booking and the room held for a chat model
+    # that is starting, which free_gb does not (rv_471c A: ordered first while
+    # HARTOS placed it on the CPU).  In the key, so an upgrade or a change of
+    # room reorders on the next read (rv_2848 F4).
+    from tts import audio_cpp
+    on_gpu_build = [be for be in on_audio_cpp
+                    if ((audio_cpp.runtime(be) or {}).get('AUDIOCPP_BACKEND') or 'cpu') != 'cpu']
+    gpu_room = frozenset()
+    if on_gpu_build:
+        try:
+            from integrations.service_tools.vram_manager import vram_manager
+        except ImportError:
+            vram_manager = None
+        if vram_manager is not None:
+            gpu_room = frozenset(
+                be for be in on_gpu_build
+                if TTSEngine._get_vram_tool_name(be)
+                and vram_manager.can_fit(TTSEngine._get_vram_tool_name(be)))
     cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch,
-                 on_audio_cpp, behind, on_gpu_build)
+                 on_audio_cpp, behind, gpu_room)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
     if cached is not None:
         _remember_vram_skips(prefs, cached, free_gb)
@@ -1217,7 +1227,7 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
         if be in on_cpu_torch:
             return False
         if be in on_audio_cpp:
-            return be not in behind or (be in on_gpu_build and _backend_fits_without_cpu(be))
+            return be not in behind or be in gpu_room
         return not _runs_on_cpu(be) or _backend_fits_without_cpu(be)
 
     def _backend_fits_without_cpu(be: str) -> bool:
@@ -3266,7 +3276,10 @@ class TTSEngine:
         is fetched (audio_cpp.install), silently (required setup, owner
         12-03), and the voice's worker is pointed at them; a CPU build on a
         machine that can take a GPU build fetches that build too
-        (audio_cpp.wants_gpu_build).  Then the one check
+        (audio_cpp.wants_gpu_build).  While that download keeps failing, each
+        start downloads the whole GPU build again (the CUDA pair is about 1 GB)
+        and, as a voice set up this start, gets one quiet CPU test line; a
+        machine with no GPU build to take stops looking.  Then the one check
         any install gets: a voice that is not demoted gets _check_and_heal's
         real synthesis, which also records what a line costs it now (its place
         on the ladder: _filter_ladder_by_vram_budget); a demoted one gets the
@@ -3442,7 +3455,8 @@ class TTSEngine:
         loading it unloads nothing; a voice with no GPU need always fits.  Asked
         before _can_run_backend, whose VRAM step asks for a swap when it does not."""
         tool_name = self._get_vram_tool_name(backend)
-        # A voice on audio.cpp runs on the CPU: it has no GPU need either
+        # A voice on audio.cpp needs no room to be checked: on its CPU build it
+        # runs on the CPU, and a GPU build is placed by HARTOS where it fits
         # (rv_4f30 B-F1: its first check never ran on a full card or no GPU).
         if not tool_name or _speaks_through_audio_cpp(backend):
             return True
@@ -4334,8 +4348,9 @@ class TTSEngine:
         Then the active engine goes, and with it every other loaded engine
         that has a budget: after an English line the active engine is
         Piper while a GPU engine sits idle.  Switching to an engine with
-        none (Piper), or one that speaks through audio.cpp on the CPU, unloads
-        nothing and books nothing, so switching back costs no reload."""
+        none (Piper), or one that speaks through audio.cpp (on its CPU build, or
+        wherever HARTOS places a GPU build), unloads nothing and books nothing
+        here, so switching back costs no reload."""
         active = self._active_backend
         needs_gpu = (self._get_vram_tool_name(new_backend) is not None
                      and not _speaks_through_audio_cpp(new_backend))
@@ -5195,7 +5210,8 @@ class TTSEngine:
                 already_on_cuda = getattr(inst, '_device', None) == 'cuda'
                 if _gpu_voice_on_cpu_torch(speaking) or _speaks_through_audio_cpp(speaking):
                     # Its venv holds the CPU torch build, or it speaks through
-                    # audio.cpp's CPU server: it runs on the CPU
+                    # audio.cpp (its CPU build, or a GPU build HARTOS places and
+                    # books itself): it takes nothing this load needs
                     # whatever the GPU has, so a load takes nothing from it.
                     # Its running worker reads as 'cuda' all the same, and a
                     # load that left under 0.4 GB sent its line to another

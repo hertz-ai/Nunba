@@ -121,9 +121,10 @@ class AudioCppInstaller(LlamaInstaller):
         _driver_cuda), or None when no NVIDIA driver is known."""
         try:
             from integrations.service_tools.vram_manager import driver_cuda_level
-            return _version(driver_cuda_level())
-        except Exception:
+        except ImportError:
+            logger.debug("audio.cpp: HARTOS's driver CUDA reading is not importable here")
             return None
+        return _version(driver_cuda_level())
 
     def _free_bytes(self) -> int | None:
         """Free space where this installs (core.platform_paths.free_bytes),

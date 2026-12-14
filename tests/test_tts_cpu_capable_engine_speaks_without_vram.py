@@ -551,8 +551,30 @@ def test_an_upgrade_reorders_the_ladder_with_no_cache_cleared(rig, monkeypatch):
     assert after.index(mod.BACKEND_KOKORO) < after.index(mod.BACKEND_PIPER), after
 
 
+@pytest.mark.parametrize('fits, free, expected', [(False, 4.0, 'piper'), (True, 0.3, 'kokoro')],
+                         ids=['room-held-for-a-starting-chat-model', 'its-own-booking-counted'])
+def test_the_order_asks_the_room_test_hartos_places_it_by(rig, monkeypatch, fits, free, expected):
+    """rv_471c A: the order read free VRAM while HARTOS places a GPU build by
+    vram_manager.can_fit, which also counts the room held for a chat model
+    that is starting and the voice's own booking.  Measured: at 2.5 GB free
+    with 4.3 GB held kokoro was ordered first and started on the CPU (#233
+    again); holding its own booking at 0.56 GB free it was ordered after
+    Piper."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cuda')
+    rig.vram.free = free
+    monkeypatch.setattr(rig.vram, 'can_fit', lambda tool: fits if tool == 'tts_kokoro' else True)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    ladder = mod._get_lang_preference('en')
+    ahead = ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER)
+    assert ahead == (expected == 'kokoro'), ladder
+
+
 def test_a_measure_on_the_gpu_does_not_place_a_voice_through_audio_cpp(rig, monkeypatch):
-    """Only its CPU row counts: audio.cpp's build here runs on the CPU."""
+    """Only its CPU row is read for speed: on its CPU build audio.cpp runs on
+    the CPU, and a GPU build is ordered by the room HARTOS places it by."""
     mod = rig.mod
     _english_engines_installed(rig, monkeypatch)
     _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO)
