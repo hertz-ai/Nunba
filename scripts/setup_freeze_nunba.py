@@ -945,7 +945,7 @@ _optional_packages = [
     # over the full one beside it and crawl4ai never imported (installed
     # build #49, 2026-12-14 09:13 IST: "No module named
     # 'chardet.pipeline.binary'"; every page read fell to the plain reader).
-    # Listed here, the whole package is copied, as charset_normalizer is.
+    # Listed here, the whole package is copied, as ddgs is.
     "chardet",
     # Google auth (Hevolve_Database JWT + OAuth)
     "google.auth",

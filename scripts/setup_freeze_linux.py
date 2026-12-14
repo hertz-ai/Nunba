@@ -437,7 +437,7 @@ _optional_packages = [
     # chardet 7 is mypyc-compiled: its compiled orchestrator imports
     # chardet.pipeline.binary and .bom, which the tracer cannot see from
     # inside a compiled module: traced only, crawl4ai never imported
-    # (Windows build #49, 14 Dec 2026; see setup_freeze_nunba.py packages[]).
+    # (Windows build #49, 14 Dec 2026; see setup_freeze_nunba.py _optional_packages).
     "chardet",
 ]
 for _pkg in _optional_packages:
