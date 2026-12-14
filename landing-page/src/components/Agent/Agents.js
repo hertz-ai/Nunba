@@ -401,6 +401,12 @@ const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) =
   const accent = SPECTRUM[index % SPECTRUM.length];
   // The page's one pick of the idle clip; fillers in any other shape mean no clip (#221).
   const idleLink = Array.isArray(agent.fillers) ? idleLinkOf(agent) : null;
+  // #297 (owner 14 Dec: "after adding idle video the agents page is slow"): the clip is
+  // loaded and played only while the card is hovered or focused.  Every card playing its
+  // clip at once put up to 63 video decoders on the page on build #51.
+  const [clipShown, setClipShown] = useState(false);
+  const showClip = () => setClipShown(true);
+  const hideClip = () => setClipShown(false);
 
   const handleButtonClick = () => {
     if (isOverlay) {
@@ -444,6 +450,10 @@ const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) =
     <article
       onClick={handleButtonClick}
       onKeyDown={handleKeyDown}
+      onMouseEnter={showClip}
+      onMouseLeave={hideClip}
+      onFocus={showClip}
+      onBlur={hideClip}
       role="button"
       tabIndex={0}
       aria-label={`Talk to ${agent.name}`}
@@ -464,8 +474,9 @@ const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) =
           loading="lazy"
         />
         {/* #221 (owner 12-08): a card plays the agent's idle clip when it has one, silent and
-            looping, over its picture (shown until the clip's first frame, and if it cannot play). */}
-        {idleLink && (
+            looping, over its picture (shown until the clip's first frame, and if it cannot play).
+            #297: only while the card is hovered or focused; the picture otherwise. */}
+        {idleLink && clipShown && (
           <video
             src={idleLink}
             className="agent-card__img absolute inset-0"

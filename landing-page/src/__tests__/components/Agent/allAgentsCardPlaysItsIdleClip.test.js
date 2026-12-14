@@ -9,7 +9,7 @@
  * idleLinkOf).  The real Agents overlay is drawn, as allAgentsShowEachAgentsOwnFace does.
  */
 import React from 'react';
-import {render, screen} from '@testing-library/react';
+import {fireEvent, render, screen} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 
 jest.mock('../../../assets/images/AgentPoster.png', () => 'agent-poster.png', {virtual: true});
@@ -51,9 +51,10 @@ function drawn(rows) {
 
 const cardOf = (name) => screen.getByAltText(name).closest('.agent-card__media');
 
-test("an agent with an idle clip: its card plays the clip over its picture, silent, looping", () => {
+test("an agent with an idle clip: its card plays the clip over its picture, silent, looping, while hovered", () => {
   drawn([WITH_CLIP, NO_CLIP]);
   const media = cardOf('Face Test Cut');
+  fireEvent.mouseEnter(media.closest('.agent-card'));
   const video = media.querySelector('video');
   expect(video).not.toBeNull();
   expect(video.getAttribute('src')).toBe(IDLE);
@@ -72,4 +73,23 @@ test('an agent with no idle clip keeps its picture only', () => {
 test('fillers in another shape (not a list) draw the picture, never break the list', () => {
   drawn([{...NO_CLIP, fillers: {idle: IDLE}}]);
   expect(cardOf('Face Test Kept').querySelector('video')).toBeNull();
+});
+
+// #297, owner 14 Dec on build #51: "after adding idle video the agents page is slow".  Every card
+// with a clip played it at once (63 of 96 agents had one).  A clip loads only while its card is
+// hovered or focused.
+test('no card plays its clip until it is hovered or focused, and it stops when left', () => {
+  const many = Array.from({length: 12}, (_, i) => ({...WITH_CLIP, prompt_id: 2000 + i, name: `Face ${i}`}));
+  const {container} = drawn(many);
+  expect(container.querySelectorAll('video').length).toBe(0);
+  const card = cardOf('Face 3').closest('.agent-card');
+  fireEvent.mouseEnter(card);
+  expect(container.querySelectorAll('video').length).toBe(1);
+  expect(cardOf('Face 3').querySelector('video')).not.toBeNull();
+  fireEvent.mouseLeave(card);
+  expect(container.querySelectorAll('video').length).toBe(0);
+  fireEvent.focus(card);
+  expect(cardOf('Face 3').querySelector('video')).not.toBeNull();
+  fireEvent.blur(card);
+  expect(container.querySelectorAll('video').length).toBe(0);
 });
