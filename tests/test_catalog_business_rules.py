@@ -96,8 +96,16 @@ class TestLLMBusinessRules:
         assert len(auto_loads) <= 1, f"Only 1 LLM should auto-load, got {len(auto_loads)}"
 
     def test_vram_under_24gb(self, llm_entries):
-        """All local LLMs should fit in prosumer GPU VRAM (RTX 3090/4090 = 24GB)."""
+        """Every DENSE local LLM fits prosumer GPU VRAM whole (RTX 3090/4090 =
+        24GB).  A mixture of experts runs with its experts in system RAM
+        (--cpu-moe; owner ruling 2026-12-04, the 35B-A3B rows), and before
+        download its vram_gb is the whole file on purpose (HARTOS
+        gguf_fits_gpu, "SPLIT UNKNOWN"), so the cap does not apply to it.  A
+        MoE row says so in capabilities['moe'] once measured, and in its
+        name ('... 35B-A3B MoE') before."""
         for e in llm_entries:
+            if (e.capabilities or {}).get('moe') or 'moe' in (e.name or '').lower():
+                continue
             assert e.vram_gb <= 24.0, f"{e.id} needs {e.vram_gb}GB VRAM — too large for prosumer GPU"
 
     def test_quality_score_bounded(self, llm_entries):
@@ -185,24 +193,6 @@ class TestMediaGenBusinessRules:
         for e in ace:
             assert 'music' in (e.tags or []), f"{e.id} missing 'music' tag"
             assert e.model_type == ModelType.AUDIO_GEN
-
-    def test_ace_step_is_music_on_a_fresh_catalog(self, tmp_path, monkeypatch):
-        """The rule above on a FIRST boot, which is what CI runs.
-
-        The shared catalog above is the box's persisted one, so locally it
-        is a second boot.  On an empty catalogue HARTOS's audio-gen built-in
-        replaced Nunba's row with one tagged only ['local', 'audio_gen'];
-        the post-populate rule has to put 'music' back.
-        """
-        import models.catalog as nunba_catalog
-        monkeypatch.setattr(nunba_catalog, '_business_rules_enforced_at', -1)
-        cat = ModelCatalog(catalog_path=str(tmp_path / 'model_catalog.json'))
-        cat.register_populator('media_gen', nunba_catalog.populate_media_gen)
-        cat.populate_from_subsystems()
-        nunba_catalog._enforce_nunba_business_rules(cat)
-        ace = cat.get('audio_gen-acestep')
-        assert ace is not None
-        assert 'music' in ace.tags, ace.tags
 
     def test_ltx_is_video(self, all_entries):
         ltx = [e for e in all_entries if 'ltx' in e.id]

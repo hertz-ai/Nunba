@@ -382,3 +382,129 @@ describe('useScrollDirection', () => {
     removeSpy.mockRestore();
   });
 });
+
+// ─── useScrollDirection on an element, with onFlip (#385) ───────────────────
+//
+// The chat's header row hides while the person scrolls down and comes back
+// when they scroll up (owner 2026-12-09).  The page passes the chat column
+// and an onFlip callback: the hook calls onFlip only when the direction
+// actually changes and never sets state, so scrolling re-renders nothing
+// (owner: "no regression and no latency ... ultra smooth").  The threshold
+// is measured from the turning point, so a slow drag still flips (rv_385d F4).
+
+describe('useScrollDirection on an element, with onFlip', () => {
+  function makeBox() {
+    const box = document.createElement('div');
+    let top = 0;
+    Object.defineProperty(box, 'scrollTop', {
+      configurable: true,
+      get: () => top,
+      set: (v) => { top = v; },
+    });
+    return box;
+  }
+
+  function scrollTo(box, y) {
+    act(() => {
+      box.scrollTop = y;
+      box.dispatchEvent(new Event('scroll'));
+    });
+  }
+
+  it('flips down once the move from the turning point reaches the threshold', () => {
+    const box = makeBox();
+    const onFlip = jest.fn();
+    renderHook(() => useScrollDirection({target: {current: box}, onFlip, threshold: 36}));
+
+    scrollTo(box, 20);
+    expect(onFlip).not.toHaveBeenCalled();
+    scrollTo(box, 40);
+    expect(onFlip).toHaveBeenCalledTimes(1);
+    expect(onFlip).toHaveBeenLastCalledWith('down');
+    scrollTo(box, 400);
+    expect(onFlip).toHaveBeenCalledTimes(1); // still down: no second call
+  });
+
+  it('a slow drag in small steps still flips', () => {
+    const box = makeBox();
+    const onFlip = jest.fn();
+    renderHook(() => useScrollDirection({target: {current: box}, onFlip, threshold: 36}));
+
+    for (let y = 5; y <= 50; y += 5) scrollTo(box, y);
+    expect(onFlip).toHaveBeenCalledWith('down');
+  });
+
+  it('flips back up only after moving the threshold up from the lowest point', () => {
+    const box = makeBox();
+    const onFlip = jest.fn();
+    renderHook(() => useScrollDirection({target: {current: box}, onFlip, threshold: 36}));
+
+    scrollTo(box, 500);
+    expect(onFlip).toHaveBeenLastCalledWith('down');
+    scrollTo(box, 480);            // 20 up: momentum wobble, no flip
+    scrollTo(box, 490);
+    scrollTo(box, 470);            // 30 up from 500: still under 36
+    expect(onFlip).toHaveBeenCalledTimes(1);
+    scrollTo(box, 460);            // 40 up from 500
+    expect(onFlip).toHaveBeenCalledTimes(2);
+    expect(onFlip).toHaveBeenLastCalledWith('up');
+  });
+
+  it('reads a threshold getter, so the page can pass the row height', () => {
+    const box = makeBox();
+    const onFlip = jest.fn();
+    let height = 100;
+    renderHook(() => useScrollDirection({target: {current: box}, onFlip, threshold: () => height}));
+
+    scrollTo(box, 60);
+    expect(onFlip).not.toHaveBeenCalled();
+    height = 50;
+    scrollTo(box, 61);
+    expect(onFlip).toHaveBeenCalledWith('down');
+  });
+
+  it('scrolling renders nothing: 50 scroll events, one render', () => {
+    const box = makeBox();
+    const onFlip = jest.fn();
+    let renders = 0;
+    renderHook(() => {
+      renders += 1;
+      return useScrollDirection({target: {current: box}, onFlip, threshold: 36});
+    });
+
+    for (let i = 1; i <= 25; i += 1) scrollTo(box, i * 40);
+    for (let i = 24; i >= 0; i -= 1) scrollTo(box, i * 40);
+    expect(renders).toBe(1);
+    expect(onFlip.mock.calls.map((c) => c[0])).toEqual(['down', 'up']);
+  });
+
+  it('a re-render with a new inline onFlip keeps one listener and calls the newest', () => {
+    const box = makeBox();
+    const first = jest.fn();
+    const second = jest.fn();
+    const add = jest.spyOn(box, 'addEventListener');
+    const remove = jest.spyOn(box, 'removeEventListener');
+    const target = {current: box};
+    const {rerender} = renderHook(({cb}) => useScrollDirection({target, onFlip: cb, threshold: 36}),
+      {initialProps: {cb: first}});
+
+    rerender({cb: second});
+    // Every attach is paired with a detach, so one listener is live.
+    expect(add.mock.calls.length - remove.mock.calls.length).toBe(1);
+    scrollTo(box, 100);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledWith('down');
+  });
+
+  it('attaches once the element exists, if it was missing at first', () => {
+    const box = makeBox();
+    const onFlip = jest.fn();
+    const target = {current: null};
+    const {rerender} = renderHook(() => useScrollDirection({target, onFlip, threshold: 36}));
+
+    target.current = box;           // the chat column mounts later
+    rerender();
+    scrollTo(box, 100);
+    expect(onFlip).toHaveBeenCalledWith('down');
+  });
+});

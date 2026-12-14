@@ -31,8 +31,15 @@ three load-bearing properties of the fix:
 from __future__ import annotations
 
 import ast
+import ctypes
+import logging
 import os
 import re
+import socket
+import textwrap
+import threading
+import types
+from unittest import mock
 
 import pytest
 
@@ -308,3 +315,229 @@ def test_force_remount_calls_show_and_restore_before_evaluate_js(
             "_window.restore() must be called BEFORE the first "
             "evaluate_js (same compositor-wake reason as show())."
         )
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Test 7 — #197 (owner 12-08 "black. The WebView isn't painting"): a
+# restore repaints the page.  Runs the real _force_remount_and_paint body
+# against a fake pywebview window and a fake Win32 user32.
+# ─────────────────────────────────────────────────────────────────────────
+
+def _the_page_engine_runs(script: str) -> bool:
+    """True when a script survives what the page's JS engine does to it.
+
+    pywebview runs evaluate_js as eval(script), so a ``//`` note with no
+    newline after it comments out the rest of the script (the live
+    SyntaxError 'Unexpected end of input', gui_app.log 2026-12-07 10:13:38).
+    """
+    pairs = {')': '(', ']': '[', '}': '{'}
+    stack: list[str] = []
+    i, n = 0, len(script)
+    while i < n:
+        c = script[i]
+        if c in '\'"':
+            i += 1
+            while i < n and script[i] != c:
+                i += 2 if script[i] == '\\' else 1
+        elif script.startswith('//', i):
+            nl = script.find('\n', i)
+            i = n if nl < 0 else nl
+            continue
+        elif c in '([{':
+            stack.append(c)
+        elif c in ')]}':
+            if not stack or stack.pop() != pairs[c]:
+                return False
+        i += 1
+    return not stack
+
+
+class _Page:
+    """pywebview window whose page answers the probe when it can run it."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.scripts: list[str] = []
+
+    def show(self) -> None:
+        self.calls.append('show')
+
+    def restore(self) -> None:
+        self.calls.append('restore')
+
+    def get_current_url(self) -> str:
+        return 'http://localhost/local'
+
+    def load_url(self, url: str) -> None:
+        self.calls.append('load_url')
+
+    def evaluate_js(self, script: str):
+        self.scripts.append(script)
+        if not _the_page_engine_runs(script):
+            raise RuntimeError('SyntaxError: Unexpected end of input')
+        if '_reactMounted' in script:
+            self.calls.append('probe')
+            return 'mounted'
+        self.calls.append('repaint')
+        return None
+
+
+# (left, top, right, bottom), physical px, as _FakeUser32 keeps a rect.
+_WORK_AREA = (0, 0, 2560, 1368)  # the owner's monitor
+_DOCK = (1851, 0, 2560, 1368)  # 709x1368, what the startup snap took on it
+
+
+def _after_a_maximise(rect):
+    """The rect a maximise -> normal cycle leaves today: 22 px narrower and
+    11 px shorter, left edge kept (GEOMETRY 12-08 17:15:43, 17:17:05)."""
+    left, top, right, bottom = rect
+    return (left, top, right - 22, bottom - 11)
+
+
+def _desktop(rect=_DOCK, **state):
+    from tests.test_window_geometry_unification import _FakeUser32
+
+    return _FakeUser32(rect=rect, work_area=_WORK_AREA, **state)
+
+
+def _sizes(desktop):
+    """(width, height) of every SetWindowPos, in order."""
+    return [call[3] for call in desktop.named('SetWindowPos')]
+
+
+def _restore_once(desktop, nudge_lock=None, right_dock=True):
+    """Run the real _force_remount_and_paint once, as a restore does."""
+    from desktop import win32_chrome
+
+    with open(APP_PY, encoding='utf-8') as fh:
+        src = fh.read().replace('\r\n', '\n')
+    start = src.index('        def _force_remount_and_paint(')
+    end = src.index('\n        # In background mode, run mount recovery', start)
+    page = _Page()
+    loaded = [False]
+    if nudge_lock is None:
+        nudge_lock = threading.Lock()
+    listener = socket.socket()  # the Flask readiness wait connects here
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(4)
+    ns = {
+        'args': types.SimpleNamespace(port=listener.getsockname()[1]),
+        '_window': page,
+        '_page_loaded_ok': loaded,
+        '_paint_nudge_lock': nudge_lock,
+        'position_info': {'right_dock': right_dock},
+        '_resolve_hwnd': lambda window: 4242,
+        '_trace': lambda msg: None,
+        'logger': logging.getLogger('test_background_mount_recovery'),
+        'sys': types.SimpleNamespace(platform='win32'),
+        'time': types.SimpleNamespace(sleep=lambda seconds: None),
+    }
+    on_windows = types.SimpleNamespace(platform='win32')
+    try:
+        exec(textwrap.dedent(src[start:end]), ns)
+        with mock.patch.object(ctypes, 'windll',
+                               types.SimpleNamespace(user32=desktop.user32),
+                               create=True), \
+                mock.patch.object(win32_chrome, 'user32', desktop.user32,
+                                  create=True), \
+                mock.patch.object(win32_chrome, 'sys', on_windows):
+            ns['_force_remount_and_paint']('events_restored')
+    finally:
+        listener.close()
+    return page, loaded
+
+
+def test_a_restore_after_a_maximise_snaps_to_the_right_dock() -> None:
+    """Owner 12-08: "Ideally it shd snap to grid on top right and bottom in
+    restored portrait mode"."""
+    desktop = _desktop(rect=_after_a_maximise(_DOCK))
+    page, loaded = _restore_once(desktop)
+    assert desktop.rect == _DOCK, (
+        "a restored window must sit on the work area's right edge, top to "
+        "bottom, at the startup dock width")
+    assert _sizes(desktop) == [(709, 1368)], (
+        "the snap changed the rect, which re-bounds the WebView; no nudge")
+    assert loaded == [True], (
+        "the mount probe must be a script the page's engine can run")
+    assert 'repaint' in page.calls
+    assert 'load_url' not in page.calls
+
+
+def test_maximise_restore_cycles_leave_the_size_unchanged() -> None:
+    """Owner 12-08: "everytie we resize we shrink the width and height"."""
+    desktop = _desktop()
+    for _ in range(5):
+        desktop.rect = _after_a_maximise(desktop.rect)
+        _restore_once(desktop)
+        assert desktop.rect == _DOCK
+
+
+def test_a_drifted_docked_window_is_redocked() -> None:
+    """Shrunk and a little off the edge, but its centre is still in the
+    dock: the restore puts it back."""
+    desktop = _desktop(rect=(1840, 20, 2520, 1340))
+    _restore_once(desktop)
+    assert desktop.rect == _DOCK
+
+
+def test_a_restore_at_the_exact_dock_still_repaints() -> None:
+    """A minimise -> restore keeps the rect, so the snap changes nothing and
+    the WebView gets no new bounds (the black window, 12-08 17:11:26).  The
+    height goes 1 physical px up and back, so it is re-bounded."""
+    desktop = _desktop()
+    _restore_once(desktop)
+    assert _sizes(desktop)[-2:] == [(709, 1369), (709, 1368)]
+    assert desktop.rect == _DOCK
+
+
+def test_a_window_windows_arranged_is_not_redocked() -> None:
+    """Win+Right / Snap Layouts put it there: the person chose the place."""
+    half = (1280, 0, 2560, 1368)
+    desktop = _desktop(rect=half, arranged=True)
+    _restore_once(desktop)
+    assert desktop.rect == half
+    assert _sizes(desktop) == [(1280, 1369), (1280, 1368)], (
+        "not re-docked, so the rect is unchanged and it still gets the nudge")
+
+
+def test_a_window_moved_out_of_the_dock_is_not_redocked() -> None:
+    """Moved by hand, or dragged off a maximise: its centre left the dock."""
+    moved = (200, 100, 909, 1300)
+    desktop = _desktop(rect=moved)
+    _restore_once(desktop)
+    assert desktop.rect == moved
+    assert _sizes(desktop) == [(709, 1201), (709, 1200)]
+
+
+def test_a_sidebar_window_is_not_snapped_but_still_repaints() -> None:
+    """--sidebar is not the right dock; the startup snap skips it too."""
+    desktop = _desktop(rect=(0, 0, 480, 1368))
+    _restore_once(desktop, right_dock=False)
+    assert _sizes(desktop) == [(480, 1369), (480, 1368)]
+    assert desktop.rect == (0, 0, 480, 1368)
+
+
+def test_maximised_and_minimised_windows_are_untouched() -> None:
+    for desktop in (_desktop(rect=(-11, -11, 2571, 1379), zoomed=True),
+                    _desktop(iconic=True)):
+        _restore_once(desktop)
+        assert _sizes(desktop) == []
+
+
+def test_a_second_restore_while_one_snaps_leaves_the_rect_alone() -> None:
+    """events_restored and taskbar_restore can overlap (gui_app.log
+    2026-12-08 17:11:26.150 and .168); their size changes must not
+    interleave, or the window could end 1 px taller."""
+    busy = threading.Lock()
+    busy.acquire()
+    desktop = _desktop(rect=_after_a_maximise(_DOCK))
+    _restore_once(desktop, nudge_lock=busy)
+    assert _sizes(desktop) == []
+
+
+def test_a_restore_never_shows_what_the_page_hides() -> None:
+    """Agent.js:580 keeps #demo-section at inline opacity 0 while the hero
+    shows, on purpose.  The repaint must not force any opacity."""
+    page, _ = _restore_once(_desktop())
+    assert 'repaint' in page.calls, "the repaint script must run"
+    assert not [s for s in page.scripts if 'opacity' in s]

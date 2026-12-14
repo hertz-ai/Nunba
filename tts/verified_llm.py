@@ -41,8 +41,6 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
     The time is HARTOS's elapsed_ms (time.perf_counter, to the
     microsecond); the inline fallback times itself the same way.
     """
-    import time
-
     try:
         from core.verified_llm import verify_llm as _hartos_verify  # type: ignore
     except ImportError:
@@ -64,11 +62,14 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
         )
 
     # Fallback inline implementation — no HARTOS.
-    t0 = time.perf_counter()
     import json
+    import time
     import urllib.error
     import urllib.request
 
+    # perf_counter, not monotonic: on Windows Python 3.12 monotonic moves in
+    # ~15.6 ms steps, so a fast local reply measured 0.0 s (CI run 47710153497).
+    t0 = time.perf_counter()
     payload = json.dumps({
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 16,

@@ -40,6 +40,12 @@ def mock_tkinter():
     imports AND already-cached modules.
     """
     import desktop.indicator_window as iw_mod
+    # Where pyautogui cannot load (the Linux and macOS CI runners),
+    # get_screen_size asks this mocked Tk.  Give it a real screen, or
+    # RibbonIndicator's panel width compares a MagicMock with an int:
+    # "TypeError: '<' not supported" in CI run 47710153497.
+    tk_mock.Tk.return_value.winfo_screenwidth.return_value = 1920
+    tk_mock.Tk.return_value.winfo_screenheight.return_value = 1080
     with patch.dict('sys.modules', {'tkinter': tk_mock, 'tkinter.ttk': ttk_mock}), \
          patch.object(iw_mod, 'tk', tk_mock):
         yield
@@ -147,46 +153,28 @@ class TestModuleFunctions:
         assert isinstance(result, bool)
 
 
-# ── the ribbon is not built just to be hidden, and never off the main thread on macOS ──
-#
-# CI, macOS (tests/test_flask_routes.py::TestIndicatorStop): GET /indicator/stop
-# calls toggle_indicator(False); with no ribbon yet that built one on a
-# background thread (initialize_indicator -> create_window -> Tk), and macOS Tk
-# off the main thread aborts the whole process ("Fatal Python error: Aborted",
-# create_ribbon_tab in the stack).  initialize_indicator refuses macOS itself,
-# for every caller; app.py and main.py keep no copy of that rule.
+class TestNoRibbonOnMacOS:
+    """macOS lets Tk build a window only on the process's main thread, and the
+    ribbon is built on a thread of its own.  CI run 47710153497's macOS job
+    died at tests/test_flask_routes.py's GET /indicator/stop ("Fatal Python
+    error: Aborted", exit 134), and the same path runs when /execute shows its
+    caption.  On macOS no route builds the ribbon."""
 
-class TestRibbonBuild:
-    def test_a_hide_request_builds_no_window(self):
+    def test_show_and_hide_on_macos_build_no_ribbon(self, monkeypatch):
         import desktop.indicator_window as iw
-        with patch.object(iw, '_indicator_window', None), \
-                patch.object(iw, 'indicator_active', False), \
-                patch.object(iw, 'initialize_indicator') as init:
-            assert iw.toggle_indicator(False) is False
-        init.assert_not_called()
+        monkeypatch.setattr(sys, 'platform', 'darwin')
+        monkeypatch.setattr(iw, '_indicator_window', None)
+        monkeypatch.setattr(iw, '_window_thread', None)
+        monkeypatch.setattr(iw, 'indicator_active', False)
+        built = []
+        monkeypatch.setattr(iw, 'RibbonIndicator',
+                            lambda *a, **k: built.append(a) or MagicMock())
 
-    def test_a_show_request_still_builds_it(self):
-        import desktop.indicator_window as iw
-        ribbon = MagicMock()
-
-        def _built(*_a, **_k):
-            iw._indicator_window = ribbon
-            return True
-
-        with patch.object(iw, '_indicator_window', None), \
-                patch.object(iw, 'indicator_active', False), \
-                patch.object(iw, 'initialize_indicator', side_effect=_built) as init:
-            iw.toggle_indicator(True)
-        init.assert_called_once()
-        ribbon.show.assert_called_once()
-
-    def test_macos_never_builds_the_ribbon_on_a_background_thread(self):
-        import desktop.indicator_window as iw
-        with patch.object(iw.sys, 'platform', 'darwin'), \
-                patch.object(iw, '_window_thread', None), \
-                patch.object(iw.threading, 'Thread') as thread:
-            assert iw.initialize_indicator() is False
-        thread.assert_not_called()
+        assert iw.toggle_indicator(True, text='Running: ls') is False
+        assert iw.toggle_indicator(False) is False
+        assert iw.initialize_indicator(server_port=5000) is False
+        assert built == [], 'a ribbon was built on macOS'
+        assert iw._window_thread is None, 'a ribbon thread was started on macOS'
 
     @pytest.mark.parametrize('path,func', [
         ('app.py', 'initialize_indicator'),
@@ -195,7 +183,8 @@ class TestRibbonBuild:
     ])
     def test_source_guard_callers_keep_no_macos_copy(self, path, func):
         """The macOS refusal lives in indicator_window.initialize_indicator
-        only; a caller-side copy drifts from it (review of #86)."""
+        only, as its module docstring says; a caller-side copy drifts from it
+        (review of #86)."""
         import ast
         with open(os.path.join(PROJECT_ROOT, path), encoding='utf-8') as fh:
             tree = ast.parse(fh.read())

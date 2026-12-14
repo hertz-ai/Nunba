@@ -23,13 +23,11 @@ import types
 
 import pytest
 
-# 33922a9d: on macOS initialize_indicator declines and starts no builder
-# thread (Tk off the main thread aborts the process there), so the
-# one-builder race these tests pin cannot happen; tests/test_indicator_window.py
-# pins the macOS refusal itself.
+# No ribbon is built on macOS at all (initialize_indicator refuses there: Tk
+# windows need the main thread), so "built once" has nothing to count.
+# test_indicator_window.py::TestNoRibbonOnMacOS holds the macOS behaviour.
 pytestmark = pytest.mark.skipif(
-    sys.platform == 'darwin',
-    reason='macOS builds no ribbon on a background thread (33922a9d)')
+    sys.platform == 'darwin', reason='no ribbon on macOS; see TestNoRibbonOnMacOS')
 
 
 @pytest.fixture

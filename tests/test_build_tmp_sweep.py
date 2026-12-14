@@ -53,6 +53,12 @@ def _load(name, printer=None):
     return ns[name]
 
 
+_WINDOWS_RULE = (
+    "Windows refuses to delete a read-only file; POSIX deletes it whenever "
+    "the folder is writable, and setup_freeze_nunba.py is the Windows build "
+    "alone (macOS and Linux freeze with their own scripts)")
+
+
 class TestReadOnlyTreesAreRemovable(unittest.TestCase):
     """The regression is specifically read-only files, as git produces."""
 
@@ -65,10 +71,7 @@ class TestReadOnlyTreesAreRemovable(unittest.TestCase):
         os.chmod(p, stat.S_IREAD)   # exactly what git does
         return p
 
-    @unittest.skipUnless(
-        sys.platform == 'win32',
-        'Windows-only failure: POSIX unlink needs write on the directory, not '
-        'the file, so a read-only file in a writable dir is removed by rmtree')
+    @unittest.skipUnless(sys.platform == 'win32', _WINDOWS_RULE)
     def test_plain_rmtree_fails_on_this_tree(self):
         """Proves the fixture reproduces the real failure, not a strawman."""
         import shutil
@@ -80,6 +83,7 @@ class TestReadOnlyTreesAreRemovable(unittest.TestCase):
                 shutil.rmtree(tree)
             os.chmod(f, stat.S_IWRITE)   # let TemporaryDirectory clean up
 
+    @unittest.skipUnless(sys.platform == 'win32', _WINDOWS_RULE)
     def test_rmtree_loudly_removes_it(self):
         rmtree_loudly = _load('_rmtree_loudly')
         with tempfile.TemporaryDirectory() as base:
