@@ -671,9 +671,9 @@ describe('SocialContext - a cloud account is never shown as the guest', () => {
 describe('SocialContext - the signed-in person changes', () => {
   // A sign-in in this tab writes the keys and fires nunba:auth_changed
   // (setAuthFromOtp); Social must load that person without a reload.
-  const askedForProfile = () =>
-    mockAxiosInstance.get.mock.calls.filter(([url]) => url === '/auth/me')
-      .length;
+  const asked = (path) =>
+    mockAxiosInstance.get.mock.calls.filter(([url]) => url === path).length;
+  const askedForProfile = () => asked('/auth/me');
 
   function signInAs(userId) {
     act(() => {
@@ -713,5 +713,10 @@ describe('SocialContext - the signed-in person changes', () => {
     await waitFor(() => {
       expect(askedForProfile()).toBe(2);
     });
+    // What belongs to the account is loaded for the new one too, once.
+    await waitFor(() => {
+      expect(asked('/resonance/wallet')).toBe(2);
+    });
+    expect(asked('/onboarding/progress')).toBe(2);
   });
 });
