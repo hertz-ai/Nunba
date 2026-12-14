@@ -875,9 +875,11 @@ def _gpu_voice_on_cpu_torch(backend: str) -> bool:
 
 
 def _speaks_through_audio_cpp(backend: str) -> bool:
-    """``backend`` speaks through audio.cpp's server, which runs on the CPU:
-    its server, GGUF and eSpeak-ng are set up here (tts.audio_cpp.runtime;
-    owner 2026-12-11).  False when that cannot be read."""
+    """``backend`` speaks through audio.cpp's server: its server, GGUF and
+    eSpeak-ng are set up here (tts.audio_cpp.runtime; owner 2026-12-11).  The
+    server runs on the CPU, or on the GPU when the build installed here is a
+    GPU one and the card has the voice's room (HARTOS kokoro_tool's
+    placement).  False when that cannot be read."""
     try:
         from tts import audio_cpp
         return audio_cpp.runtime(backend) is not None
@@ -1154,13 +1156,25 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # GPU voices whose venv holds the CPU torch build (_gpu_voice_on_cpu_torch):
     # in the key, so a swap to the GPU build reorders on the next read.
     on_cpu_torch = frozenset(be for be in prefs if _gpu_voice_on_cpu_torch(be))
-    # Voices that speak through audio.cpp's server, on the CPU whatever the
-    # room: their measured speed places them (owner 2026-12-11), so a new
-    # measure reorders on the next read too.
+    # Voices that speak through audio.cpp's server: on its CPU build their
+    # measured CPU speed places them (owner 2026-12-11), so a new measure
+    # reorders on the next read too.
     on_audio_cpp = frozenset(be for be in prefs if _speaks_through_audio_cpp(be))
     behind = frozenset(be for be in on_audio_cpp if _falls_behind_playback(be))
+    # Those on a GPU build (the install record's AUDIOCPP_BACKEND): HARTOS
+    # starts them on the GPU when the card has their room, so with that room
+    # they fit as they are whatever their CPU speed.  In the key, so an upgrade
+    # reorders on the next read (rv_2848 F4: an upgraded voice whose CPU build
+    # was too slow stayed behind Piper).
+    try:
+        from tts import audio_cpp
+        on_gpu_build = frozenset(
+            be for be in on_audio_cpp
+            if ((audio_cpp.runtime(be) or {}).get('AUDIOCPP_BACKEND') or 'cpu') != 'cpu')
+    except Exception:
+        on_gpu_build = frozenset()
     cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch,
-                 on_audio_cpp, behind)
+                 on_audio_cpp, behind, on_gpu_build)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
     if cached is not None:
         _remember_vram_skips(prefs, cached, free_gb)
@@ -1195,14 +1209,15 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # CPU torch spoke English at 9.9 s a line while Piper's first sentence
     # takes 0.59 s; "realtime ... take more priority than ladder won engine
     # working via CPU").
-    # A voice that speaks through audio.cpp runs on the CPU too, but not on
-    # torch: it fits as it is while what setup measured of it keeps up with
-    # playback (_falls_behind_playback), and goes after the others when not.
+    # A voice that speaks through audio.cpp's CPU build runs on the CPU too,
+    # but not on torch: it fits as it is while what setup measured of it keeps
+    # up with playback (_falls_behind_playback), and goes after the others when
+    # not.  On a GPU build it also fits as it is when the card has its room.
     def _fits_as_is(be: str) -> bool:
         if be in on_cpu_torch:
             return False
         if be in on_audio_cpp:
-            return be not in behind
+            return be not in behind or (be in on_gpu_build and _backend_fits_without_cpu(be))
         return not _runs_on_cpu(be) or _backend_fits_without_cpu(be)
 
     def _backend_fits_without_cpu(be: str) -> bool:
@@ -3249,15 +3264,17 @@ class TTSEngine:
         and does not yet (tts.audio_cpp; owner 2026-12-11: "wire it similar to
         how llama.cpp is autosetup"): what is missing of its server and GGUF
         is fetched (audio_cpp.install), silently (required setup, owner
-        12-03), and the voice's worker is pointed at them.  Then the one check
+        12-03), and the voice's worker is pointed at them; a CPU build on a
+        machine that can take a GPU build fetches that build too
+        (audio_cpp.wants_gpu_build).  Then the one check
         any install gets: a voice that is not demoted gets _check_and_heal's
         real synthesis, which also records what a line costs it now (its place
         on the ladder: _filter_ladder_by_vram_budget); a demoted one gets the
         repaired-voice check (_recheck_repaired_voices), whose install
         fingerprint carries the audio.cpp set-up, so one set-up earns one
-        check across restarts.  A voice already set up gets nothing here: its
-        worker is pointed at it when the app starts (package_installer
-        ._wire_existing_venv_workers).
+        check across restarts.  A voice already set up, on the build this
+        machine takes, gets nothing here: its worker is pointed at it when the
+        app starts (package_installer._wire_existing_venv_workers).
 
         Started by get_tts_engine for the engine that speaks, once, as
         _recheck_repaired_voices is; on a background thread, under the

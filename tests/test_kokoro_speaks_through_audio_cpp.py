@@ -505,20 +505,69 @@ def test_a_cpu_install_on_a_gpu_machine_is_upgraded_once(gpu_box, worker, real_i
     assert len(seen) == 1   # once
 
 
-def test_a_failed_gpu_fetch_is_not_tried_again_until_the_gpu_changes(
+def test_a_failed_gpu_fetch_is_tried_again_at_the_next_start(
         gpu_box, worker, real_install, monkeypatch):
+    """rv_2848 F5: one network drop kept the CPU build until the next driver
+    update.  As llama.cpp's CPU-to-GPU upgrade: tried again next time, while
+    the CPU server speaks."""
     gpu_box.lay()
     seen = []
     _fetch(monkeypatch, ok=False, seen=seen)
     assert audio_cpp.install(BACKEND_KOKORO)   # the CPU server still speaks
     assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cpu'
     assert audio_cpp.install(BACKEND_KOKORO)
-    assert len(seen) == 1
+    assert len(seen) == 2
+    _fetch(monkeypatch, seen=seen)               # the network is back
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert _server_bytes() == b'MZ-cuda'
+
+
+def test_a_machine_with_no_gpu_build_to_take_is_not_looked_at_again_until_its_gpu_changes(
+        gpu_box, worker, real_install, monkeypatch):
+    """The pick itself says no GPU build fits (card, driver or disk): that
+    answer holds until the machine's GPU facts change."""
+    gpu_box.lay()
+    seen = []
+
+    def cpu_only(self):
+        seen.append(self.install_dir)
+        self.picked = (V098, 'cpu')
+        return False
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'try_download_prebuilt', cpu_only)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert len(seen) == 1 and _server_bytes() == b'MZ'
     # A new driver is a new answer to "which build can run here".
     monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'gpu_facts',
                         lambda self: ('cuda', (8, 6), (13, 1)), raising=False)
     audio_cpp.install(BACKEND_KOKORO)
     assert len(seen) == 2
+
+
+def test_the_drivers_cuda_is_read_from_hartos_not_from_another_nvidia_smi_run(monkeypatch):
+    """rv_2848 F1: vram_manager.driver_cuda_level reads it once per driver."""
+    import importlib
+    vm_mod = importlib.import_module('integrations.service_tools.vram_manager')   # the module, not the package's instance
+    inst = audio_cpp.AudioCppInstaller()
+    monkeypatch.setattr(inst, '_nvidia_smi', lambda *a: pytest.fail('nvidia-smi run again'))
+    monkeypatch.setattr(vm_mod, 'driver_cuda_level', lambda: '13.1')
+    assert inst._driver_cuda_version() == (13, 1)
+    monkeypatch.setattr(vm_mod, 'driver_cuda_level', lambda: None)
+    assert inst._driver_cuda_version() is None
+
+
+def test_free_disk_is_core_platform_paths_reading(monkeypatch):
+    """rv_2848 F2: the one free-disk reading at a path."""
+    import core.platform_paths as pp
+    inst = audio_cpp.AudioCppInstaller()
+    asked = []
+    monkeypatch.setattr(pp, 'free_bytes', lambda path: asked.append(str(path)) or 123)
+    assert inst._free_bytes() == 123 and asked == [str(inst.install_dir)]
+
+    def gone(path):
+        raise OSError('no drive')
+    monkeypatch.setattr(pp, 'free_bytes', gone)
+    assert inst._free_bytes() is None
 
 
 def test_an_upgrade_that_fails_midway_keeps_the_working_server(gpu_box, worker, real_install, monkeypatch):

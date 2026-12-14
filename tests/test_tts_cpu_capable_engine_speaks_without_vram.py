@@ -448,12 +448,15 @@ KEEPS_UP = {'per_call_s': 0.05, 'per_char_s': 0.064, 'audio_per_char_s': 0.0656,
 FALLS_BEHIND = {'per_call_s': 0.5, 'per_char_s': 0.064, 'audio_per_char_s': 0.0656, 'at': 0}
 
 
-def _through_audio_cpp(rig, monkeypatch, *backends):
-    """audio.cpp's server, GGUF and eSpeak set up for ``backends`` only."""
+def _through_audio_cpp(rig, monkeypatch, *backends, build=None):
+    """audio.cpp's server, GGUF and eSpeak set up for ``backends`` only;
+    ``build``: the AUDIOCPP_BACKEND its install record names."""
     from tts import audio_cpp
+    names = {'AUDIOCPP_SERVER': 'audiocpp_server.exe'}
+    if build:
+        names['AUDIOCPP_BACKEND'] = build
     monkeypatch.setattr(audio_cpp, 'runtime',
-                        lambda b: {'AUDIOCPP_SERVER': 'audiocpp_server.exe'}
-                        if b in backends else None)
+                        lambda b: dict(names) if b in backends else None)
 
 
 def _measured(rig, monkeypatch, eng, backend, row):
@@ -507,6 +510,43 @@ def test_a_new_measure_reorders_the_ladder_with_no_cache_cleared(rig, monkeypatc
     before = mod._get_lang_preference('en')
     assert before.index(mod.BACKEND_KOKORO) > before.index(mod.BACKEND_PIPER), before
     eng._speech_cost[mod.BACKEND_KOKORO]['en']['cpu'] = dict(KEEPS_UP)
+    after = mod._get_lang_preference('en')
+    assert after.index(mod.BACKEND_KOKORO) < after.index(mod.BACKEND_PIPER), after
+
+
+@pytest.mark.parametrize('build, free, expected', [('cuda', 4.0, 'kokoro'),
+                                                   ('cuda', NO_ROOM_GB, 'piper'),
+                                                   ('cpu', 4.0, 'piper')],
+                         ids=['gpu-build-with-room', 'gpu-build-no-room', 'cpu-build'])
+def test_a_voice_on_a_gpu_build_with_room_goes_ahead_of_piper_whatever_its_cpu_speed(
+        rig, monkeypatch, build, free, expected):
+    """rv_2848 F4: after the upgrade the CPU row that fell behind still put
+    kokoro after Piper, so the GPU build was fetched and English kept Piper.
+    With room HARTOS starts it on the GPU; without room it runs on the CPU,
+    where its CPU speed still decides."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build=build)
+    rig.vram.free = free
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    ladder = mod._get_lang_preference('en')
+    ahead = ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER)
+    assert ahead == (expected == 'kokoro'), ladder
+
+
+def test_an_upgrade_reorders_the_ladder_with_no_cache_cleared(rig, monkeypatch):
+    """The GPU build is in the ladder's cache key, so the swap the upgrade
+    makes moves the voice on the next read."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cpu')
+    rig.vram.free = 4.0
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    before = mod._get_lang_preference('en')
+    assert before.index(mod.BACKEND_KOKORO) > before.index(mod.BACKEND_PIPER), before
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cuda')
     after = mod._get_lang_preference('en')
     assert after.index(mod.BACKEND_KOKORO) < after.index(mod.BACKEND_PIPER), after
 

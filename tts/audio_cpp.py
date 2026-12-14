@@ -73,7 +73,7 @@ INSTALL_RECORD = 'nunba_install.json'
 
 #: A card of compute capability 10.0 or newer (Blackwell: RTX 50, B-series)
 #: runs only CUDA 12.8 or newer builds.
-_NEWEST_CUDA_FOR_OLDER_CARDS = (10, 0)
+_CC_OF_NEWER_CARDS = (10, 0)        # a compute capability, not a CUDA version
 _CUDA_FOR_NEWER_CARDS = (12, 8)
 
 #: An archive stays on disk while it unpacks to about twice its size: a
@@ -81,15 +81,11 @@ _CUDA_FOR_NEWER_CARDS = (12, 8)
 _DISK_FACTOR = 3
 
 
-def _no_window() -> dict:
-    """No console window for a helper process on Windows."""
-    return {'creationflags': 0x08000000} if sys.platform == 'win32' else {}
-
-
 def _version(text: str | None) -> tuple[int, int] | None:
-    """'8.6' or '13.1' as (8, 6) / (13, 1); None when it is not one."""
-    m = re.match(r'\s*(\d+)\.(\d+)', text or '')
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    """'8.6' or '13.1' as (8, 6) / (13, 1); None when it is not one
+    (package_installer._cuda_level, the one reading of a CUDA level)."""
+    from tts.package_installer import _cuda_level
+    return _cuda_level((text or '').strip() or None)
 
 
 class AudioCppInstaller(LlamaInstaller):
@@ -107,9 +103,10 @@ class AudioCppInstaller(LlamaInstaller):
     # ── The machine ──────────────────────────────────────────────────
 
     def _nvidia_smi(self, *args: str) -> str:
+        si, cf = self._no_window()
         try:
             return subprocess.run(['nvidia-smi', *args], capture_output=True, text=True,
-                                  timeout=10, **_no_window()).stdout
+                                  timeout=10, startupinfo=si, creationflags=cf).stdout
         except Exception:
             return ''
 
@@ -119,18 +116,21 @@ class AudioCppInstaller(LlamaInstaller):
         return _version(lines[0]) if lines else None
 
     def _driver_cuda_version(self) -> tuple[int, int] | None:
-        """The newest CUDA the installed driver runs: nvidia-smi's own
-        "CUDA Version", or None when nvidia-smi does not say."""
-        m = re.search(r'CUDA Version:\s*(\d+\.\d+)', self._nvidia_smi())
-        return _version(m.group(1)) if m else None
+        """The newest CUDA the installed driver runs, read once per driver by
+        HARTOS (vram_manager.driver_cuda_level, as package_installer's
+        _driver_cuda), or None when no NVIDIA driver is known."""
+        try:
+            from integrations.service_tools.vram_manager import driver_cuda_level
+            return _version(driver_cuda_level())
+        except Exception:
+            return None
 
     def _free_bytes(self) -> int | None:
-        """Free space on the drive this installs to, or None when unknown."""
-        path = Path(self.install_dir)
-        while not path.exists() and path != path.parent:
-            path = path.parent
+        """Free space where this installs (core.platform_paths.free_bytes),
+        or None when unknown."""
+        from core.platform_paths import free_bytes
         try:
-            return shutil.disk_usage(str(path)).free
+            return free_bytes(self.install_dir)
         except OSError:
             return None
 
@@ -197,7 +197,7 @@ class AudioCppInstaller(LlamaInstaller):
         cudart, lowest version first."""
         cc = self._cuda_compute_capability()
         driver = self._driver_cuda_version()
-        need = _CUDA_FOR_NEWER_CARDS if cc and cc >= _NEWEST_CUDA_FOR_OLDER_CARDS else (0, 0)
+        need = _CUDA_FOR_NEWER_CARDS if cc and cc >= _CC_OF_NEWER_CARDS else (0, 0)
         builds = []
         pat = re.compile(rf'^audio-{re.escape(tag_name)}-bin-windows-x64-cuda(\d+)\.(\d+)\.zip$')
         for name in asset_map:
@@ -223,13 +223,12 @@ class AudioCppInstaller(LlamaInstaller):
         return self.installed().get('accel') or 'cpu'
 
     def write_record(self, **fields) -> None:
+        from core.file_cache import atomic_json_write
         record = self.installed()
         record.update(fields)
         path = Path(self.install_dir) / INSTALL_RECORD
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(record), encoding='utf-8')
-        os.replace(tmp, path)
+        atomic_json_write(str(path), record)
 
     def find_server(self) -> str | None:
         """audiocpp_server where try_download_prebuilt put it, or None."""
@@ -393,6 +392,13 @@ def _fetch(installer: AudioCppInstaller, engine: str, facts: list, *, gpu_only: 
         logger.warning("audio.cpp: the fetch for %s stopped: %s", engine, e)
         whole = False
     tag, accel = stage.picked or (None, 'cpu')
+    if gpu_only and stage.picked and accel == 'cpu':
+        # This machine has no GPU build to take (none fits its card, driver or
+        # disk): not looked for again until its GPU facts change.  A download
+        # or swap that failed is tried again at the next start, as llama.cpp's
+        # CPU-to-GPU upgrade is (rv_2848 F5: one network drop kept the CPU
+        # build until the next driver update).
+        installer.write_record(gpu_tried=facts)
     if not whole or (gpu_only and accel == 'cpu'):
         shutil.rmtree(staging, ignore_errors=True)
         return False
@@ -422,8 +428,9 @@ def install(backend: str) -> bool:
     fetched, the build this machine takes: _select_release_assets) and
     ``backend``'s GGUF (model_storage, as DviTTS's model is), then wire the
     voice's worker to them.  A CPU build on a machine that should take a GPU
-    build (wants_gpu_build) fetches it once; if that fetch fails the CPU build
-    stays and is not tried again until the machine's GPU facts change.  True
+    build (wants_gpu_build) fetches it; while that fails the CPU build speaks
+    and the next start tries again, and a machine with no GPU build to take is
+    not looked at again until its GPU facts change (_fetch).  True
     when the voice can speak through audio.cpp.  Needs the eSpeak-ng of the
     voice's own venv: without it nothing is fetched."""
     engine = _engine_id(backend)
@@ -440,9 +447,8 @@ def install(backend: str) -> bool:
     elif wants_gpu_build(backend):
         facts = _facts_key(installer.gpu_facts())
         if not _fetch(installer, engine, facts, gpu_only=True):
-            installer.write_record(gpu_tried=facts)
             logger.info("audio.cpp: no GPU build put in place for %s; its CPU build "
-                        "stays until this machine's GPU changes", backend)
+                        "keeps speaking", backend)
     if not _gguf(engine):
         from integrations.service_tools.model_storage import model_storage
         repo, name = GGUF[engine]
