@@ -736,13 +736,18 @@ def install_into_venv(
         import random as _random
         _MAX_PIP_ATTEMPTS = 3
         _RETRY_RC = {1, 2}  # generic pip failures (network, hash mismatch)
-        # A failure pip names as one that repeats (the package cannot build
-        # or resolve here) is not retried (#273: melotts 0.1.1 always ends in
-        # metadata-generation-failed).  HARTOS's catalog owns the list and
+        # A failure pip names as one that repeats (the package's own build
+        # step cannot list its requirements) is not retried (#273: melotts
+        # 0.1.1 ends "Failed to build 'melotts' when getting requirements to
+        # build wheel" on every try).  HARTOS's catalog owns the list and
         # keeps such a failure for the build.
         try:
             from integrations.service_tools.model_catalog import lasting_install_error
-        except Exception:
+        except ImportError as exc:
+            logger.debug(
+                "HARTOS has no lasting_install_error (%s); a failing pip run "
+                "is retried as before", exc)
+
             def lasting_install_error(text):  # noqa: N802 - no HARTOS: retry as before
                 return ''
         for pkg in packages:
