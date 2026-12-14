@@ -535,8 +535,41 @@ class STTLoader(ModelLoader):
 
     def download(self, entry: ModelEntry) -> bool:
         """Install faster-whisper + CUDA torch if needed, then fetch the
-        model's weights.  True only when the weights are on disk."""
+        model's weights.  True only when the weights are on disk.  A row
+        whose backend is no engine whisper_tool runs
+        (whisper_tool.STT_ENGINE_IMPORTS), or that names an engine but none
+        of its models, answers False and installs nothing."""
         try:
+            from integrations.service_tools.whisper_tool import (
+                _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
+                _CATALOG_ID_TO_SHERPA,
+                STT_ENGINE_IMPORTS,
+                fetch_faster_whisper,
+            )
+
+            # This answered True for every row that is not a Whisper size, so
+            # a Hugging Face repo installed from Model Management read as
+            # downloaded with nothing of it on disk (design hf_any_model_1208
+            # step B, review MUST 7).  The row's backend names the engine
+            # that runs it (owner 2026-12-08: "whisper is not the only STT");
+            # hub/install writes 'torch'.  Sherpa rows still answer True below.
+            if entry.backend not in STT_ENGINE_IMPORTS:
+                logger.warning(
+                    "STT download: %s (backend %r) has no runner here (not a "
+                    "faster-whisper size or a sherpa-onnx model); nothing is "
+                    "installed or fetched", entry.id, entry.backend)
+                return False
+            # A row that names an engine but no model of it (one written by
+            # hand through POST /api/admin/models) has nothing to fetch: it
+            # is refused here, before anything is installed, as the check by
+            # id refused it before the backend check.
+            size = _CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            if size is None and entry.id not in _CATALOG_ID_TO_SHERPA:
+                logger.warning(
+                    "STT download: %s (backend %r) is not a faster-whisper "
+                    "size or a sherpa-onnx model; nothing is installed or "
+                    "fetched", entry.id, entry.backend)
+                return False
             from integrations.service_tools.model_catalog import backend_requires_torch
 
             from tts.package_installer import has_nvidia_gpu, install_gpu_torch, is_cuda_torch
@@ -576,14 +609,8 @@ class STTLoader(ModelLoader):
             # (measured 2026-11-29, stt-faster-whisper-large, five seconds,
             # only 'base' and 'small' on disk).  HARTOS's one fetch of a
             # faster-whisper repo answers from the cache, so "complete"
-            # means the weights are on disk.  An entry that is not a
-            # faster-whisper size (sherpa) is fetched by HARTOS on first
-            # use, as before.
-            from integrations.service_tools.whisper_tool import (
-                _CATALOG_ID_TO_FASTER_WHISPER_SIZE,
-                fetch_faster_whisper,
-            )
-            size = _CATALOG_ID_TO_FASTER_WHISPER_SIZE.get(entry.id)
+            # means the weights are on disk.  A sherpa-onnx model is fetched by
+            # HARTOS on first use, as before.
             if size is None:
                 return True
             if not fetch_faster_whisper(size):
@@ -704,15 +731,29 @@ class STTLoader(ModelLoader):
             return False
 
     def validate(self, entry: ModelEntry) -> tuple:
-        """Round-trip probe: synth known phrase → transcribe → assert match.
+        """Round-trip probe: speak a known phrase, transcribe it with the
+        row's own runner, and require the transcript to match.
 
-        This is the L1.3 capability gate.  We synthesize the canonical
-        English greeting (``core.constants.GREETINGS['en']`` — the SAME
-        phrase L1.2 and first-run handshake use, keeping one source of
-        truth for "what counts as a probe phrase"), run the resulting
-        WAV back through ``whisper_transcribe``, and verify the
-        transcript's Levenshtein distance from the source is ≤ 40% of
-        the longer string's length.
+        This is the L1.3 capability gate, and the check hub/install reads
+        before it marks a row ``install_validated`` and announces it to the
+        hive (main.py admin_models_hub_install).  The phrase is the English
+        greeting, ``core.constants.GREETINGS[GREETING_FALLBACK_LANG]``: the
+        SAME phrase L1.2 and the first-run handshake use, one source of truth
+        for "what counts as a probe phrase".  The installed voice speaks it,
+        ``whisper_transcribe`` transcribes it, and the transcript's
+        Levenshtein distance from the phrase must be at most 40% of the
+        longer string's length.  (When a non-English row can reach this
+        check, its phrase comes from the voice handshake's picker,
+        tts_handshake._pick_greeting, not a copy here.)
+
+        The row's own runner: only a row whose backend is an engine
+        whisper_tool runs (whisper_tool.STT_ENGINE_IMPORTS: faster-whisper or
+        sherpa-onnx) has one, and both run through ``whisper_transcribe``.
+        Any other row answers (False, 'no runner:
+        ...') before anything is spoken.  Every row used to be transcribed
+        through Whisper here, so a Hugging Face repo nothing on this
+        computer runs was "validated" and announced (design
+        hf_any_model_1208 step B, review MUST 7).
 
         Why 40% and not zero?  Whisper normalises punctuation, drops
         sentence-final question marks, and occasionally mis-hears
@@ -730,32 +771,46 @@ class STTLoader(ModelLoader):
             working Whisper install whenever the user picks
             whisper-before-piper in the admin UI.  L1.2 is responsible
             for catching TTS regressions; L1.3 is responsible for
-            catching STT regressions.  Keep them orthogonal.
+            catching STT regressions.  Keep them orthogonal.  The
+            no-runner refusal comes first, so a soft pass is only ever
+            given to a row that does run here.
 
         Returns:
             (True,  'round-trip Lev=D/L (ratio X.XX): "<transcript>"') on pass
             (True,  'soft-pass: ...') when TTS is genuinely unavailable
-            (False, reason) on real STT failure (empty transcript, over-threshold)
+            (False, reason) otherwise: no runner, a transcribe error, an
+            empty or far-off transcript
         """
         import json
         import os
         import string
         import tempfile
 
-        # 1. Ground-truth phrase — shared source of truth with L1.2.
+        # 1. Ground-truth phrase, the English greeting: shared source of
+        # truth with L1.2.
         try:
-            from core.constants import GREETINGS
+            from core.constants import GREETING_FALLBACK_LANG, GREETINGS
         except ImportError as e:
             return (False, f'core.constants import failed: {e}')
-        expected = GREETINGS.get('en')
+        lang = GREETING_FALLBACK_LANG
+        expected = GREETINGS.get(lang)
         if not expected:
-            return (False, "GREETINGS['en'] missing from core.constants")
+            return (False, f'GREETINGS[{lang!r}] missing from core.constants')
 
-        # 2. STT entry point — the canonical subprocess-isolated transcribe.
+        # 2. The row's own runner, through the canonical subprocess-isolated
+        # transcribe.  A row with none is not validated by Whisper.
         try:
-            from integrations.service_tools.whisper_tool import whisper_transcribe
+            from integrations.service_tools.whisper_tool import (
+                STT_ENGINE_IMPORTS,
+                whisper_transcribe,
+            )
+            runs_here = entry.backend in STT_ENGINE_IMPORTS
         except ImportError as e:
             return (False, f'whisper_transcribe import failed: {e}')
+        if not runs_here:
+            return (False, f'no runner: {entry.id} is not a faster-whisper size '
+                           'or a sherpa-onnx model, so nothing on this computer '
+                           'turns speech into text with it yet')
 
         # 3. TTS entry point — used to produce the probe WAV.  Soft-pass
         # if TTS isn't available: STT health must not be coupled to TTS
@@ -781,7 +836,7 @@ class STTLoader(ModelLoader):
         try:
             try:
                 synth_path = engine.synthesize(
-                    expected, wav_path, language='en'
+                    expected, wav_path, language=lang
                 )
             except Exception as e:
                 return (True, f'soft-pass: synthesize raised ({e})')
@@ -791,7 +846,7 @@ class STTLoader(ModelLoader):
             # 5. Transcribe.  whisper_transcribe returns JSON; on error
             # it embeds an 'error' key.
             try:
-                raw = whisper_transcribe(synth_path, language='en')
+                raw = whisper_transcribe(synth_path, language=lang)
             except Exception as e:
                 return (False, f'whisper_transcribe raised: {e}')
             try:

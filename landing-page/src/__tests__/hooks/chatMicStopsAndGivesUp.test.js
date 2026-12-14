@@ -16,7 +16,9 @@
  *   - Stop asks the server for the last words, sends what they were, closes,
  *     and never reconnects or warns;
  *   - a signed-in person's id labels their voice window, a guest sends none;
- *   - a mic the page opened tells the server to end utterances at a pause.
+ *   - a mic the page opened tells the server to end utterances at a pause;
+ *   - both tiers open the mic with the same constraint, and the browser
+ *     recogniser hears that mic's track, which stops with it (#361).
  *
  * OPEN_MIC_DEMOPAGE=<path> runs the same tests against another copy of
  * Demopage.js (a mutant) to show they fail there.
@@ -26,14 +28,16 @@ const path = require('path');
 
 const {
   openSttLink, sttConfigMessage, micOf, micTurnText, MIC_STOPPED_CUE, STT_RECONNECT_DELAYS_MS,
-  agentVoiceTailMs, hearsAgentVoice,
 } = require('../../hooks/useSpeechRecognition');
 
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
-// The page's mic frame size, read from the page so it cannot drift.
+// The page's mic frame size and mic constraint, read from the page so they
+// cannot drift.
 const MIC_FRAME_SAMPLES = Number(SRC.match(/const MIC_FRAME_SAMPLES = (\d+);/)[1]);
+// eslint-disable-next-line no-new-func
+const MIC_CONSTRAINTS = new Function(`return ${SRC.match(/const MIC_CONSTRAINTS = (\{[^}]*\});/)[1]}`)();
 
 function cut(src, start, end) {
   const a = src.indexOf(start);
@@ -86,9 +90,9 @@ function fakeAudio() {
 }
 
 const NAMES = ['fetch', 'navigator', 'window', 'effectiveUserId', 'micTurnText', 'MIC_FRAME_SAMPLES',
-  'notAddressed', 'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink', 'sttConfigMessage',
-  'micOf', 'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification', 'MIC_STOPPED_CUE',
-  'ttsActiveRef', 'agentVoiceEndedAtRef', 'agentVoiceTailMs', 'hearsAgentVoice'];
+  'MIC_CONSTRAINTS', 'notAddressed', 'setInputMessage', 'setLiveHeard', 'handleSendRef', 'openSttLink',
+  'sttConfigMessage', 'micOf', 'recognitionRef', 'setIsRecording', 'micBusyRef', 'pushNotification',
+  'MIC_STOPPED_CUE'];
 
 // The page's state, stubbed; `start()` runs the page's own function.
 function chatPage({userId = '42'} = {}) {
@@ -100,16 +104,21 @@ function chatPage({userId = '42'} = {}) {
     sent: [],
     recording: [],
     toasts: [],
+    asked: [],
     recognitionRef: {current: null},
     micBusyRef: {current: true},
   };
   const values = {
     fetch: async () => ({ok: true, json: async () => ({url: 'ws://127.0.0.1:8005'})}),
-    navigator: {mediaDevices: {getUserMedia: async () => audio.stream}},
+    navigator: {mediaDevices: {getUserMedia: async (constraints) => {
+      page.asked.push(constraints);
+      return audio.stream;
+    }}},
     window: {AudioContext: audio.AudioContext},
     effectiveUserId: userId,
     micTurnText,
     MIC_FRAME_SAMPLES,
+    MIC_CONSTRAINTS,
     notAddressed: () => {},
     setInputMessage: (v) => page.composer.push(v),
     setLiveHeard: (v) => page.live.push(v),
@@ -124,10 +133,6 @@ function chatPage({userId = '42'} = {}) {
     micBusyRef: page.micBusyRef,
     pushNotification: (n) => page.toasts.push(n),
     MIC_STOPPED_CUE,
-    ttsActiveRef: {current: false},
-    agentVoiceEndedAtRef: {current: null},
-    agentVoiceTailMs,
-    hearsAgentVoice,
   };
   const tier = cut(SRC, 'const _useStreamingWhisper = async () => {', 'const _useWebSpeech = () => {');
   // eslint-disable-next-line no-new-func
@@ -369,27 +374,48 @@ function leavePage(page, {nativeOn = false, nativeStop = null} = {}) {
   return cleanup;
 }
 
+// The microphone the browser tier asks for: what it was asked with and the
+// track it gives, or its refusal (as macOS WKWebView refuses getUserMedia,
+// NotAllowedError), at once or when the test answers.
+function micStub({answerLater = false, refuse = false} = {}) {
+  const mic = {asked: [], track: {kind: 'audio', stop: jest.fn()}, answer: () => {}};
+  mic.stream = {getTracks: () => [mic.track], getAudioTracks: () => [mic.track]};
+  const given = () => (refuse
+    ? Promise.reject(Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'}))
+    : Promise.resolve(mic.stream));
+  mic.getUserMedia = (constraints) => {
+    mic.asked.push(constraints);
+    if (!answerLater) return given();
+    return new Promise((resolve) => { mic.answer = () => resolve(given()); });
+  };
+  return mic;
+}
+
 // The browser tier: the page's own _useWebSpeech over a recogniser that
 // behaves as the Web Speech spec says (abort() and stop() fire 'end').
-function browserMic(page) {
+// `starts` holds what each start() was given.  `refusesTrack`: start(track)
+// throws, as Chromium's does for a track that is not live (InvalidStateError).
+function browserMic(page, mic = micStub(), {refusesTrack = false} = {}) {
   let rec = null;
   class FakeRecognition {
-    constructor() { rec = this; this.aborted = 0; }
-    start() {}
+    constructor() { rec = this; this.aborted = 0; this.starts = []; }
+    start(...args) {
+      this.starts.push(args);
+      if (refusesTrack && args.length > 0) {
+        throw Object.assign(new Error('The track is not live'), {name: 'InvalidStateError'});
+      }
+    }
     abort() { this.aborted += 1; if (this.onend) this.onend(); }
     stop() { if (this.onend) this.onend(); }
   }
   const values = {
+    navigator: {mediaDevices: {getUserMedia: mic.getUserMedia}},
     window: {SpeechRecognition: FakeRecognition},
     localStorage: {getItem: () => 'en'},
     _sttLangMap: {en: 'en-US'},
     _useNativeMic: () => { throw new Error('native mic not expected'); },
     micTurnText,
-    hearsAgentVoice,
-    agentVoiceTailMs,
-    MIC_FRAME_SAMPLES,
-    ttsActiveRef: {current: false},
-    agentVoiceEndedAtRef: {current: null},
+    MIC_CONSTRAINTS,
     setLiveHeard: (v) => page.live.push(v),
     setIsRecording: (v) => page.recording.push(v),
     handleSendRef: {current: (how) => page.sent.push(how && how.text)},
@@ -534,6 +560,79 @@ describe('the chat page going away', () => {
     expect(poll.micStarts).toBe(1);
   });
 
+  test('a page that leaves while the browser mic opens starts no recogniser and stops the mic (#361)', async () => {
+    const page = chatPage();
+    const mic = micStub({answerLater: true});
+    const rec = browserMic(page, mic);
+    await flush();                             // the mic is asked for, not yet given
+    leavePage(page)();
+    mic.answer();
+    await flush();
+    expect(rec.starts).toEqual([]);
+    expect(mic.track.stop).toHaveBeenCalled();
+    expect(page.recognitionRef.current).toBe(null);
+  });
+
+  test('Stop pressed while the browser mic opens starts no recogniser and stops the mic (#361)', async () => {
+    const page = chatPage();
+    const mic = micStub({answerLater: true});
+    const rec = browserMic(page, mic);
+    await flush();                             // the mic is asked for, not yet given
+    page.recognitionRef.current.stop();
+    mic.answer();
+    await flush();
+    expect(rec.starts).toEqual([]);
+    expect(mic.track.stop).toHaveBeenCalled();
+  });
+
+  // The tier's fallback (rv_361page F1).  macOS WKWebView refuses getUserMedia, so this start
+  // is the only one there; its 'not-allowed' error is what hands over to the native mic.
+  test('a mic this tier may not open: the recogniser starts once, with no track (#361)', async () => {
+    const page = chatPage();
+    const mic = micStub({refuse: true});
+    const rec = browserMic(page, mic);
+    await flush();
+    expect(rec.starts).toEqual([[]]);
+    expect(page.recognitionRef.current).toBe(rec);
+  });
+
+  test('a page that leaves while the mic is asked for, which is then refused, starts nothing (#361)', async () => {
+    const page = chatPage();
+    const mic = micStub({answerLater: true, refuse: true});
+    const rec = browserMic(page, mic);
+    await flush();                             // the mic is asked for, not yet answered
+    leavePage(page)();
+    mic.answer();
+    await flush();
+    expect(rec.starts).toEqual([]);
+    expect(page.recognitionRef.current).toBe(null);
+  });
+
+  test('a recogniser that refuses the track: the track is stopped and it starts with no track (#361)', async () => {
+    const page = chatPage();
+    const mic = micStub();
+    const rec = browserMic(page, mic, {refusesTrack: true});
+    await flush();
+    expect(rec.starts).toEqual([[mic.track], []]);
+    expect(mic.track.stop).toHaveBeenCalledTimes(1);
+  });
+
+  test("the browser mic's track stops when the recogniser ends and when the page leaves (#361)", async () => {
+    const ended = chatPage();
+    const endedMic = micStub();
+    const rec = browserMic(ended, endedMic);
+    await flush();
+    rec.stop();                                // stop() fires 'end'
+    expect(endedMic.track.stop).toHaveBeenCalled();
+
+    const left = chatPage();
+    const leftMic = micStub();
+    browserMic(left, leftMic);
+    await flush();
+    leavePage(left)();
+    expect(leftMic.track.stop).toHaveBeenCalled();
+  });
+
   test('the native mic is stopped and its words are not sent', async () => {
     const page = chatPage();
     const nativeStop = jest.fn(() => Promise.resolve('words in flight'));
@@ -604,5 +703,32 @@ describe('the chat page mic stopped a second time', () => {
 
     expect(unhandledCloses(rejected)).toEqual([]);
     expect(page.audio.ctx.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Owner 12-08: "always on and have AEC from mic line", "no agent speaking
+// echoing into the mic (system line audio cancellation)".  Both tiers open the
+// mic with one constraint: echoCancellation 'all' takes everything this device
+// plays off the mic, with the system's own output as the reference (#361).
+const SPEECH_MIC = {echoCancellation: 'all', noiseSuppression: true, autoGainControl: true, sampleRate: 16000};
+
+describe('both speech tiers open the mic on the system line (#361)', () => {
+  test('R3: the Whisper tier and the browser recogniser ask for the same mic, cancelling all the device plays', async () => {
+    const whisper = await started(chatPage());
+    const browser = chatPage();
+    const mic = micStub();
+    browserMic(browser, mic);
+    await flush();
+    expect(whisper.asked).toEqual([{audio: SPEECH_MIC}]);
+    expect(mic.asked).toEqual([{audio: SPEECH_MIC}]);
+  });
+
+  test('R2b: the browser recogniser hears the track opened with that constraint', async () => {
+    const page = chatPage();
+    const mic = micStub();
+    const rec = browserMic(page, mic);
+    await flush();
+    expect(rec.starts).toEqual([[mic.track]]);
+    expect(page.recording).toEqual([true]);
   });
 });

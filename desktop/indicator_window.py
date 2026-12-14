@@ -1,12 +1,15 @@
 """indicator_window_tkinter.py - Fixed version with proper state management
 
 NOTE: This module creates Tk windows, which on macOS MUST be on the main thread.
-Since pywebview owns the main thread in the Nunba desktop app, this module is
-skipped on macOS (guard in app.py). On Windows/Linux, Tk tolerates background
+Since pywebview owns the main thread in the Nunba desktop app, there is no
+ribbon on macOS: initialize_indicator refuses there, and every caller -- the
+boot paths in app.py and main.py and the /indicator and /execute routes --
+reaches the ribbon through it. On Windows/Linux, Tk tolerates background
 thread creation.
 """
 import logging
 import os
+import sys
 import threading
 import time
 import tkinter as tk
@@ -985,8 +988,16 @@ def initialize_indicator(server_port=5000):
     mainloop() on whatever the shared global held, the other thread's Tk.
     Now the running thread is the guard, the builder runs its OWN ribbon's
     loop, and callers wait on _window_ready.
+
+    False on macOS, with no ribbon built: Tk may build a window only on the
+    main thread there, and the ribbon is built on a thread of its own.  CI
+    run 47710153497's macOS job died this way ("Fatal Python error:
+    Aborted") when a GET /indicator/stop reached here.
     """
     global _window_thread
+    if sys.platform == 'darwin':
+        logger.debug('No ribbon on macOS: Tk builds windows only on the main thread')
+        return False
     try:
         with _init_lock:
             if _window_thread is None or not _window_thread.is_alive():
@@ -1051,8 +1062,10 @@ def toggle_indicator(show=True, server_port=5000, text=None):
     global indicator_active, control_start_time, _indicator_window
 
     try:
-        if _indicator_window is None:
-            initialize_indicator(server_port)  # returns once the ribbon exists
+        # Returns once the ribbon exists.  False means there is none to show
+        # or hide (macOS, or it could not start); initialize_indicator logged why.
+        if _indicator_window is None and not initialize_indicator(server_port):
+            return indicator_active
 
         if show and not indicator_active:
             _indicator_window.show()
