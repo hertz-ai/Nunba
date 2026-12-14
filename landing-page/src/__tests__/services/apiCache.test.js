@@ -284,6 +284,24 @@ describe('apiCache.invalidateOnMutation', () => {
     apiCache.invalidateOnMutation('/notifications');
     expect(apiCache.get('anon:GET:/notifications:')).toBeNull();
   });
+
+  it('invalidates /compute caches when compute sharing is switched on or off', () => {
+    // The mutation URL arrives as baseURL + url (axiosFactory), the keys hold
+    // the relative url. ComputeDashboardPage refetches status right after
+    // the toggle; a cached "Off" would answer it for up to 60 s.
+    for (const action of ['opt-in', 'opt-out']) {
+      apiCache.set('anon:GET:/compute/status:', {opted_in: false}, '/compute/status');
+      apiCache.set('anon:GET:/compute/impact:', {gpu_hours: 0}, '/compute/impact');
+      apiCache.set('anon:GET:/compute/community-impact:', {active_nodes: 0}, '/compute/community-impact');
+      apiCache.set('anon:GET:/communities:', 'comm-data', '/communities');
+      apiCache.invalidateOnMutation(`http://localhost:5000/api/social/compute/${action}`);
+      expect(apiCache.get('anon:GET:/compute/status:')).toBeNull();
+      expect(apiCache.get('anon:GET:/compute/impact:')).toBeNull();
+      expect(apiCache.get('anon:GET:/compute/community-impact:')).toBeNull();
+      // Unrelated caches stay
+      expect(apiCache.get('anon:GET:/communities:')).not.toBeNull();
+    }
+  });
 });
 
 // ── dedupFetch ────────────────────────────────────────────────────────────
