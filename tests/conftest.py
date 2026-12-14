@@ -11,7 +11,6 @@ import json
 import os
 import sys
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -60,154 +59,75 @@ def _private_tts_state_file(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# main.app is used once HARTOS has finished booting it, as a person would.
+# No test reads or writes the desktop vault of the home it runs in.
 # ---------------------------------------------------------------------------
 
-#: How long one session waits for HARTOS's social tables, in all.
-_HARTOS_SOCIAL_DB_WAIT_S = 180
-_hartos_social_db_wait_left = _HARTOS_SOCIAL_DB_WAIT_S
-_hartos_social_db_settled = False
-
-
-#: _item_timeout's answer when pytest-timeout is loaded but its settings for
-#: an item cannot be read: a timer may be running, of unknown length.
-_UNKNOWN_TIMEOUT = object()
-
-#: When each test's runtest protocol, and so pytest-timeout's timer, began.
-_PROTOCOL_STARTED = pytest.StashKey[float]()
-
-
-@pytest.hookimpl(hookwrapper=True, tryfirst=True)
-def pytest_runtest_protocol(item, nextitem):
-    """Note when this test's timed span began.  pytest-timeout starts its
-    timer in its own wrapper of this hook, before setup; tryfirst puts this
-    wrapper outside it, so this time is at or before the timer's."""
-    item.stash[_PROTOCOL_STARTED] = time.monotonic()
-    yield
-
-
-def _setup_wait_seconds(budget_left, timeout, func_only, spent=0.0):
-    """How long one test's setup may still wait, out of `budget_left`.
-
-    pytest-timeout times a test's setup with the test unless func_only, and
-    timeout_method=thread ends the PROCESS when the time runs out
-    (os._exit(1)).  A 180 s wait inside one test's 60 s therefore killed the
-    whole session, not the test (review of f6514a7e, 2026-11-23).  A setup
-    ends by its timeout less a quarter of it, up to 15 s, left to the test.
-    `spent` is the time this test's timer has already run: a module fixture
-    set up first in the same setup (a cold `import main`, 15.1 s measured)
-    counts against it (review of 76a696a6).  No timeout (None or 0) or
-    func_only: setup is not timed.  _UNKNOWN_TIMEOUT: no wait.
-    """
-    if timeout is _UNKNOWN_TIMEOUT:
-        return 0
-    if not timeout or func_only:
-        return budget_left
-    left_to_test = min(15.0, timeout / 4)
-    return max(0, min(budget_left, timeout - left_to_test - spent))
-
-
-def _item_timeout(item):
-    """(timeout, func_only) that pytest-timeout applies to `item`.
-
-    pytest-timeout not loaded: (None, False), nothing is timed.  Loaded but
-    its per-item settings unreadable (its private _get_item_settings gone or
-    changed): _UNKNOWN_TIMEOUT, since a marker, --timeout or PYTEST_TIMEOUT
-    may set a timer this cannot see.
-    """
-    if not item.config.pluginmanager.hasplugin('timeout'):
-        return None, False
-    try:
-        from pytest_timeout import _get_item_settings
-        settings = _get_item_settings(item)
-        return settings.timeout, settings.func_only
-    except Exception:  # noqa: BLE001 - any failure: the timer is unknown
-        return _UNKNOWN_TIMEOUT, False
-
-
-def _hartos_social_api_ready() -> bool:
-    """The social login route is on main.app AND its users table exists.
-
-    Both, because either alone can be true early: the route is registered
-    before the tables are made, and a box that ran before already has the
-    tables in its data dir before the route is registered."""
-    main_mod = sys.modules.get('main')
-    app = getattr(main_mod, 'app', None)
-    if app is None or '/api/social/auth/login' not in {
-            r.rule for r in app.url_map.iter_rules()}:
-        return False
-    from integrations.social.models import get_engine
-    from sqlalchemy import inspect
-    try:
-        return inspect(get_engine()).has_table('users')
-    except Exception:  # noqa: BLE001 - mid-boot: not ready yet, ask again
-        return False
-
-
 @pytest.fixture(autouse=True)
-def _hartos_social_db_ready(request):
-    """Wait until the HARTOS boot that ``import main`` starts has created the
-    social tables, for up to _HARTOS_SOCIAL_DB_WAIT_S in all.
+def _private_desktop_vault(tmp_path, monkeypatch):
+    """Point the desktop vault's files (desktop/ai_key_vault.py: ai_keys.enc
+    and vault.salt under ~/.nunba, fixed when the module is imported) at this
+    test's tmp dir, and start the test with no vault object.
 
-    The bootstrap thread registers the social routes at steps 2-3 and creates
-    their tables at step 6 (hartos_bootstrap._run_bootstrap: init_db +
-    run_migrations).  A test that posted to /api/social/auth/register before
-    then got a 404 (no route yet) or "sqlite3.OperationalError: no such
-    table: users" (route, no table): 175 tests on macOS in #72, where the
-    thread ran slower than on ubuntu and windows.  The users table exists
-    only after both, so it is the condition waited on; the steps after it
-    (agent engine, supervisors) are not waited for.
-
-    Acts only once something has started that thread (a fixture imported
-    main), and stops waiting for good once the tables exist, the thread ends
-    (whatever it managed) or the budget is spent.  One setup waits only what
-    still fits inside its own test's timeout, counted from when that test's
-    timer started (_setup_wait_seconds, pytest_runtest_protocol); the next test's
-    setup carries on from there.
+    A test that stores a key through a real route (the Providers page POST,
+    journey J260) or saves a vault it built with patched paths
+    (test_desktop_module TestAIKeyVault._make_vault puts the paths back
+    before the vault saves) wrote the vault of whatever home the run had: on
+    the owner's own home that replaces the owner's keys.  The folder is made
+    only when a vault is.  HARTOS's vault, which holds in memory what the
+    desktop vault hands over, is a fresh one per test as well, so a key one
+    test typed (J260's dummy) is not another test's provider key.
+    tests/test_tests_never_touch_the_real_vault.py pins it.
     """
-    global _hartos_social_db_wait_left, _hartos_social_db_settled
-    if _hartos_social_db_settled:
-        return
-    boot = sys.modules.get('hartos.hartos_bootstrap')
-    thread = boot.get_bootstrap_thread() if boot else None
-    if thread is None:
-        return
-    timeout, func_only = _item_timeout(request.node)
-    started = time.monotonic()
-    timer_started = request.node.stash.get(_PROTOCOL_STARTED, started)
-    deadline = started + _setup_wait_seconds(
-        _hartos_social_db_wait_left, timeout, func_only,
-        spent=started - timer_started)
     try:
-        while True:
-            if not thread.is_alive() or _hartos_social_api_ready():
-                _hartos_social_db_settled = True
-                return
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(0.5)
-    finally:
-        _hartos_social_db_wait_left -= time.monotonic() - started
-        if _hartos_social_db_wait_left <= 0:
-            _hartos_social_db_settled = True
+        import desktop.ai_key_vault as vault
+    except ImportError:
+        return      # no vault module: no test can reach a vault either
+    folder = tmp_path / 'desktop_vault'
+    monkeypatch.setattr(vault, '_NUNBA_DIR', folder)
+    monkeypatch.setattr(vault, '_VAULT_PATH', folder / 'ai_keys.enc')
+    monkeypatch.setattr(vault, '_SALT_PATH', folder / 'vault.salt')
+    monkeypatch.setattr(vault.AIKeyVault, '_instance', None)
+    try:
+        import hartos.ai_key_vault as hartos_vault
+    except ImportError:
+        return
+    monkeypatch.setattr(hartos_vault.AIKeyVault, '_instance', None)
+    monkeypatch.setattr(hartos_vault, '_instance', None)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures a test asks for by name (none is autouse).
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fresh_optional_imports():
+    """HARTOS core.optional_import.reset_for_tests before and after the test,
+    so a module the test puts into sys.modules, or takes out, is looked up
+    rather than served from another test's cache (a registry one test
+    resolved stayed cached, and a later test that injected a fake got the
+    real one: rv_stepA finding 4).  Yields the same reset for a test that
+    changes sys.modules part-way.  With no HARTOS on the path there is no
+    registry to clear."""
+    try:
+        from core.optional_import import reset_for_tests
+    except ImportError:
+        def reset_for_tests():
+            return None
+    reset_for_tests()
+    yield reset_for_tests
+    reset_for_tests()
 
 
 @pytest.fixture
-def windll_exists_off_windows(monkeypatch):
-    """`patch('ctypes.windll.user32')` needs `ctypes.windll` to exist, and
-    it only exists on Windows.  CI runs these files on ubuntu and macOS too,
-    where every such patch raised AttributeError before the test body ran.
-    On Windows the real one is left alone.
-
-    One definition for every file that patches a Win32 library by that
-    dotted name (it lived in tests/test_glass.py alone, and
-    test_companion_ux hit the same failure): ask for it with
-    ``pytestmark = pytest.mark.usefixtures('windll_exists_off_windows')``.
-    """
-    import ctypes
-    from unittest.mock import MagicMock
-    if not hasattr(ctypes, 'windll'):
-        monkeypatch.setattr(ctypes, 'windll', MagicMock(), raising=False)
+def clean_auth_env(monkeypatch):
+    """routes.auth as a fresh desktop has it: no local API token and none
+    of the variables that let a request past the guard (NUNBA_CI,
+    TRUSTED_PROXY, HARTOS_TRUSTED_ORIGINS), for a test of who a route lets
+    in."""
+    import routes.auth as auth
+    monkeypatch.setattr(auth, 'API_TOKEN', '')
+    for var in ('NUNBA_CI', 'TRUSTED_PROXY', 'HARTOS_TRUSTED_ORIGINS'):
+        monkeypatch.delenv(var, raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +178,50 @@ def _no_real_first_voice_check(monkeypatch):
     except Exception:
         pass
     yield
+
+
+def _speaker_stand_in(wav_path):
+    """Stands in for tts.tts_handshake._play_locally: keeps the file it was
+    asked to play and plays nothing."""
+    _speaker_stand_in.played.append(wav_path)
+
+
+_speaker_stand_in.played = []
+
+
+@pytest.fixture(autouse=True)
+def _no_real_speaker(request, monkeypatch):
+    """A test's handshake never plays the greeting on the machine's speaker.
+
+    A handshake that passes plays "Hey, I'm Nunba. Can you hear me?" on the
+    default output device (tts/tts_handshake.py _play_locally, sounddevice,
+    not blocking).  About 20 test files reach run_handshake and three
+    replaced the player, so on 10 Dec 2026 the owner heard the line stutter
+    on his speakers three times, once per Nunba TTS pytest run: each new
+    play cut the one before it.
+
+    The stand-in is put on the module and left there, not taken off when the
+    test ends: an install checks its voice on a background thread
+    (TTSEngine._bg_install) that can finish after its test, when a patch
+    undone at teardown would have given the real player back.  A test's own
+    monkeypatch of _play_locally still wins inside that test.  Yields the
+    list of files this test would have played.  A module that checks the
+    player itself, with sounddevice.play replaced by its own double, sets
+    REAL_SPEAKER_PATH = True (tests/journey/test_J212_real_engine_handshake.py).
+    tests/test_no_test_plays_on_the_real_speaker.py pins it.
+    """
+    try:
+        import tts.tts_handshake as hs
+    except Exception:
+        yield _speaker_stand_in.played      # no handshake module, no player
+        return
+    if hs._play_locally is not _speaker_stand_in:
+        _speaker_stand_in.real = hs._play_locally
+        hs._play_locally = _speaker_stand_in
+    del _speaker_stand_in.played[:]
+    if getattr(request.module, 'REAL_SPEAKER_PATH', False):
+        monkeypatch.setattr(hs, '_play_locally', _speaker_stand_in.real)
+    yield _speaker_stand_in.played
 
 
 @pytest.fixture(autouse=True)
@@ -345,6 +309,38 @@ def _private_weights_cache(tmp_path, monkeypatch):
         return real(model_id)
 
     monkeypatch.setattr(pi, '_hf_cache_model_dir', private)
+
+
+# ---------------------------------------------------------------------------
+# A test's chat turn is never answered from another test's run.
+# ---------------------------------------------------------------------------
+
+def _forget_chat_turns():
+    cr = sys.modules.get('routes.chatbot_routes')
+    lock = getattr(cr, '_RUNNING_TURNS_LOCK', None)
+    if lock is None:
+        return
+    with lock:
+        cr._RUNNING_TURNS.clear()
+        cr._FINISHED_TURNS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_chat_turn_from_another_test():
+    """Each test starts and ends with no chat turn running or answered.
+
+    /chat answers a turn whose (user_id, request_id) is still running, or
+    answered within the page's give-up window (180 s), from that run instead
+    of running it again (routes/chatbot_routes._chat_turn, a45e5451).  Tests
+    send fixed ids, so a test got an earlier test's reply and its own
+    stand-in for HARTOS was never called: CI run 47710153497 (Nunba
+    621236ec) failed 79 tests that way in test_reel_attachments_passthrough,
+    test_a_video_turn_shows_the_face_without_the_camera and
+    test_the_chat_reply_names_its_persona.
+    """
+    _forget_chat_turns()
+    yield
+    _forget_chat_turns()
 
 
 # ---------------------------------------------------------------------------

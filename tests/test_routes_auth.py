@@ -38,29 +38,28 @@ def _fresh_auth_module(api_token: str = ''):
 
     API_TOKEN is read ONCE at module-import time (not per request) so
     we must re-import to test different token configs.
-
-    Reloaded IN PLACE, never dropped from sys.modules: a module that imported
-    a decorator from routes.auth earlier (routes.upload_routes, via main)
-    keeps the old module's globals, so a fresh module object left every later
-    test that monkeypatches routes.auth.API_TOKEN patching a copy nobody
-    reads (tests/test_upload_native_local_has_no_cap.py got 401, not 413).
     """
     os.environ['NUNBA_API_TOKEN'] = api_token
+    if 'routes.auth' in sys.modules:
+        del sys.modules['routes.auth']
     import routes.auth as auth_mod
     return importlib.reload(auth_mod)
 
 
-@pytest.fixture(scope='module', autouse=True)
-def _restore_auth_module():
-    """Put NUNBA_API_TOKEN and routes.auth back as this module found them."""
-    saved = os.environ.get('NUNBA_API_TOKEN')
-    yield
-    if saved is None:
-        os.environ.pop('NUNBA_API_TOKEN', None)
-    else:
-        os.environ['NUNBA_API_TOKEN'] = saved
-    import routes.auth as auth_mod
-    importlib.reload(auth_mod)
+@pytest.fixture(autouse=True)
+def _the_runs_auth_module_comes_back(monkeypatch):
+    """After each test the run's own routes.auth and NUNBA_API_TOKEN are
+    put back.  Routes decorated earlier in the run hold that module's
+    require_local_or_token, which reads THAT module's API_TOKEN, so a later
+    test that patches routes.auth must find that module.  Left swapped by
+    _fresh_auth_module, a remote caller holding the patched token got 401
+    instead of 413 in test_upload_native_local_has_no_cap (CI run
+    47710153497)."""
+    import routes
+    import routes.auth as runs_auth
+    monkeypatch.setitem(sys.modules, 'routes.auth', runs_auth)
+    monkeypatch.setattr(routes, 'auth', runs_auth, raising=False)
+    monkeypatch.setenv('NUNBA_API_TOKEN', os.environ.get('NUNBA_API_TOKEN', ''))
 
 
 def _make_app(auth_mod):

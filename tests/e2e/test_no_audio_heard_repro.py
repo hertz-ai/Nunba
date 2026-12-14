@@ -153,6 +153,23 @@ def test_synthesize_text_does_not_silently_return_none(monkeypatch):
     except Exception as e:
         pytest.skip(f"tts.tts_engine import failed in this env: {e}")
 
+    # Can Piper itself speak here?  Asked before the process-wide engine
+    # is touched.  The engine's is_available() below is True as soon as
+    # its lazy Piper wrapper exists, so it never saw a box without
+    # piper-tts: CI, which does not install it, ran this test and got
+    # None (run 47710153497).  PiperTTS.is_available() is the product's
+    # own answer: the piper module imports or a piper executable is found.
+    from tts.piper_tts import get_tts, voice_for_lang
+    _piper = get_tts()
+    if not _piper.is_available():
+        pytest.skip(
+            "piper-tts is not installed here: no piper module and no piper "
+            "executable. Run this test where Piper is installed.")
+    if not _piper.is_voice_installed(voice_for_lang('en')):
+        pytest.skip(
+            "No English Piper voice on disk (piper_voices/*.onnx). Run this "
+            "test on a box with the voice downloaded.")
+
     # Probe Piper availability before asserting.  The constructor may
     # fail silently when no voice model file is present (typical on
     # CI runners that don't pre-download voices).

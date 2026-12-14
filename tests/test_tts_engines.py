@@ -559,28 +559,27 @@ class TestGetEngineCapabilitiesCatalogIntegration:
 class TestGetLangPreferenceCatalogIntegration:
     """Tests for _get_lang_preference() catalog shim and fallback."""
 
-    # HARTOS's catalog puts the universal 646-language engine 'omnivoice' ahead
-    # of every language's specialists (tts_router.py: "so it wins unless it's
-    # uninstalled or the GPU can't hold it", since 2026-04-22), so the Indic
-    # specialist these tests are about is the first engine AFTER it.
-    _UNIVERSAL = 'omnivoice'
-
-    def _specialists(self, pref):
-        return [b for b in pref if b != self._UNIVERSAL]
+    @pytest.fixture(autouse=True)
+    def _no_gpu_reading(self):
+        """The catalog's order, not this PC's free VRAM: with no GPU reading the VRAM filter
+        keeps every rung.  At 1.7 GB free it dropped Indic Parler, and F5 since #225 weighs
+        F5 by its own 2.5 GB ('tts_f5'), so these tests read the GPU, not the ladder."""
+        with patch('tts.tts_engine._free_vram_gb', return_value=None):
+            yield
 
     def test_ta_preference_starts_with_indic_parler(self):
-        """Tamil (ta) must prefer Indic Parler TTS as its first specialist
-        (only the universal omnivoice may rank ahead of it)."""
-        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference
+        """Tamil (ta) prefers Indic Parler TTS first among the voices Nunba can
+        build.  The catalog's ladder starts with omnivoice (HARTOS a54de2712),
+        which has no Nunba backend; _select_backend_for_language keeps only
+        the names _is_engine_backend can build before it picks."""
+        from tts.tts_engine import BACKEND_INDIC_PARLER, _get_lang_preference, _is_engine_backend
         pref = _get_lang_preference('ta')
         assert isinstance(pref, list)
-        assert len(pref) > 0, "Expected at least one backend for 'ta'"
-        first = self._specialists(pref)[0]
-        assert first == BACKEND_INDIC_PARLER, (
-            f"Expected '{BACKEND_INDIC_PARLER}' first for 'ta' after the "
-            f"universal engine, got '{first}' (ladder: {pref})"
+        buildable = [b for b in pref if _is_engine_backend(b)]
+        assert len(buildable) > 0, f"Expected a voice Nunba can build for 'ta', got {pref}"
+        assert buildable[0] == BACKEND_INDIC_PARLER, (
+            f"Expected '{BACKEND_INDIC_PARLER}' first for 'ta', got '{buildable[0]}' (ladder {pref})"
         )
-        assert pref.index(BACKEND_INDIC_PARLER) <= 1, pref
 
     def test_hi_preference_starts_with_dvitts_nano(self):
         """Hindi (hi) starts with DviTTS-Nano (#127, owner 12-03: "DviTTS-Nano on CPU for
@@ -655,6 +654,12 @@ class TestGetLangPreferenceCatalogIntegration:
 
 class TestCatalogToBackendMapping:
     """Verify _CATALOG_TO_BACKEND is applied at ALL catalog→backend boundaries."""
+
+    @pytest.fixture(autouse=True)
+    def _no_gpu_reading(self):
+        """The mapping, not this PC's free VRAM (see TestGetLangPreferenceCatalogIntegration)."""
+        with patch('tts.tts_engine._free_vram_gb', return_value=None):
+            yield
 
     def test_all_fallback_backends_have_reverse_mapping(self):
         """Every backend in _FALLBACK_ENGINE_CAPABILITIES has a _BACKEND_TO_CATALOG entry."""

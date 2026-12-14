@@ -50,13 +50,14 @@ class TestLLMStatus:
         data = resp.get_json()
         assert isinstance(data, dict)
 
-    def test_status_includes_version_upgrade(self, client):
-        """The global (Tier-1) upgrade card reads status.version_upgrade.
-
-        It reads the FULL status: since e29ec79 the plain /api/llm/status is
-        the cheap liveness poll and the diagnosis, version_upgrade included,
-        is behind ?full=1 -- what Demopage.js fetches for the card.
-        """
+    def test_status_includes_version_upgrade(self, client, monkeypatch):
+        """The global (Tier-1) upgrade card reads status.version_upgrade from
+        the full status: the page asks /api/llm/status?full=1, and the plain
+        poll is the cheap liveness answer (e29ec799).  The full answer's
+        availability check would run a real generation on whatever LLM this
+        machine serves on its port; none is asked for here."""
+        from llama.llama_config import LlamaConfig
+        monkeypatch.setattr(LlamaConfig, 'is_llm_available', lambda self: False)
         resp = client.get('/api/llm/status?full=1')
         if resp.status_code == 200:
             data = resp.get_json()

@@ -30,12 +30,15 @@ What this file pins:
   D. Geometry is OBSERVABLE: the snap records the rect the window actually
      took (not just the one it asked for), and the restore path records the
      rect either side of ``restore()`` together with the iconic/maximized
-     state.  Nothing here RE-ASSERTS geometry: the owner's own drags stay.
+     state.  No timer re-asserts geometry.  A restore re-docks a docked
+     window (owner 12-08: "snap to grid on top right and bottom in restored
+     portrait mode"); a window the person placed elsewhere stays.
 
 Why D exists: the owner's window drifted from 709x1368 at (1851,0) to
 740x1313 at (1710,0) and no log line recorded when or how.
-``snap_to_work_area`` is one-shot -- app.py hooks it on ``events.loaded``,
-it unhooks itself (app.py:4379-4387) and never runs again -- so after boot
+``snap_to_work_area`` was one-shot then -- app.py hooked it on
+``events.loaded`` and it unhooked itself (it now also runs on a restore,
+#197) -- so after boot
 nothing in this process records the window's rect at all.
 """
 
@@ -49,8 +52,6 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
-
-from tests.windows_only import needs_win32_chrome
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_PY = REPO_ROOT / "app.py"
@@ -209,11 +210,12 @@ class _FakeUser32:
     """user32/gdi32 as these helpers call them, recording every call."""
 
     def __init__(self, *, window_dpi=192, system_dpi=144, rect=(1851, 0, 2560, 1368),
-                 work_area=(1851, 0, 2560, 1368), set_pos_ok=True):
+                 work_area=(1851, 0, 2560, 1368), set_pos_ok=True,
+                 zoomed=False, iconic=False, arranged=False):
         self.calls = []
         self.window_dpi = window_dpi
         self.system_dpi = system_dpi
-        self.rect = rect
+        self.rect = rect  # (left, top, right, bottom), physical px
         self.work_area = work_area
         self.set_pos_ok = set_pos_ok
         self.user32 = types.SimpleNamespace(
@@ -225,6 +227,9 @@ class _FakeUser32:
             MonitorFromWindow=lambda h, f: 0xBEEF,
             GetMonitorInfoW=self._get_monitor_info,
             GetLastError=lambda: 1400,
+            IsZoomed=lambda h: zoomed,
+            IsIconic=lambda h: iconic,
+            IsWindowArranged=lambda h: arranged,
         )
         self.gdi32 = types.SimpleNamespace(
             GetDeviceCaps=lambda dc, idx: self.system_dpi)
@@ -247,7 +252,15 @@ class _FakeUser32:
 
     def _set_window_pos(self, hwnd, after, x, y, w, h, flags):
         self.calls.append(("SetWindowPos", hwnd, (x, y), (w, h)))
-        return 1 if self.set_pos_ok else 0
+        if not self.set_pos_ok:
+            return 0
+        left, top, right, bottom = self.rect
+        if flags & 0x0002:  # SWP_NOMOVE
+            x, y = left, top
+        if flags & 0x0001:  # SWP_NOSIZE
+            w, h = right - left, bottom - top
+        self.rect = (x, y, x + w, y + h)
+        return 1
 
     def named(self, name):
         return [c for c in self.calls if c[0] == name]
@@ -271,7 +284,6 @@ class OneDpiConversion(unittest.TestCase):
             mock.patch.object(win32_chrome, "_HAS_GETDPIFORWINDOW", True),
         )
 
-    @needs_win32_chrome
     def test_set_window_size_scales_by_the_windows_dpi_not_the_systems(self):
         """The hazard, concretely: the system (primary) display at 150% and
         the window living on a 200% display.  Sizing by the system factor
@@ -291,7 +303,6 @@ class OneDpiConversion(unittest.TestCase):
                         "the system/primary DPI and is wrong for a window on "
                         "a differently scaled monitor.")
 
-    @needs_win32_chrome
     def test_dpi_scale_with_a_handle_reads_that_window(self):
         from desktop import platform_utils
 
@@ -312,7 +323,6 @@ class OneDpiConversion(unittest.TestCase):
             self.assertEqual(platform_utils._get_win32_dpi_scale(), 1.5)
         self.assertEqual(fake.named("GetDpiForWindow"), [])
 
-    @needs_win32_chrome
     def test_unreadable_window_dpi_falls_back_to_the_system(self):
         """Pre-Win10-1607 has no GetDpiForWindow.  'I cannot ask' must not
         read as 'this window is unscaled' -- that would silently reinstate
@@ -325,7 +335,6 @@ class OneDpiConversion(unittest.TestCase):
             self.assertEqual(
                 platform_utils._get_win32_dpi_scale(self.HWND), 1.5)
 
-    @needs_win32_chrome
     def test_win32_chrome_dpi_scale_says_None_when_it_cannot_read(self):
         from desktop import win32_chrome
 
@@ -340,7 +349,6 @@ class GeometryIsObservable(unittest.TestCase):
 
     HWND = 0x000A0B0C
 
-    @needs_win32_chrome
     def test_window_rect_is_the_one_reader(self):
         from desktop import win32_chrome
 
@@ -351,7 +359,6 @@ class GeometryIsObservable(unittest.TestCase):
                              (1710, 0, 740, 1313))
             self.assertIsNone(win32_chrome.window_rect(0))
 
-    @needs_win32_chrome
     def test_snap_logs_the_rect_the_window_actually_took(self):
         """The existing line logged what the snap ASKED for.  The drift the
         owner saw is the difference between asked and taken, so the taken
@@ -392,13 +399,38 @@ class GeometryIsObservable(unittest.TestCase):
         self.assertIn("_rect_before", body)
 
     def test_nothing_re_asserts_the_geometry_on_a_timer(self):
-        """A watchdog that re-applied the rect would fight the owner's own
-        drags.  Drift is made observable, never corrected."""
+        """A watchdog that re-applied the rect on a timer would fight the
+        person's own drags.  Drift is corrected only on a restore, and only
+        for a window still in the right dock (owner 12-08: "snap to grid on
+        top right and bottom in restored portrait mode")."""
         src = APP_PY.read_text(encoding="utf-8")
         watchdog = src[src.index("def _taskbar_restore_watchdog("):]
         watchdog = watchdog[:watchdog.index("threading.Thread(", 1)]
         self.assertNotIn("snap_to_work_area", watchdog)
         self.assertNotIn(THE_ONE_HELPER, watchdog)
+
+
+def test_win32_chrome_imports_where_ctypes_has_no_winfunctype(monkeypatch):
+    """The tests above load desktop.win32_chrome on every CI leg, and its
+    docstring says the module is a no-op outside Windows.  Linux and macOS
+    ctypes have no WINFUNCTYPE, so a module-level WNDPROC made the import
+    itself raise there: CI run 47710153497 failed 22 tests on ubuntu and
+    macOS this way (this file, test_companion_takes_keys,
+    test_restart_minimize).  The module is loaded from its own file under a
+    private name, so the copy the rest of the process imported is untouched.
+    """
+    import importlib.util
+
+    monkeypatch.delattr(ctypes, "WINFUNCTYPE", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    path = REPO_ROOT / "desktop" / "win32_chrome.py"
+    spec = importlib.util.spec_from_file_location("_win32_chrome_off_windows", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # What platform_utils imports from it off Windows, and the Windows-only
+    # flag the module sets for itself there.
+    assert isinstance(module.SWP_NOZORDER, int)
+    assert module._HAS_GETDPIFORWINDOW is False
 
 
 if __name__ == "__main__":

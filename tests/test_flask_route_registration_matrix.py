@@ -10,6 +10,7 @@ Discovers ALL registered routes dynamically and validates:
 """
 import os
 import sys
+import time
 
 import pytest
 
@@ -17,28 +18,44 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-def _rules(flask_app):
-    return [
-        (r.rule, sorted(r.methods - {'OPTIONS', 'HEAD'}), r.endpoint)
-        for r in flask_app.url_map.iter_rules()
-        if r.rule != '/static/<path:filename>'
-    ]
+# HARTOS registers its half of the table (social, uploads, ...) on a thread
+# that `import main` only starts (main.py _start_hartos_bootstrap), so a table
+# read as soon as main is imported holds Nunba's own routes alone (CI run
+# 47710153497: 4 social routes, no upload routes).  The table is read once the
+# bootstrap says it has finished, which it says even when a step failed; the
+# bound is for a step that hangs, or a bootstrap that never starts.  Measured
+# on the steward's desktop 2026-12-07: finished 11.3 s after `import main`
+# (978 routes); 120 s leaves ten times that for a cold CI runner.
+BOOTSTRAP_WAIT_S = 120
+
+
+def _hartos_bootstrap_unfinished():
+    """'' once HARTOS's bootstrap has finished, else why it has not."""
+    try:
+        from hartos.hartos_bootstrap import is_bootstrap_complete
+    except ImportError as e:
+        return f'HARTOS bootstrap cannot be imported: {e}'
+    deadline = time.monotonic() + BOOTSTRAP_WAIT_S
+    while not is_bootstrap_complete():
+        if time.monotonic() >= deadline:
+            return f'HARTOS bootstrap not finished after {BOOTSTRAP_WAIT_S} s'
+        time.sleep(0.25)
+    return ''
 
 
 try:
     from main import app
-    ALL_RULES = _rules(app)
-    # What production serves is main's own routes PLUS the ones HARTOS's bootstrap
-    # registers after the import (social API, books, Nunba's consumer/upload
-    # routes).  tests/deferred_routes.py builds those on a throwaway app, so
-    # nothing is registered on main.app.  A (rule, methods) pair main already
-    # has is not counted twice.
-    from tests.deferred_routes import deferred_routes_app
-    _have = {(rule, tuple(methods)) for rule, methods, _ in ALL_RULES}
-    ALL_RULES += [t for t in _rules(deferred_routes_app())
-                  if (t[0], tuple(t[1])) not in _have]
+    _unfinished = _hartos_bootstrap_unfinished()
+    # Said in the failure of every check that needs HARTOS's routes.
+    BOOTSTRAP_NOTE = f' ({_unfinished})' if _unfinished else ''
+    ALL_RULES = [
+        (r.rule, sorted(r.methods - {'OPTIONS', 'HEAD'}), r.endpoint)
+        for r in app.url_map.iter_rules()
+        if r.rule != '/static/<path:filename>'
+    ]
     RULES_AVAILABLE = True
 except Exception:
+    BOOTSTRAP_NOTE = ''
     ALL_RULES = []
     RULES_AVAILABLE = False
 
@@ -88,7 +105,7 @@ if API_RULES:
 # ==========================================================================
 def test_social_routes_count():
     social = [r for r, _, _ in ALL_RULES if r.startswith('/api/social/')]
-    assert len(social) >= 20, f"Expected 20+ social routes, got {len(social)}"
+    assert len(social) >= 20, f"Expected 20+ social routes, got {len(social)}{BOOTSTRAP_NOTE}"
 
 def test_admin_routes_count():
     admin = [r for r, _, _ in ALL_RULES if r.startswith('/api/admin/')]
@@ -104,7 +121,7 @@ def test_voice_routes_count():
 
 def test_upload_routes_count():
     upload = [r for r, _, _ in ALL_RULES if '/upload/' in r]
-    assert len(upload) >= 3
+    assert len(upload) >= 3, f"Expected 3+ upload routes, got {len(upload)}{BOOTSTRAP_NOTE}"
 
 def test_total_routes_above_100():
     assert len(ALL_RULES) >= 100, f"Expected 100+ routes, got {len(ALL_RULES)}"
@@ -125,7 +142,7 @@ REQUIRED_ROUTES = [
 @pytest.mark.parametrize('route', REQUIRED_ROUTES)
 def test_required_route_exists(route):
     all_paths = {r for r, _, _ in ALL_RULES}
-    assert route in all_paths, f"Required route missing: {route}"
+    assert route in all_paths, f"Required route missing: {route}{BOOTSTRAP_NOTE}"
 
 
 # ==========================================================================

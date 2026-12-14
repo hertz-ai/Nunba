@@ -22,6 +22,7 @@ wrong number durably.
 
     python -m pytest tests/test_spawn_records_residency.py -q
 """
+import ntpath
 import os
 import sys
 
@@ -142,6 +143,10 @@ class TestTheReadsAreFresh:
                  for n in ast.walk(fn) if isinstance(n, ast.Call)]
         assert calls.count('fresh_free_vram_gb') >= 2, calls
         assert 'spawn_vram_delta_gb' in calls
+        # The before-read is also the baseline the room held for this start
+        # counts the load from (#215, HARTOS llm_reserve_gb): without it the
+        # 4B's load is held twice while it loads.
+        assert 'llm_spawn_began' in calls, calls
 
 
 class TestTheRecordIsKeyedByFile:
@@ -161,16 +166,15 @@ class TestTheRecordIsKeyedByFile:
             backend='llama.cpp',
             files={'model': 'Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL.gguf'})
 
-        # In the HOST's form, as the spawn holds it: the spawn (and this
-        # test) cut the record's weight_file with os.path.basename, which on
-        # Linux/macOS leaves a Windows-shaped F:\... path whole.
-        spawn_path = os.path.join(os.path.abspath(os.sep), 'hevolve', 'models',
-                                  'Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL.gguf')
+        spawn_path = (r'F:\hevolve\models'
+                      r'\Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL.gguf')
         entry = c.get_by_weight_file(spawn_path)
         assert entry is not None and entry.id == 'tiel'
 
+        # ntpath: this is a Windows spawn path, split as Windows splits it.
+        # os.path on Linux and macOS leaves it whole (CI run 47710153497).
         c.record_residency(entry.id, vram_gb=2.87,
-                           weight_file=os.path.basename(spawn_path))
+                           weight_file=ntpath.basename(spawn_path))
         assert c.residency('tiel')['vram_gb'] == 2.87
 
     def test_no_single_owner_means_no_record(self):

@@ -72,8 +72,12 @@ def on_windows():
 def run(image, gdi, presence=None):
     user32, gdi32, _ = gdi
     presence = presence or MagicMock()
+    # A refused bitmap reads ctypes.get_last_error, which ctypes has on
+    # Windows only (CI run 47710153497, ubuntu and macOS): part of the OS
+    # boundary these tests fake.
     with on_windows(), patch.object(glass, '_gdi', return_value=(user32, gdi32)), \
-            patch.object(platform_utils, 'set_window_floating_presence', presence):
+            patch.object(platform_utils, 'set_window_floating_presence', presence), \
+            patch.object(ctypes, 'get_last_error', return_value=0, create=True):
         return glass.apply_image_alpha(FakeTk(), image)
 
 
@@ -129,9 +133,7 @@ class TestWindowsPerPixelRung:
         assert 'WS_EX_LAYERED' in caplog.text
 
     def test_a_refused_bitmap_is_solid_and_every_gdi_object_is_given_back(
-            self, caplog, monkeypatch):
-        # The refusal message reads ctypes.get_last_error(), a Windows-only name.
-        monkeypatch.setattr(ctypes, 'get_last_error', lambda: 0, raising=False)
+            self, caplog):
         gdi = fake_gdi(ulw_ok=False)
         with caplog.at_level(logging.WARNING, logger='NunbaGlass'):
             result = run(Image.new('RGBA', (1, 1)), gdi)

@@ -549,10 +549,10 @@ class TestGetEngineCapabilities:
         assert BACKEND_PIPER in result
 
     def test_single_backend_fallback(self):
-        # The degraded-mode table is what carries 'Piper TTS (CPU)'; with the
-        # catalog (HARTOS-populated, canonical) the entry's name is 'piper'.
-        # So the fallback is exercised with the catalog unavailable.
-        with patch('models.catalog.get_catalog', side_effect=RuntimeError('no catalog')):
+        """With no catalog, one backend's row is the local fallback's.  With
+        HARTOS's catalog present the row is the catalog's, named 'piper'
+        since HARTOS 126798a5b, so the catalog is hidden here."""
+        with patch.dict('sys.modules', {'models.catalog': None}):
             result = _get_engine_capabilities(BACKEND_PIPER)
         assert result['name'] == 'Piper TTS (CPU)'
 
@@ -571,6 +571,13 @@ class TestGetEngineCapabilities:
 # ===========================================================================
 
 class TestGetLangPreference:
+    @pytest.fixture(autouse=True)
+    def _no_gpu_reading(self):
+        """The catalog's order, not this PC's free VRAM: with no GPU reading the VRAM filter
+        keeps every rung (at 1.7 GB free it dropped Chatterbox Turbo and Indic Parler)."""
+        with patch('tts.tts_engine._free_vram_gb', return_value=None):
+            yield
+
     def test_english_fallback(self):
         result = _get_lang_preference('en')
         assert result[0] == BACKEND_CHATTERBOX_TURBO
@@ -880,21 +887,10 @@ class TestTTSEngineHardware:
 # ===========================================================================
 
 class TestTTSEngineSelection:
-    # PASS 2 of the selector hands every rung it cannot run to
-    # _try_auto_install_backend, which starts a REAL background install whose
-    # handshake (tts_handshake.run_handshake) caches its verdict in the
-    # process-wide tts_handshake._cache.  Unpatched, the piper-fallback test
-    # left tts-auto-install-{f5,makeittalk,neutts_air,piper} threads running;
-    # on CI they cached f5 and piper as FAILED within ~2s, so the next test's
-    # ladder skipped f5 ("handshake confirmed FAILING") and returned piper.
-    # These tests are about the selection, so the install is patched out and
-    # the handshake verdicts start empty.
-
     def test_select_backend_for_language_piper_fallback(self):
         engine = TTSEngine(auto_init=False)
         # Make all backends un-runnable
-        with patch.object(engine, '_can_run_backend', return_value=False), \
-                patch.object(engine, '_try_auto_install_backend', return_value=False):
+        with patch.object(engine, '_can_run_backend', return_value=False):
             result = engine._select_backend_for_language('en')
         assert result == BACKEND_PIPER
 
@@ -904,11 +900,13 @@ class TestTTSEngineSelection:
         def can_run(backend):
             return backend == BACKEND_F5
 
+        # No GPU reading: the ladder is not weighed against this machine's
+        # free VRAM (F5 is weighed by its own 2.5 GB budget since #225, so
+        # a busy GPU here would leave it out).
         with patch.object(engine, '_can_run_backend', side_effect=can_run), \
-                patch.object(engine, '_ensure_hw_detected'), \
-                patch.object(engine, '_try_auto_install_backend', return_value=False), \
-                patch.dict('tts.tts_handshake._cache', clear=True):
-            result = engine._select_backend_for_language('en')
+                patch('tts.tts_engine._free_vram_gb', return_value=None):
+            with patch.object(engine, '_ensure_hw_detected'):
+                result = engine._select_backend_for_language('en')
         assert result == BACKEND_F5
 
     def test_select_backend_delegates_to_language(self):
@@ -1334,12 +1332,13 @@ class TestTTSEngineProperties:
         assert engine.backend == BACKEND_PIPER
 
     def test_backend_name_from_capabilities(self):
+        """The name is the capability row's, not the backend id.  The
+        catalog is hidden so the row is the local fallback's, whose name
+        differs from the id; HARTOS's catalog row is named 'piper', the id
+        itself."""
         engine = TTSEngine(auto_init=False)
         engine._active_backend = BACKEND_PIPER
-        # The property reads the capabilities' name, whatever source answers
-        # (catalog: 'piper'; degraded fallback: 'Piper TTS (CPU)').
-        assert engine.backend_name == _get_engine_capabilities(BACKEND_PIPER)['name']
-        with patch('models.catalog.get_catalog', side_effect=RuntimeError('no catalog')):
+        with patch.dict('sys.modules', {'models.catalog': None}):
             assert engine.backend_name == 'Piper TTS (CPU)'
 
     def test_backend_name_unknown_returns_raw(self):
