@@ -493,7 +493,7 @@ describe('Chat Agent Selection', () => {
 
     it('5.1 #205: A, then B from All Agents, then A from Recents: each screen and each save is its own agent\'s', () => {
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('text')});
-      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(3000);
 
       // The turn a person typed, as the page sent it (ids compared as text: the page may send either).
@@ -561,7 +561,7 @@ describe('Chat Agent Selection', () => {
 
     it('5.2 #238: the answer to a new agent\'s create question goes to the new agent, even after the agent list is read again', () => {
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('text')});
-      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(3000);
 
       cy.contains('button', 'Create new Agent').click({force: true});
@@ -614,7 +614,7 @@ describe('Chat Agent Selection', () => {
       // Speaker on: HARTOS says the answer (rv_194c N1: with it off the answer shows whole, 5.5).
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
         onBeforeLoad: withSpeaker('audio', true)});
-      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(3000);
       cy.window().then((win) => {
         liveLink(win);
@@ -705,7 +705,7 @@ describe('Chat Agent Selection', () => {
           win.localStorage.setItem('welcome_done', 'true');
           win.localStorage.setItem('active_agent_id', String(agentFace.prompt_id));
         }});
-        cy.wait('@facePrompts', {timeout: 300000});
+        cy.wait('@facePrompts', {timeout: 30000});
         cy.window().then(liveLink); // HARTOS says it (with no link the page would say it itself)
         cy.get('video[src*="idle-clip-229.mp4"]', {timeout: 30000}).should(($v) => {
           expect($v[0].currentTime, 'the idle clip plays: Video Mode').to.be.greaterThan(0.5);
@@ -815,7 +815,7 @@ describe('Chat Agent Selection', () => {
       }).as('unvoiced');
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
         onBeforeLoad: withSpeaker('audio', false)});
-      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(3000);
       cy.window().then((win) => sampleFrames(win, '__cy194off'));
       send('tell me about rainbows');
@@ -855,7 +855,7 @@ describe('Chat Agent Selection', () => {
           headers: {'content-type': 'audio/wav', 'cache-control': 'no-store'}}).as('clip');
         cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
           onBeforeLoad: withSpeaker('audio', true)});
-        cy.wait('@getPrompts', {timeout: 300000});
+        cy.wait('@getPrompts', {timeout: 30000});
         cy.wait(3000);
         cy.window().then((win) => sampleFrames(win, '__cy194told'));
         send('tell me about rainbows');
@@ -914,7 +914,7 @@ describe('Chat Agent Selection', () => {
         cy.viewport(1280, 480);
         cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
           onBeforeLoad: withSpeaker('audio', true)});
-        cy.wait('@getPrompts', {timeout: 300000});
+        cy.wait('@getPrompts', {timeout: 30000});
         cy.wait(3000);
         cy.window().then((win) => {
           const samples = [];
@@ -1000,7 +1000,7 @@ describe('Chat Agent Selection', () => {
       }).as('slowTurn');
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
         onBeforeLoad: withSpeaker('audio', false)});
-      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(3000);
       send('teach me about rainbows');
       cy.wrap(null, {timeout: 20000}).should(() => { expect(turnId, 'the turn id').to.be.a('string'); });
@@ -1031,7 +1031,7 @@ describe('Chat Agent Selection', () => {
       }).as('unsaid');
       cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false,
         onBeforeLoad: withSpeaker('audio', true)});
-      cy.wait('@getPrompts', {timeout: 300000});
+      cy.wait('@getPrompts', {timeout: 30000});
       cy.wait(3000);
       cy.window().then((win) => {
         liveLink(win);
@@ -1094,7 +1094,7 @@ describe('Chat Agent Selection', () => {
         const header = ($b) => $b.find('[data-testid="voice-privacy-pill"]').parent()[0];
         cy.viewport(460, 898); // the owner's docked window, in CSS px
         open('video');
-        cy.wait('@facePrompts260', {timeout: 300000});
+        cy.wait('@facePrompts260', {timeout: 30000});
         cy.get('video[src*="idle-clip-260.mp4"]', {timeout: 30000}).should(($v) => {
           expect($v[0].currentTime, 'the idle clip plays').to.be.greaterThan(0.5);
         });
@@ -1119,7 +1119,7 @@ describe('Chat Agent Selection', () => {
         // The orb (Audio Only) keeps its 35vh box: an agent with no face (a face agent opens in
         // Video Mode whatever mode was saved).
         cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('audio')});
-        cy.wait('@facePrompts260', {timeout: 300000});
+        cy.wait('@facePrompts260', {timeout: 30000});
         cy.wait(2000);
         cy.window().then((win) => {
           const h = header(Cypress.$(win.document.body));
