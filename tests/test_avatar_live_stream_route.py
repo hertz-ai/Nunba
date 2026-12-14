@@ -9,6 +9,7 @@ connection is closed once the relay ends, and DELETE (the page leaving a reply)
 is what stops the generation -- a relayed viewer that disconnects is not always
 seen here (Hypercorn keeps accepting writes), so the page says it.
 """
+import ast
 import os
 import sys
 
@@ -49,7 +50,7 @@ def sidecar(monkeypatch):
     seen = {}
 
     def get(url, params=None, stream=False, timeout=None):
-        seen.update(url=url, params=params, stream=stream)
+        seen.update(url=url, params=params, stream=stream, timeout=timeout)
         return seen.setdefault('upstream', _Upstream())
     monkeypatch.setattr(avatarforcing_tool, 'sidecar_port', lambda: 4321)
     monkeypatch.setattr(main.requests, 'get', get)
@@ -66,6 +67,36 @@ def test_relays_the_sidecars_stream(app_client, sidecar):
     assert sidecar['params'] == {'sid': 'abcdef012345'}
     assert sidecar['stream'] is True
     assert sidecar['upstream'].closed  # the relay let go of the sidecar's stream
+
+
+def _sidecar_waits_for_the_next_sentence_s():
+    """The face sidecar's own wait for a reply's next sentence, OPEN_REPLY_IDLE_S in HARTOS
+    servers/avatarforcing/stream_server.py, read from its source: the sidecar runs in its own venv
+    (torch, av, cv2 at the top), so it is never imported here."""
+    from tests.hartos_root import hartos_root, searched
+    root = hartos_root()
+    path = os.path.join(root or '', 'integrations', 'service_tools', 'servers', 'avatarforcing',
+                        'stream_server.py')
+    if not root or not os.path.isfile(path):
+        pytest.skip(f"no HARTOS face sidecar source to compare with (looked in {searched()})")
+    with open(path, encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == 'OPEN_REPLY_IDLE_S'
+                                                for t in node.targets):
+            return ast.literal_eval(node.value)
+    pytest.fail("stream_server.py no longer names OPEN_REPLY_IDLE_S: find the sidecar's wait")
+
+
+def test_the_relay_waits_out_the_pause_between_a_replys_sentences(app_client, sidecar):
+    """#244 (tablet, 10 Dec): one reply is one stream that pauses between sentences while the
+    next one's voice is made; the sidecar waits up to OPEN_REPLY_IDLE_S for it before it ends the
+    stream.  The relay gave up after 60 s of silence, so a longer pause cut the rest of the reply.
+    Its wait on the sidecar is longer than the sidecar's, so the sidecar ends the stream first."""
+    r = app_client.get('/avatar/live/abcdef012345.mp4')
+    assert r.status_code == 200
+    _, read_s = sidecar['timeout']
+    assert read_s > _sidecar_waits_for_the_next_sentence_s()
 
 
 @pytest.mark.parametrize('sid', ['ABCDEF012345', 'abc', 'abcdef0123456', 'abcdef01234g'])

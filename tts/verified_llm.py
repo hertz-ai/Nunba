@@ -73,7 +73,9 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
     import urllib.error
     import urllib.request
 
-    t0 = time.monotonic()
+    # perf_counter, not monotonic: on Windows Python 3.12 monotonic moves in
+    # ~15.6 ms steps, so a fast local reply measured 0.0 s (CI run 47710153497).
+    t0 = time.perf_counter()
     payload = json.dumps({
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 16,
@@ -93,16 +95,16 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
             content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
             pass
-        elapsed = time.monotonic() - t0
+        elapsed = time.perf_counter() - t0
         if content and content.strip():
             return Result(ok=True, content=content, err="", elapsed_s=elapsed)
         return Result(ok=False, content="", err="empty content", elapsed_s=elapsed)
     except (urllib.error.URLError, TimeoutError) as e:
         return Result(ok=False, content="", err=f"{type(e).__name__}: {e}",
-                      elapsed_s=time.monotonic() - t0)
+                      elapsed_s=time.perf_counter() - t0)
     except Exception as e:
         return Result(ok=False, content="", err=f"{type(e).__name__}: {e}",
-                      elapsed_s=time.monotonic() - t0)
+                      elapsed_s=time.perf_counter() - t0)
 
 
 def is_llm_inference_verified(endpoint: str = "http://127.0.0.1:8080") -> bool:
