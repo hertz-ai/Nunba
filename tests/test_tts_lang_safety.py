@@ -114,14 +114,13 @@ def test_normalize_lang():
 # ---------------------------------------------------------------------------
 @pytest.fixture(autouse=True)
 def _no_verdicts_from_earlier_tests(monkeypatch):
-    """Each test starts with no saved import checks and no handshakes.
-    The ladder leaves out a voice whose packages an earlier test found not
-    importing (TTSEngine._import_check_cache) unless a handshake of it
-    passed (tts_handshake._cache): on CI, where parler_tts does not
-    import, Indic Parler was left out and these tests read None."""
-    from tts import tts_handshake
+    """Each test starts with no saved import checks.  The ladder leaves out
+    a voice whose packages an earlier test found not importing
+    (TTSEngine._import_check_cache) unless a handshake of it passed: on CI,
+    where parler_tts does not import, Indic Parler was left out and these
+    tests read None.  Handshake verdicts are cleared for every test in
+    tests/conftest.py."""
     monkeypatch.setattr(TTSEngine, '_import_check_cache', {})
-    monkeypatch.setattr(tts_handshake, '_cache', {})
 
 
 def _make_stub_engine(active_backend=BACKEND_COSYVOICE3):

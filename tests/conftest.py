@@ -180,6 +180,27 @@ def _no_real_first_voice_check(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_handshake_verdict_from_another_test():
+    """Each test starts with no voice handshake verdict kept.
+
+    tts_handshake keeps each (voice, language) verdict for the process, and
+    the TTS ladder reads it (is_verified_backend / is_known_failed): a voice
+    one test failed is left out of what a later test's ladder picks, in any
+    file.  Copies of this reset in single files protected only the file that
+    had last failed on CI (Sathish's review of #98 and #108, 12 Dec).  A test
+    that seeds a verdict does it in its body, after this has run.  Uses the
+    public invalidate(): retry()'s docstring asks callers to keep out of
+    _cache.
+    """
+    try:
+        from tts import tts_handshake
+        tts_handshake.invalidate()
+    except Exception:
+        pass
+    yield
+
+
 def _speaker_stand_in(wav_path):
     """Stands in for tts.tts_handshake._play_locally: keeps the file it was
     asked to play and plays nothing."""

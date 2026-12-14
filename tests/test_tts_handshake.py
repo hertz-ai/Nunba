@@ -100,15 +100,6 @@ class _CrashEngine:
         pass
 
 
-@pytest.fixture(autouse=True)
-def _own_handshake_cache(monkeypatch):
-    """Each test gets its own handshake cache: a verdict left in the
-    module's cache (is_known_failed / is_verified_backend) changes what the
-    TTS ladder picks in every test file that runs after this one."""
-    from tts import tts_handshake
-    monkeypatch.setattr(tts_handshake, '_cache', {})
-
-
 # Each test clears the handshake cache so results don't leak across
 # tests when this file runs as a script (__main__, no fixtures).
 def _clear_cache():
@@ -287,7 +278,7 @@ def test_greeting_lang_fallback_to_english():
 
 
 # ── Without soundfile, a WAV is measured from its own header ─────────────
-# _measure_duration used to fall back to bytes / (2 x 22050) whenever
+# measure_duration used to fall back to bytes / (2 x 22050) whenever
 # soundfile did not import, so a 16 kHz voice (mms_tts) was read short:
 # 0.5 s of audio came out 0.36 s and failed the 0.5 s gate (ubuntu CI on
 # #92, test_the_first_reply_in_an_agents_language_finds_its_voice_warm).
@@ -300,18 +291,33 @@ def no_soundfile(monkeypatch):
 
 @pytest.mark.parametrize('rate', [16000, 22050, 24000])
 def test_a_wav_is_measured_from_its_header_without_soundfile(no_soundfile, tmp_path, rate):
-    from tts.tts_handshake import _measure_duration
+    from tts.tts_handshake import measure_duration
     path = str(tmp_path / 'half_second.wav')
     _write_valid_wav(path, n_samples=rate // 2, rate=rate)
-    assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(0.5)
+    assert measure_duration(path, os.path.getsize(path)) == pytest.approx(0.5)
 
 
 def test_a_file_that_is_not_a_wav_still_gets_the_byte_estimate(no_soundfile, tmp_path):
-    from tts.tts_handshake import _measure_duration
+    from tts.tts_handshake import measure_duration
     path = str(tmp_path / 'not_a_wav.bin')
     with open(path, 'wb') as f:
         f.write(b'\x00' * (44 + 2 * 22050))
-    assert _measure_duration(path, os.path.getsize(path)) == pytest.approx(1.0)
+    assert measure_duration(path, os.path.getsize(path)) == pytest.approx(1.0)
+
+
+def test_each_reader_that_fails_is_logged_at_debug(no_soundfile, tmp_path, caplog):
+    """A miss of soundfile or wave is expected, but it leaves a DEBUG line
+    naming the reader, so a short verdict can be told from a broken install
+    (Sathish's review of #108, item 2)."""
+    from tts.tts_handshake import measure_duration
+    path = str(tmp_path / 'not_a_wav.bin')
+    with open(path, 'wb') as f:
+        f.write(b'\x00' * (44 + 2 * 22050))
+    with caplog.at_level('DEBUG', logger='tts.tts_handshake'):
+        measure_duration(path, os.path.getsize(path))
+    said = [r.getMessage() for r in caplog.records if r.levelname == 'DEBUG']
+    assert any(m.startswith('measure_duration: soundfile did not read') for m in said), said
+    assert any(m.startswith('measure_duration: wave did not read') for m in said), said
 
 
 def test_a_16khz_voice_passes_the_handshake_without_soundfile(no_soundfile):

@@ -163,14 +163,20 @@ def measure_duration(wav_path: str, n_bytes: int) -> float:
             if f.samplerate <= 0:
                 return 0.0
             return len(f) / float(f.samplerate)
-    except Exception:
-        pass
+    except Exception as e:
+        # Expected on a box without soundfile; logged so a short verdict
+        # can be told from a broken install.
+        logger.debug("measure_duration: soundfile did not read %s (%s: %s); "
+                     "trying wave", wav_path, type(e).__name__, e)
     try:
         import wave
         with wave.open(wav_path, "rb") as w:
             rate = w.getframerate()
             return w.getnframes() / float(rate) if rate > 0 else 0.0
-    except Exception:
+    except Exception as e:
+        logger.debug("measure_duration: wave did not read %s (%s: %s); "
+                     "using the byte estimate (16-bit mono, 22050 Hz)",
+                     wav_path, type(e).__name__, e)
         # Fallback: bytes → seconds, 2 bytes/sample × 22050 Hz.
         return max(0.0, (n_bytes - 44) / (2 * 22050.0))
 
