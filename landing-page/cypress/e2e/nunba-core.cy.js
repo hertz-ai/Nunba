@@ -79,12 +79,10 @@ describe('Habit Features', () => {
   describe('3. Chat UI — Input Bar Buttons', () => {
     beforeEach(() => {
       const token = Cypress.env('guestToken') || '';
+      cy.sealHart('Habit Tester');
       cy.visit(`/local`, {
         timeout: 60000,
         onBeforeLoad(win) {
-          win.localStorage.setItem('hart_sealed', 'true');
-          win.localStorage.setItem('guest_mode', 'true');
-          win.localStorage.setItem('guest_name', 'Habit Tester');
           if (token) win.localStorage.setItem('access_token', token);
         },
       });
@@ -119,13 +117,8 @@ describe('Habit Features', () => {
 
   describe('4. Notification Toast System', () => {
     it('should not show notifications on fresh load', () => {
-      cy.visit('/local', {
-        timeout: 60000,
-        onBeforeLoad(win) {
-          win.localStorage.setItem('hart_sealed', 'true');
-          win.localStorage.setItem('guest_mode', 'true');
-        },
-      });
+      cy.sealHart();
+      cy.visit('/local', {timeout: 60000});
       // No toast should be visible initially
       cy.get('[style*="position: fixed"][style*="bottom"]').should('not.exist');
     });

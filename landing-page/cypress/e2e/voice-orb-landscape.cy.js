@@ -25,15 +25,20 @@ const APP = Cypress.env('APP_URL') || `${Cypress.env('apiUrl')}`;
 const W = 1920;
 const H = 1080;
 
+/**
+ * /local with a sealed HART (cy.sealHart, support/e2e.js), sealed again
+ * before every visit.  Agent.js gates on hartSealed <- useAuthSession.js
+ * reads localStorage 'hart_sealed'.  Without it we measure the first-run
+ * language picker and the orb is simply absent — which a naive spec reads as
+ * "pass".  `seed` writes the keys this spec adds beyond the seal.
+ */
+const visitLocal = (seed) => {
+  cy.sealHart('CypressProbe');
+  return cy.visit(`${APP}/local`, {failOnStatusCode: false, onBeforeLoad: seed});
+};
+
 const seedHart = (win) => {
-  // Agent.js:285 gates on hartSealed <- useAuthSession.js:118 reads
-  // localStorage 'hart_sealed'. Without this we measure the first-run language
-  // picker and the orb is simply absent — which a naive spec reads as "pass".
-  win.localStorage.setItem('hart_sealed', 'true');
-  win.localStorage.setItem('hart_language', 'en');
-  win.localStorage.setItem('hart_name', 'CypressProbe');
   win.localStorage.setItem('hart_emoji', '✨');
-  win.localStorage.setItem('guest_mode', 'true');
   win.localStorage.setItem('guest_user_id', 'cypress-592-probe');
   // Audio Only -> the VoiceVisualizer branch (mediaMode === 'audio').
   // The key is `nunba_media_mode` — Demopage.js:636 reads exactly that, and
@@ -119,7 +124,7 @@ describe('#592 voice orb fills the media column in landscape', () => {
   beforeEach(() => {
     stub();
     cy.viewport(W, H);
-    cy.visit(`${APP}/local`, {failOnStatusCode: false, onBeforeLoad: seedHart});
+    visitLocal(seedHart);
   });
 
   /**
@@ -290,7 +295,7 @@ describe('#592 voice orb fills the media column in landscape', () => {
    */
   it('#617a media column is the same width in audio and video mode', () => {
     const measure = (seed) =>
-      cy.visit(`${APP}/local`, {failOnStatusCode: false, onBeforeLoad: seed})
+      visitLocal(seed)
         .then(() => cy.get('canvas, video', {timeout: 20000}).should('exist'))
         .then(($el) => {
           const col = mediaColumnOf($el[0]);
@@ -356,7 +361,7 @@ describe('#592 voice orb fills the media column in landscape', () => {
 
     const measureAt = (w) =>
       cy.viewport(w, 900)
-        .then(() => cy.visit(`${APP}/local`, {failOnStatusCode: false, onBeforeLoad: seedHart}))
+        .then(() => visitLocal(seedHart))
         .then(() => cy.get('textarea[placeholder="Message..."]', {timeout: 20000}).should('exist'))
         .then(($ta) => {
           // composer root = nearest ancestor that also contains buttons

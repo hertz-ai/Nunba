@@ -17,10 +17,10 @@
 
 describe('Background Start Rendering', () => {
   // Simulate returning user (skip onboarding)
+  // The seal runs when this hook's queue does, before any nested hook: the
+  // first-time-user block's localStorage.clear() still comes after it.
   beforeEach(() => {
-    localStorage.setItem('hart_sealed', 'true');
-    localStorage.setItem('hart_name', 'CypressTest');
-    localStorage.setItem('guest_mode', 'true');
+    cy.sealHart();
     localStorage.setItem('guest_user_id', 'cypress_bg_test');
   });
 

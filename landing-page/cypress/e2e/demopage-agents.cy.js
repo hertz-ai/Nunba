@@ -96,13 +96,10 @@ const IDLE_SRC = 'idle-clip-229.mp4';
 const X_LINK = '/cy-fixture/idle-clip-229.mp4';
 const Y_LINK = '/cy-fixture/idle-clip-229-y.mp4';
 
+// The keys these tests add to the HART they seal (cy.sealHart before each visit).
 const seedFaceAgent = (win) => {
-  win.localStorage.setItem('hart_sealed', 'true');
-  win.localStorage.setItem('hart_language', 'en');
-  win.localStorage.setItem('hart_name', 'CypressProbe');
   win.localStorage.setItem('hart_emoji', '✨');
   win.localStorage.setItem('welcome_done', 'true');
-  win.localStorage.setItem('guest_mode', 'true');
   win.localStorage.setItem('guest_user_id', 'cypress-229-probe');
   win.localStorage.setItem('nunba_media_mode', 'video');
   // Speech on, so a pushed reply is played (utils/ttsGuards.initialTtsEnabled).
@@ -174,6 +171,7 @@ describe('Demopage - idle clip and face layers in Chrome (#229, #129)', () => {
 
   it('#229 an agent whose idle clip is new: the clip fades in over the orb, the orb goes only once the clip is fully in, never neither', () => {
     stubFaceAgent({idleDelayMs: 1500});
+    cy.sealHart('CypressProbe');
     cy.visit('/local', {
       timeout: 60000,
       failOnStatusCode: false,
@@ -267,6 +265,7 @@ describe('Demopage - idle clip and face layers in Chrome (#229, #129)', () => {
 
   it("#229 X -> Y -> X before Y's clip plays: X's clip loads again under the orb, never as its empty element (rv_page_NO r4)", () => {
     stubFaceAgent({idleDelayMs: 1500});
+    cy.sealHart('CypressProbe');
     cy.visit('/local', {
       timeout: 60000,
       failOnStatusCode: false,
@@ -313,6 +312,7 @@ describe('Demopage - idle clip and face layers in Chrome (#229, #129)', () => {
   // no painted frame has both layers part see-through.
   it('#129 a face reply ending while the idle clip is past 0: the idle clip seeks to 0, then the face fades out over it (no cut, no frame with both layers below full)', () => {
     stubFaceAgent();
+    cy.sealHart('CypressProbe');
     cy.visit('/local', {
       timeout: 60000,
       failOnStatusCode: false,
@@ -478,6 +478,7 @@ describe('Demopage - idle clip and face layers in Chrome (#229, #129)', () => {
       asked.push(req.url);
       req.reply({fixture: 'face-reply-129.mp4,null', headers: mp4, delay: 20000});
     });
+    cy.sealHart('CypressProbe');
     cy.visit('/local', {
       timeout: 60000,
       failOnStatusCode: false,

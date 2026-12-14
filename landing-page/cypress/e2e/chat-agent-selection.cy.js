@@ -419,11 +419,8 @@ describe('Chat Agent Selection', () => {
 
     let chats;
     let saves;
+    // The keys these tests add to the HART sealed in beforeEach (cy.sealHart).
     const seed = (mediaMode) => (win) => {
-      win.localStorage.setItem('hart_sealed', 'true');
-      win.localStorage.setItem('hart_language', 'en');
-      win.localStorage.setItem('hart_name', 'CypressTest');
-      win.localStorage.setItem('guest_mode', 'true');
       win.localStorage.setItem('guest_user_id', 'cypress_user_001');
       win.localStorage.setItem('nunba_media_mode', mediaMode);
     };
@@ -431,6 +428,7 @@ describe('Chat Agent Selection', () => {
     beforeEach(() => {
       chats = [];
       saves = [];
+      cy.sealHart();
       stubApis({...promptsFixture, prompts: [localAssistant, agentA, agentB]});
       // Each answer names the agent it was sent to, so the screen shows whose it is.
       cy.intercept('POST', '**/chat', (req) => {
@@ -1117,7 +1115,8 @@ describe('Chat Agent Selection', () => {
             .to.be.at.most(2);
         });
         // The orb (Audio Only) keeps its 35vh box: an agent with no face (a face agent opens in
-        // Video Mode whatever mode was saved).
+        // Video Mode whatever mode was saved).  Sealed again, as every visit here is.
+        cy.sealHart();
         cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed('audio')});
         cy.wait('@facePrompts260', {timeout: 30000});
         cy.wait(2000);

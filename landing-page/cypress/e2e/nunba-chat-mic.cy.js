@@ -25,17 +25,13 @@ function openChatPanel() {
   cy.contains('Your guardian angel', {timeout: 30000}).click({force: true});
 }
 
-// Stub getUserMedia + WebSocket before the page loads.
+// Stub getUserMedia + WebSocket before the page loads.  The HART is sealed
+// before the visit (cy.sealHart, support/e2e.js).
 function stubMicAndWs(opts = {}) {
   const wsConnects = opts.wsConnects ?? true;
 
   return {
     onBeforeLoad(win) {
-      win.localStorage.setItem('guest_mode', 'true');
-      win.localStorage.setItem('guest_name', 'Mic Tester');
-      win.localStorage.setItem('hart_sealed', 'true');
-      win.localStorage.setItem('hart_language', 'en');
-
       // The permission flow is granted without the real microphone.
       fakeMic(win);
 
@@ -125,6 +121,7 @@ function stubMicAndWs(opts = {}) {
 
 describe('NunbaChatPanel mic — F4 (orchestrator aa3ead1)', () => {
   it('uses local Whisper WebSocket path → "Local (private)" badge', () => {
+    cy.sealHart('Mic Tester');
     cy.visit('/social', stubMicAndWs({wsConnects: true}));
 
     openChatPanel();
@@ -156,6 +153,7 @@ describe('NunbaChatPanel mic — F4 (orchestrator aa3ead1)', () => {
   });
 
   it('falls back to browser SpeechRecognition → "Cloud (browser)" badge when WS refuses', () => {
+    cy.sealHart('Mic Tester');
     cy.visit('/social', stubMicAndWs({wsConnects: false}));
 
     openChatPanel();

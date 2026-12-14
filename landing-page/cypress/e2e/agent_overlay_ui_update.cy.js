@@ -66,16 +66,12 @@ describe('AgentOverlay agent.ui.update — live substrate', () => {
     // sub-tree was unreachable; goal-hook surfaced as a real first-
     // run UX gap).  Also seal welcomeDone (Agent.js:250) so the
     // post-HART welcome bridge doesn't intercept either.
-    cy.window({log: false}).then((win) => {
-      win.localStorage.setItem('hart_sealed', 'true');
-      win.localStorage.setItem('hart_name', 'cypress');
-      win.localStorage.setItem('welcome_done', 'true');
-      // guest_mode=true lifts accessTier to 'guest' so RoleGuard
-      // minRole='guest' lets the /admin/task-ledger route render
-      // (SocialContext.js:302).  Without it, the route redirects to
-      // /social and the highlight assertion never sees the table.
-      win.localStorage.setItem('guest_mode', 'true');
-    });
+    // The seal's guest_mode=true lifts accessTier to 'guest' so RoleGuard
+    // minRole='guest' lets the /admin/task-ledger route render
+    // (SocialContext.js:302).  Without it, the route redirects to
+    // /social and the highlight assertion never sees the table.
+    cy.sealHart('cypress');
+    cy.then(() => localStorage.setItem('welcome_done', 'true'));
 
     // Stub the WAMP boot so realtimeService doesn't try to reach a real
     // Flask backend; cypress/support/e2e.js closes the event stream.  The

@@ -76,9 +76,7 @@ describe('Chat Thinking Traces', () => {
 
   function setLocalStorage() {
     localStorage.removeItem('active_agent_id');
-    localStorage.setItem('hart_sealed', 'true');
-    localStorage.setItem('hart_name', 'CypressTest');
-    localStorage.setItem('guest_mode', 'true');
+    cy.sealHart();
     localStorage.setItem('guest_user_id', 'cypress_user_001');
   }
 
