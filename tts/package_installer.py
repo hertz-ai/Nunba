@@ -941,6 +941,23 @@ def _bundle_site() -> str | None:
     return get_embed_site_packages()
 
 
+def _pip_log_path(args: list) -> str:
+    """The file a pip run of ``args`` is logged to (_run_pip), and the one
+    the self-heal warning names.  A path only: _run_pip makes the folder.
+
+    In the one log folder (HARTOS core.platform_paths), which keeps a source
+    run under pytest off the owner's real folder (#384).  Named after the
+    first package asked for, read by _requested_names: it skips every
+    option's value (--constraint, --target, ...) and paths, and its name has
+    no version range, so the file name is filesystem-safe.  Taking the first
+    plain argument named the log after the --constraint file, which on
+    Windows made 'pip_C:...' an alternate data stream on a 0-byte 'pip_C'
+    file (#354).  'pip' when nothing was asked for by name."""
+    from core.platform_paths import get_log_dir
+    name = next(iter(_requested_names(args)), 'pip')
+    return os.path.join(get_log_dir(), f'pip_{name}.log')
+
+
 def _requested_names(args: list) -> list:
     """Distribution names a pip install was asked for by name."""
     names = []
@@ -1397,28 +1414,8 @@ def _run_pip(args: list[str], progress_cb: Callable | None = None,
         # nothing actionable to debug from.  See Apr 2026 chatterbox
         # omegaconf rc=2 incident.
         try:
-            _log_dir = os.path.join(
-                os.path.expanduser('~'), 'Documents', 'Nunba', 'logs',
-            )
-            os.makedirs(_log_dir, exist_ok=True)
-            # File name keys on the FIRST positional pip arg after
-            # the install/uninstall verb that isn't a flag — usually
-            # the package name.  Falls back to 'pip' if we can't tell.
-            _arg_name = 'pip'
-            for _a in args:
-                if not _a.startswith('-') and _a not in (
-                    'install', 'uninstall', '--target', '--index-url',
-                    '--no-build-isolation', '--progress-bar', 'off',
-                    '-U', '--upgrade', '--no-deps', user_sp,
-                ):
-                    # Strip version specifier so the file name stays
-                    # filesystem-safe (no '<', '>', '=' on Windows).
-                    _arg_name = re.split(r'[<>=!~]', _a, maxsplit=1)[0]
-                    _arg_name = _arg_name.replace('/', '_').replace('\\', '_')
-                    break
-            _pip_log = os.path.join(
-                _log_dir, f'pip_{_arg_name}.log',
-            )
+            _pip_log = _pip_log_path(args)
+            os.makedirs(os.path.dirname(_pip_log), exist_ok=True)
             with open(_pip_log, 'w', encoding='utf-8') as _pf:
                 _pf.write(f"# pip rc={rc}\n# cmd: {' '.join(cmd)}\n\n")
                 _pf.write(out)
@@ -2492,7 +2489,7 @@ def install_backend_packages(backend: str,
 # completes "successfully", top-level `find_spec` returns True, but
 # the deep import chain blows up.  This loop runs the same deep probe
 # the runtime uses (subprocess `import <required_pkg>`), parses the
-# probe's already-written ~/Documents/Nunba/logs/probe_<backend>.err
+# probe's already-written probe_<backend>.err (tts._torch_probe.probe_err_path)
 # for ModuleNotFoundError, pip-installs the missing module, retries.
 #
 # Pure SRP: this function does ONE thing — find + install the
@@ -2671,9 +2668,8 @@ def _self_heal_missing_transitives(
             _msg_tail = msg[-1500:] if len(msg) > 1500 else msg
             logger.warning(
                 "Self-heal pip install of '%s' for %s failed (full "
-                "output trimmed to last 1500 chars; see "
-                "~/Documents/Nunba/logs/pip_%s.log for full):\n%s",
-                missing, backend, missing, _msg_tail,
+                "output trimmed to last 1500 chars; see %s for full):\n%s",
+                missing, backend, _pip_log_path(pip_args), _msg_tail,
             )
             return False, healed
         healed.append(heal_key)
