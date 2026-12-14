@@ -736,10 +736,20 @@ def install_into_venv(
         import random as _random
         _MAX_PIP_ATTEMPTS = 3
         _RETRY_RC = {1, 2}  # generic pip failures (network, hash mismatch)
+        # A failure pip names as one that repeats (the package cannot build
+        # or resolve here) is not retried (#273: melotts 0.1.1 always ends in
+        # metadata-generation-failed).  HARTOS's catalog owns the list and
+        # keeps such a failure for the build.
+        try:
+            from integrations.service_tools.model_catalog import lasting_install_error
+        except Exception:
+            def lasting_install_error(text):  # noqa: N802 - no HARTOS: retry as before
+                return ''
         for pkg in packages:
             log_f.write(f"\n-- installing {pkg!r}\n")
             log_f.flush()
             r = None
+            lasting = ''
             for attempt in range(1, _MAX_PIP_ATTEMPTS + 1):
                 r = _pip_in_venv(pyexe, ["install", _NO_PATH_SCAN, pkg],
                                  timeout_per_package, si, cf)
@@ -751,7 +761,9 @@ def install_into_venv(
                 log_f.write(r.stderr or "")
                 if r.returncode == 0:
                     break
-                if attempt >= _MAX_PIP_ATTEMPTS or r.returncode not in _RETRY_RC:
+                lasting = lasting_install_error(f"{r.stdout or ''}\n{r.stderr or ''}")
+                if (attempt >= _MAX_PIP_ATTEMPTS or r.returncode not in _RETRY_RC
+                        or lasting):
                     break
                 # Exp backoff with jitter — 2s, 4s, 8s ± up to 25%.
                 backoff = (2 ** attempt) * (1.0 + _random.uniform(-0.25, 0.25))
@@ -765,7 +777,10 @@ def install_into_venv(
             if r is None or r.returncode != 0:
                 return False, (
                     f"pip install {pkg!r} failed after "
-                    f"{_MAX_PIP_ATTEMPTS} attempts: "
+                    f"{attempt} attempt{'' if attempt == 1 else 's'}"
+                    + (f" ({lasting}: fails the same way on every try)"
+                       if lasting else "")
+                    + ": "
                     f"rc={getattr(r, 'returncode', '?')} "
                     f"tail={(getattr(r, 'stderr', '') or '')[-400:]!r}"
                 )
