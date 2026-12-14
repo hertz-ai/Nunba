@@ -60,21 +60,24 @@ class TestEveryFile:
         except SyntaxError as e:
             pytest.fail(f'{test_file} is not valid Python: {e}')
 
-    # Files intentionally exempt from the "at-least-one-test" rule.
-    # These are manually-runnable scripts (have their own if __name__
-    # entrypoint) that happen to live under tests/ for co-location with
-    # related suites but aren't discovered by pytest.  Each entry must
-    # have a comment justifying the exemption.
+    # Files exempt from the "at-least-one-test" rule, each with the reason
+    # the check below cannot see its tests, which the skip then says.
     _NO_PYTEST_FUNCTIONS_ALLOWLIST = {
-        # Win32-only UI capture script run by hand, not pytest
-        'test_splash_ui.py',
+        'test_splash_ui.py':
+            'a Win32-only UI capture script run by hand, not by pytest',
+        # CI run 47710153497: its 8 tests ran and passed, and this check
+        # still said the file had none.
+        'test_source_guard_one_ctx_size_authority.py':
+            "a delegate: it binds HARTOS's unittest.TestCase classes to names "
+            'that do not start with Test; pytest collects them anyway',
     }
 
     def test_has_at_least_one_test(self, test_file: Path):
         """File must contain >= 1 test function (def test_... or class
         Test... with methods).  Catches "file exists but is empty"."""
         if test_file.name in self._NO_PYTEST_FUNCTIONS_ALLOWLIST:
-            pytest.skip(f'{test_file.name} is an allowlisted manual script')
+            pytest.skip(f'{test_file.name} is allowlisted: '
+                        f'{self._NO_PYTEST_FUNCTIONS_ALLOWLIST[test_file.name]}')
         src = test_file.read_text(encoding='utf-8', errors='replace')
         tree = ast.parse(src)
         has_test = False

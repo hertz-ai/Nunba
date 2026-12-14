@@ -94,15 +94,20 @@ class TestEmbedDeps:
         """Chatterbox moved out of EMBED_DEPS on 2026-04-16 because it
         pins torch==2.6.0 + numpy<1.26, which conflicts with Nunba's
         own numpy pin (see scripts/deps.py:161).  It's now a RUNTIME
-        pip install via tts/package_installer.py::BACKEND_PACKAGES
-        — fetched on-demand only when a Chatterbox backend is selected,
-        into ~/.nunba/site-packages/ where it can't shadow embed deps.
+        pip install, fetched on-demand only when a Chatterbox backend is
+        selected.  Chatterbox Turbo installs into its own venv: HARTOS
+        routes it there (install_target='venv', bd77e3f9b, 2026-04-30)
+        because chatterbox-tts's pins clash with the main interpreter,
+        so its plan is in BACKEND_VENV_PACKAGES, which
+        install_backend_full reads first.  Chatterbox multilingual still
+        installs through BACKEND_PACKAGES into ~/.nunba/site-packages/,
+        where it can't shadow embed deps.
         """
-        from tts.package_installer import BACKEND_PACKAGES
-        turbo = BACKEND_PACKAGES.get('chatterbox_turbo', [])
+        from tts.package_installer import BACKEND_PACKAGES, BACKEND_VENV_PACKAGES
+        turbo = BACKEND_VENV_PACKAGES.get('chatterbox_turbo', [])
         ml = BACKEND_PACKAGES.get('chatterbox_multilingual', [])
         assert any('chatterbox-tts' in p for p in turbo), (
-            "chatterbox-tts missing from chatterbox_turbo runtime install list")
+            "chatterbox-tts missing from chatterbox_turbo venv install list")
         assert any('chatterbox-tts' in p for p in ml), (
             "chatterbox-tts missing from chatterbox_multilingual runtime install list")
 

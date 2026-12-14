@@ -15,6 +15,7 @@ import AgentPoster from '../../assets/images/AgentPoster.png';
 import {chatApi} from '../../services/socialApi';
 import useAuthSession from '../../hooks/useAuthSession';
 import {agentPath} from '../../utils/agentSlug';
+import {idleLinkOf} from '../../utils/idleFace';
 
 // Hevolve brand spectrum: the steward's six hues. Each card is tinted with one
 // of these (by grid position) so the gallery reads as a spectrum rather than a
@@ -398,6 +399,8 @@ const OriginBadge = ({origin}) => {
 const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) => {
   const navigate = useNavigate();
   const accent = SPECTRUM[index % SPECTRUM.length];
+  // The page's one pick of the idle clip; fillers in any other shape mean no clip (#221).
+  const idleLink = Array.isArray(agent.fillers) ? idleLinkOf(agent) : null;
 
   const handleButtonClick = () => {
     if (isOverlay) {
@@ -460,6 +463,19 @@ const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) =
           alt={agent.name}
           loading="lazy"
         />
+        {/* #221 (owner 12-08): a card plays the agent's idle clip when it has one, silent and
+            looping, over its picture (shown until the clip's first frame, and if it cannot play). */}
+        {idleLink && (
+          <video
+            src={idleLink}
+            className="agent-card__img absolute inset-0"
+            autoPlay
+            loop
+            muted
+            playsInline
+            aria-hidden="true"
+          />
+        )}
         <div className="agent-card__scrim" />
         <div className="agent-card__glow" />
       </div>

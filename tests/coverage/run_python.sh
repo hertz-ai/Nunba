@@ -5,8 +5,8 @@
 #      triggers a silent exit on Windows + coverage.py under the
 #      HARTOS module-init chain).
 #   2. Run pytest-journey with NUNBA_LIVE_URL=http://127.0.0.1:5189
-#      + NUNBA_COVERAGE_STRICT=1 so the `nunba_flask_app` fixture
-#      uses the `_LiveHTTPAdapter` against the instrumented daemon.
+#      so the `nunba_flask_app` fixture uses the `_LiveHTTPAdapter`
+#      against the instrumented daemon.
 #   3. Call /_debug/coverage/shutdown (registered in main.py when
 #      NUNBA_COVERAGE_ENABLED=1) to flush + exit Flask gracefully.
 #   4. `coverage combine` merges pytest's .coverage with the Flask
@@ -68,7 +68,6 @@ echo ">>> Running pytest against live Flask..."
 echo "    Targets: $*"
 set +e
 NUNBA_LIVE_URL="http://127.0.0.1:$PORT" \
-NUNBA_COVERAGE_STRICT=1 \
 HARTOS_MCP_DISABLE_AUTH=1 \
 python -X utf8 -m pytest "$@" \
     -v \

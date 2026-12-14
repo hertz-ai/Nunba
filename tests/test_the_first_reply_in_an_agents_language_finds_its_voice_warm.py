@@ -229,9 +229,10 @@ class _BootEngine:
     """The TTS engine as _warmup_tts sees it: the language set, the voice
     that selects, the languages last spoken, and what it is asked to say."""
 
-    def __init__(self, spoken, voices):
+    def __init__(self, spoken, voices, on_file=()):
         self._spoken = list(spoken)
         self._voices = voices
+        self._on_file = set(on_file)
         self._pending_backend = None
         self.lang = 'en'
         self.set_to = []
@@ -243,9 +244,23 @@ class _BootEngine:
         self.measured.append((language, backend, len(self.said)))
         return False
 
+    def speech_cost_on_file(self, backend, language, any_device=False):
+        # What setup measured of a voice; before it is loaded, on any device.
+        if any_device and (backend, language) in self._on_file:
+            return {'per_call_s': 0.5, 'per_char_s': 0.01, 'audio_per_char_s': 0.07}
+        return None
+
     def set_language(self, language):
         self.set_to.append(language)
         self.lang = language
+
+    def _select_backend_for_language(self, language='en'):
+        return self._voices[language]
+
+    @staticmethod
+    def _get_vram_tool_name(backend):
+        # A voice with a VRAM budget: a switch to one unloads the others.
+        return BUDGETS.get(backend)
 
     @property
     def backend(self):
@@ -264,6 +279,25 @@ class _BootEngine:
 
 VOICES = {'en': 'piper', 'ta': 'mms_tts', 'hi': 'mms_tts', 'zh': 'cosyvoice3'}
 ON_CPU = {'piper', 'mms_tts'}
+# TTSEngine._get_vram_tool_name as the HARTOS registry answers: DviTTS-Nano
+# (CPU only) has vram_key '', and _switch_backend's "not None" test still
+# unloads the other voices for it (build #39, 9 Dec 17:18:28 "Unloaded
+# mms_tts" on the switch to dvitts_nano).  Piper has no registry key: None.
+BUDGETS = {'mms_tts': 'tts_mms_tts', 'cosyvoice3': 'tts_cosyvoice3',
+           'dvitts_nano': ''}
+
+
+def _conversations(rows):
+    """nunba_db's conversations table holding ``rows`` of (created_date,
+    topic, response), as routes.db_routes._get_db opens it."""
+    import sqlite3
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE conversations (conv_id INTEGER PRIMARY KEY, "
+                 "topic TEXT, response TEXT, created_date TEXT)")
+    conn.executemany("INSERT INTO conversations (created_date, topic, response) "
+                     "VALUES (?, ?, ?)", list(rows))
+    return conn
 
 
 @pytest.fixture
@@ -276,7 +310,10 @@ def boot(monkeypatch):
     code = _warmup_source()
 
     def run(*, preferred='en', spoken=(), free_gb=1.4, llm_port=8082, busy=False,
-            engine=None):
+            engine=None, voices=None, on_cpu=None, reopened=(), measured=()):
+        """``reopened``: the conversation rows on file, (created_date, topic,
+        response); the page reopens the agent with the newest.  ``measured``:
+        the (voice, language) pairs setup has measured (tts_state.json)."""
         polled = []
 
         def _module(name, **attrs):
@@ -286,12 +323,15 @@ def boot(monkeypatch):
 
         _module('tts._torch_probe', check_cuda_available=lambda: False)
         _module('core.user_lang', get_preferred_lang=lambda: preferred)
+        # Never the person's own nunba_db.
+        _module('routes.db_routes', _get_db=lambda: _conversations(reopened))
         if engine is None:
-            engine = _BootEngine(spoken, VOICES)
+            engine = _BootEngine(spoken, voices or VOICES, measured)
+            cpu = ON_CPU if on_cpu is None else on_cpu
             _module('tts.tts_engine',
                     TTSEngine=types.SimpleNamespace(_import_check_cache={}),
                     get_tts_engine=lambda: engine,
-                    _runs_on_cpu=lambda backend: backend in ON_CPU)
+                    _runs_on_cpu=lambda backend: backend in cpu)
         else:
             # A real TTSEngine (the `speech` fixture's): its synthesize, its
             # state file and the real _runs_on_cpu.
@@ -370,10 +410,49 @@ def test_the_language_spoken_last_is_warmed_last_even_when_it_is_the_persons_own
 
 
 def test_a_voice_that_needs_the_gpu_is_started_only_with_room_there(boot):
-    engine, _ = boot(preferred='en', spoken=['zh', 'ta'], free_gb=1.4)
+    """zh's voice (cosyvoice3) runs only on the GPU, ta's (mms_tts) on the CPU
+    too.  zh, spoken last, is the GPU voice kept only when it fits; without
+    room ta's is.  One of them, never both: a switch to one unloads the other
+    (#242; this test asked for ['en', 'zh', 'ta'] on 6 GB before, and zh's warm
+    was unloaded by ta's)."""
+    on_file = {('mms_tts', 'ta'), ('cosyvoice3', 'zh')}
+    engine, _ = boot(preferred='en', spoken=['ta', 'zh'], free_gb=1.4, measured=on_file)
     assert [lang for lang, _v, _t in engine.said] == ['en', 'ta']
-    engine, _ = boot(preferred='en', spoken=['zh', 'ta'], free_gb=6.0)
-    assert [lang for lang, _v, _t in engine.said] == ['en', 'zh', 'ta']
+    # zh's voice cannot load, so it is not set either: setting it unloaded ta's.
+    assert engine.set_to[-1] == 'ta' and engine.backend == 'mms_tts', engine.set_to
+    engine, _ = boot(preferred='en', spoken=['ta', 'zh'], free_gb=6.0, measured=on_file)
+    assert [lang for lang, _v, _t in engine.said] == ['en', 'zh']
+
+
+def test_a_gpu_voice_never_measured_is_still_warmed_and_measured_once(boot):
+    """Setup's speed measure runs only after a boot warm (measure_voice_if_
+    unmeasured has no other caller), and the owner's goals need each voice's
+    figures (#134, #226): a GPU voice with nothing on file is warmed and
+    measured though the switch after it unloads it; only one measured already
+    is skipped.  The voice kept is still warmed last."""
+    engine, _ = boot(preferred='en', spoken=['ta', 'zh'], free_gb=6.0)
+    assert [(lang, voice) for lang, voice, _t in engine.said] == [
+        ('en', 'piper'), ('ta', 'mms_tts'), ('zh', 'cosyvoice3')], engine.said
+    assert ('ta', 'mms_tts', 2) in engine.measured, engine.measured
+    assert engine.set_to[-1] == 'zh' and engine.backend == 'cosyvoice3'
+
+
+def test_a_measure_on_file_is_read_before_its_voice_is_loaded():
+    """The boot asks before loading a voice whether setup measured it:
+    the device it runs on is known only once loaded, so any device counts
+    then; loaded, only the device it speaks on does (as before)."""
+    import threading
+    from tts.tts_engine import TTSEngine
+    row = {'per_call_s': 0.4, 'per_char_s': 0.01, 'audio_per_char_s': 0.07, 'at': 1.0}
+    eng = types.SimpleNamespace(_speech_cost={'mms_tts': {'ta': {'cuda': row}}},
+                                _state_lock=threading.Lock(), speaks_on=lambda b: None)
+    assert TTSEngine.speech_cost_on_file(eng, 'mms_tts', 'ta') is None
+    assert TTSEngine.speech_cost_on_file(eng, 'mms_tts', 'ta', any_device=True) == row
+    assert TTSEngine.speech_cost_on_file(eng, 'mms_tts', 'hi', any_device=True) is None
+    eng.speaks_on = lambda b: 'cpu'
+    assert TTSEngine.speech_cost_on_file(eng, 'mms_tts', 'ta') is None
+    eng.speaks_on = lambda b: 'cuda'
+    assert TTSEngine.speech_cost_on_file(eng, 'mms_tts', 'ta') == row
 
 
 def test_nothing_is_pre_loaded_while_the_person_is_chatting(boot):
@@ -389,6 +468,119 @@ def test_each_voice_warmed_is_measured_by_setup_if_it_never_was(boot):
     measure for it when it has none (TTSEngine.measure_voice_if_unmeasured)."""
     engine, _ = boot(preferred='en', spoken=['ta'], free_gb=1.4)
     assert engine.measured == [('en', 'piper', 1), ('ta', 'mms_tts', 2)], engine.measured
+
+
+# ── One GPU voice stays loaded: the boot warms the one needed first (#242) ──
+
+# Build #39's voices: Hindi on DviTTS-Nano, Tamil on MMS, both with a VRAM
+# budget and able to run on the CPU (2.2 GB free at its boot, both were warmed).
+BUILD_39 = {'en': 'piper', 'ta': 'mms_tts', 'hi': 'dvitts_nano'}
+BUILD_39_CPU = {'piper', 'mms_tts', 'dvitts_nano'}
+# Its tts_state.json: setup had measured Tamil on MMS (cuda) and Hindi on
+# DviTTS-Nano (cpu).
+BUILD_39_MEASURED = {('mms_tts', 'ta'), ('dvitts_nano', 'hi')}
+# The demo greeting (walk 10 Dec, agent 355): more Latin letters than Tamil.
+MIXED_GREETING = "நம்மோம்! [Child's Name]! (Hello! [Child's Name]!)"
+QUICK_LESSON = '# Quick Lesson: How Plants Make Food\n\nPlants make their own food.'
+# Agent 365's English lesson is the newest conversation; Rumi (368) spoke Tamil before.
+REOPENS_365 = [('2026-12-09T13:13:37.347194+00:00', 'agent_365', QUICK_LESSON),
+               ('2026-12-09T12:00:00.000000+00:00', 'agent_368', TAMIL)]
+# Rumi is the newest; her last turn has no reply on file, the one before is Tamil.
+REOPENS_RUMI = [('2026-12-09T19:27:14.721740+00:00', 'agent_368', ''),
+                ('2026-12-09T19:15:35.009665+00:00', 'agent_368', TAMIL),
+                ('2026-12-09T13:13:37.347194+00:00', 'agent_365', QUICK_LESSON)]
+
+
+def test_build_39s_boot_warms_one_gpu_voice_not_one_per_budgeted_language(boot, caplog):
+    """Build #39, 9 Dec 23:52 IST: tts_state.json read ['ta', 'hi', 'en'] and
+    the page reopened agent 365 (English).  The boot warmed Tamil on mms_tts,
+    then set Hindi, and the switch to dvitts_nano unloaded mms_tts 10 s later
+    (TTSEngine._switch_backend keeps one voice with a VRAM budget): the Tamil
+    warm was thrown away.  Only the voice that stays is warmed: Hindi's, the
+    budgeted language spoken last; English (Piper, CPU) as before."""
+    caplog.set_level(logging.INFO)
+    engine, _ = boot(preferred='en', spoken=['ta', 'hi', 'en'], free_gb=2.2,
+                     voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_365,
+                     measured=BUILD_39_MEASURED)
+    _no_warmup_failure(caplog)
+    # The first 'en' is the person's language set before the llama-server wait.
+    assert engine.set_to == ['en', 'hi', 'en'], engine.set_to
+    assert [(lang, voice) for lang, voice, _t in engine.said] == [
+        ('hi', 'dvitts_nano'), ('en', 'piper')], engine.said
+    skipped = [r.getMessage() for r in caplog.records
+               if 'not pre-loaded: one GPU voice' in r.getMessage()]
+    assert len(skipped) == 1 and 'mms_tts (ta)' in skipped[0], skipped
+
+
+def test_the_agent_the_page_reopens_has_its_voice_warmed_and_kept(boot):
+    """Rumi (368) has the newest conversation, so the page reopens her at
+    start: her language, Tamil (her newest reply on file, an empty one
+    skipped), is the voice kept and warmed last, the active voice that
+    set_language pins (J214), though Hindi was spoken after Tamil.  Hindi's
+    warm would have been unloaded by Tamil's."""
+    engine, _ = boot(preferred='en', spoken=['ta', 'hi', 'en'], free_gb=2.2,
+                     voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_RUMI,
+                     measured=BUILD_39_MEASURED)
+    assert engine.set_to == ['en', 'en', 'ta'], engine.set_to
+    assert [(lang, voice) for lang, voice, _t in engine.said] == [
+        ('en', 'piper'), ('ta', 'mms_tts')], engine.said
+    assert engine.backend == 'mms_tts'
+
+
+def test_with_no_conversation_on_file_the_budgeted_voice_spoken_last_is_kept(boot):
+    engine, _ = boot(preferred='en', spoken=['ta', 'hi'], free_gb=2.2,
+                     voices=BUILD_39, on_cpu=BUILD_39_CPU, measured=BUILD_39_MEASURED)
+    assert engine.set_to == ['en', 'en', 'hi'], engine.set_to
+    assert [lang for lang, _v, _t in engine.said] == ['en', 'hi']
+
+
+def test_an_english_reply_on_file_never_ends_the_boot_on_piper(boot):
+    """rv_voicewarm2 F1: the reopened agent's language is read only from the
+    words a GPU voice says.  Rumi spoke Tamil last and the newest agent row
+    is a text-only English lesson: the boot must still end on Tamil's voice,
+    the active one set_language pins.  Ending on English (Piper) left mms_tts
+    with no keep and its worker stopped 300 s after boot."""
+    engine, _ = boot(preferred='en', spoken=['en', 'ta'], free_gb=1.4,
+                     reopened=[REOPENS_365[0]], measured={('mms_tts', 'ta')})
+    assert engine.set_to[-1] == 'ta' and engine.backend == 'mms_tts', engine.set_to
+
+
+def test_the_demo_greeting_reopens_on_its_tamil_voice(boot):
+    """The demo's own greeting has more Latin letters than Tamil (an English
+    placeholder and gloss): the Tamil word names the voice to keep, not the
+    English Piper says."""
+    engine, _ = boot(preferred='en', spoken=['ta', 'hi'], free_gb=2.2,
+                     voices=BUILD_39, on_cpu=BUILD_39_CPU, measured=BUILD_39_MEASURED,
+                     reopened=[('2026-12-09T23:25:52+00:00', 'agent_355', MIXED_GREETING)])
+    assert engine.set_to[-1] == 'ta' and engine.backend == 'mms_tts', engine.set_to
+    assert ('hi', 'dvitts_nano') not in [(lang, v) for lang, v, _t in engine.said]
+
+
+def test_the_reopened_agents_language_unknown_is_logged_at_info(boot, caplog, monkeypatch):
+    """rv_voicewarm2 F3: a failure reading the reopened agent's reply is
+    logged where the boot's other warm-up lines are, with its exception."""
+    import sqlite3
+    caplog.set_level(logging.INFO)
+
+    def _no_table(*_a, **_k):
+        raise sqlite3.OperationalError('no such table: conversations')
+
+    # The boot fixture opens the table through this module's _conversations.
+    monkeypatch.setitem(globals(), '_conversations', _no_table)
+    engine, _ = boot(preferred='en', spoken=['ta'], free_gb=1.4)
+    assert engine.set_to[-1] == 'ta'
+    lines = [r for r in caplog.records
+             if "reopened agent's language is unknown" in r.getMessage()]
+    assert lines and lines[0].levelno == logging.INFO, [r.getMessage() for r in lines]
+    assert 'no such table' in lines[0].getMessage()
+
+
+def test_languages_on_the_one_gpu_voice_kept_are_all_warmed(boot):
+    """Hindi and Tamil on one voice (mms_tts keeps each language's model):
+    a switch between them unloads nothing, so both are warmed."""
+    engine, _ = boot(preferred='en', spoken=['hi', 'ta'], free_gb=2.2)
+    assert engine.set_to == ['en', 'en', 'hi', 'ta'], engine.set_to
+    assert [lang for lang, _v, _t in engine.said] == ['en', 'hi', 'ta']
 
 
 # ── The warm-up with the real engine: nobody heard its lines ───────────

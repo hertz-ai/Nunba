@@ -68,6 +68,7 @@ function page() {
     replyFacesRef: {current: new Map()},
     liveAvatarRef: {current: null},
     idleVideoUrlRef: {current: '/idle.mp4'},
+    videoRef: {current: null}, // the idle <video> (#129 face end); its seek is demopageFaceEndsOnTheIdleFirstFrame's
   };
   // The idle element plays the idle clip; a reply's face plays on its own layer over it (#129).
   let videoUrl = '/idle.mp4';
@@ -101,9 +102,16 @@ function page() {
     faceStarted: player.faceStarted,
     faceEnded: player.faceEnded,
     setIsPlayingResponse: () => {},
-    setVideoUrl: (u) => { videoUrl = u; videoUrlSets.push(u); },
+    // As React's setter: an updater reads the link on the panel, and a set to the same link changes
+    // nothing on the element, so only a new link is recorded (startFace keeps the idle clip, #185).
+    setVideoUrl: (u) => {
+      const next = typeof u === 'function' ? u(videoUrl) : u;
+      if (next !== videoUrl) videoUrlSets.push(next);
+      videoUrl = next;
+    },
     setLiveFace: (u) => { liveFace = typeof u === 'function' ? u(liveFace) : u; },
     setAnimatingMessageIndex: () => {},
+    typeWithClip: () => {}, // #194: a stopped face's line types on (demopageTypingFollowsTheVoice)
     setTimeout: () => 0,
     console: {log: () => {}},
     ...refs,
