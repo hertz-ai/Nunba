@@ -198,10 +198,12 @@ def detect_gpu() -> dict:
     result = {"available": False, "type": "none", "name": None, "vram_gb": 0}
 
     try:
-        from llama_installer import LlamaInstaller
+        from llama.llama_installer import LlamaInstaller
         backend = LlamaInstaller.detect_backend()
-    except Exception as e:
-        logger.debug(f"GPU backend detection failed: {e}")
+    except Exception:
+        # detect_backend catches its own probe failures, so reaching here is
+        # unexpected: a DEBUG line here hid a wrong import path for months.
+        logger.warning("GPU backend detection failed", exc_info=True)
         backend = "none"
 
     if backend == "metal":
@@ -285,7 +287,11 @@ def detect_gpu() -> dict:
                     # negative) for >=4 GB cards, zeroing a real discrete GPU.
                     # Fall back to the 64-bit registry qwMemorySize so a
                     # >=4 GB card isn't forced to CPU by a wrapped reading (M2).
-                    if wmi_vram < 4.0:
+                    # At most 4.0, not below it: the wrapped reading itself
+                    # (4293918720 or 4294967295 bytes) rounds to exactly 4.0, so
+                    # "< 4.0" never asked for the cards this is for (#143: the
+                    # owner's 6 GB RTX 2060 read as 4.0 GB, chat model sized down).
+                    if wmi_vram <= 4.0:
                         reg_vram = _win_gpu_vram_gb_from_registry()
                         if reg_vram > wmi_vram:
                             wmi_vram = reg_vram
@@ -359,68 +365,6 @@ class AIInstaller:
         self.vibevoice_dir = self.tts_dir / "vibevoice"
         self.tts_models_dir = self.base_dir / "models" / "tts"
 
-    def _select_model_for_compute(self):
-        """Pick the largest LLM preset that actually fits THIS machine.
-
-        Replaces the old hardcoded ``MODEL_PRESETS[0]`` (the 4B, "GPU >=4GB
-        VRAM") which dead-ended as "no compatible model found" on low-VRAM /
-        CPU boxes (the 940MX / 8GB case).  Sizes by VRAM when a usable GPU is
-        present, else by CPU capability — and NEVER returns nothing: the
-        smallest preset (0.8B, "runs on anything") is the floor.
-        """
-        from llama_installer import MODEL_PRESETS  # local import (same as install_all)
-        try:
-            import psutil
-            ram_gb = psutil.virtual_memory().total / (1024 ** 3)
-            cores = psutil.cpu_count(logical=False) or psutil.cpu_count() or 2
-        except Exception:
-            ram_gb, cores = 8.0, 2
-        vram = float(self.gpu_info.get("vram_gb", 0) or 0)
-        driver_ok = self.gpu_info.get("driver_cuda_ok", True)
-        # Treat the GPU as usable for INFERENCE only when it has >=4GB VRAM AND a
-        # CUDA-12-capable driver.  A too-old driver (e.g. the 940MX's 2018 417.35)
-        # can't load a CUDA build at all, so inference stays on CPU regardless of
-        # VRAM (detect_gpu already surfaced the "update your driver" guidance).
-        has_gpu = bool(self.gpu_info.get("available")) and vram >= 4.0 and driver_ok
-
-        by_size = sorted(MODEL_PRESETS, key=lambda p: p.size_mb)  # 0.8B -> 35B
-
-        def _find(frag):
-            for p in by_size:
-                if frag in p.display_name:
-                    return p
-            return None
-
-        if has_gpu:
-            # Largest preset whose weights fit VRAM with ~1.5GB KV/context head.
-            budget_mb = max(0.0, vram - 1.5) * 1024
-            chosen = by_size[0]
-            for p in by_size:
-                if p.size_mb <= budget_mb:
-                    chosen = p
-            why = f"GPU {vram:.1f}GB VRAM"
-        else:
-            # No usable GPU -> CPU.  A big model may FIT RAM yet be unusably slow
-            # on a weak CPU, so size by CAPABILITY: small/old box -> 0.8B.
-            if cores <= 4 or ram_gb < 12:
-                chosen = _find("0.8B") or by_size[0]
-            elif ram_gb < 24:
-                chosen = _find("2B VL") or _find("2B") or by_size[0]
-            else:
-                chosen = _find("4B") or by_size[-1]
-            if vram and not driver_ok:
-                gpu_note = (f"; GPU {vram:.1f}GB present but its driver is too old "
-                            f"for CUDA — update the driver to use it")
-            elif vram:
-                gpu_note = f"; GPU {vram:.1f}GB present but <4GB, inference stays on CPU"
-            else:
-                gpu_note = ""
-            why = f"CPU ({cores} cores, {ram_gb:.0f}GB RAM){gpu_note}"
-
-        logger.info("Selected LLM preset '%s' (%.0fMB) for compute: %s",
-                    chosen.display_name, chosen.size_mb, why)
-        return chosen
-
     def _report_progress(self, message: str, percent: int = 0):
         """Report progress to callback and logger"""
         logger.info(f"[{percent}%] {message}")
@@ -429,116 +373,45 @@ class AIInstaller:
         else:
             print(f"  [{percent:3d}%] {message}")
 
-    def install_llama(self,
-                      force_reinstall: bool = False,
-                      skip_model: bool = False) -> tuple[bool, str]:
-        """
-        Install llama.cpp binary and default model.
+    def install_llama(self) -> tuple[bool, str]:
+        """Set up local AI the way the app does on its first run.
 
-        Args:
-            force_reinstall: Force reinstall even if already present
-            skip_model: Skip model download (binary only)
+        The setup wizard's "Install bundled AI" and ``--install-ai`` come
+        here.  It picks no model and no folder of its own: it calls the
+        app's first-run setup, llama_config.initialize_llama_on_first_run,
+        with the person's consent to install (force_install=True).  That
+        installs llama.cpp where the app keeps it and downloads the
+        configured model (MODEL_PRESETS[selected_model_index], the 4B on a
+        new install) into the app's models folder (the saved one, then the
+        environment's, then ~/.nunba/models), after looking for it in every
+        models folder it knows.  The 0.8B that captions use arrives when the
+        caption server first starts, as after any install.
+
+        That setup answers True without installing when this machine's AI
+        setup is already finished, when it finds a llama-server binary (the
+        model then comes from the app's setup on first boot), or when it
+        finds an AI server running, which it sets up instead.
 
         Returns:
             Tuple of (success, message)
         """
         try:
-            from llama_config import initialize_llama_on_first_run
-            from llama_installer import MODEL_PRESETS, LlamaInstaller
+            from llama.llama_config import initialize_llama_on_first_run
 
-            self._report_progress("Checking llama.cpp installation...", 5)
-
-            installer = LlamaInstaller(
-                install_dir=str(self.llama_dir),
-                models_dir=str(self.models_dir)
-            )
-
-            # Check if already installed
-            existing = installer.find_llama_server()
-            if existing and not force_reinstall:
-                self._report_progress(f"Llama.cpp already installed: {existing}", 10)
-            else:
-                self._report_progress("Downloading llama.cpp binary...", 15)
-
-                # install_llama_cpp takes a STATUS-MESSAGE callback
-                # (Callable[[str], None]), NOT (downloaded, total).  The old
-                # `installer.download_and_install(...)` referenced a method that
-                # does NOT exist on LlamaInstaller, so the LLM binary install
-                # ALWAYS failed ("no attribute 'download_and_install'") — which
-                # is why auto-setup never produced a llama-server / model.
-                success = installer.install_llama_cpp(
-                    lambda m: self._report_progress(str(m), 30))
-                if not success:
-                    return False, "Failed to install llama.cpp binary"
-
-                self._report_progress("Llama.cpp binary installed", 40)
-
-            # Download model
-            if not skip_model:
-                self._report_progress("Checking LLM model...", 45)
-
-                # Compute-aware pick (was hardcoded MODEL_PRESETS[0] = the 4B,
-                # which needs GPU >=4GB VRAM and dead-ended as "no compatible
-                # model" on low-VRAM / CPU boxes).  Picks the largest preset that
-                # fits THIS machine; floor is the 0.8B ("runs on anything").
-                default_model = self._select_model_for_compute()
-                model_path = self.models_dir / default_model.file_name
-
-                if model_path.exists() and not force_reinstall:
-                    self._report_progress(f"Model already exists: {default_model.display_name}", 50)
-                else:
-                    self._report_progress(f"Downloading model: {default_model.display_name}...", 50)
-
-                    def model_progress(dl_mb, total_mb, status=""):
-                        # download_model reports MB (not bytes) + a status string
-                        # (Callable[[int, int, str]]).  The old 2-arg callback +
-                        # (repo_id, file_name, cb) call had the wrong signature.
-                        pct = 50 + (int(dl_mb / total_mb * 30) if total_mb else 0)
-                        self._report_progress(
-                            f"Downloading {default_model.display_name}: "
-                            f"{dl_mb}MB / {total_mb}MB", pct)
-
-                    # download_model takes (preset, callback) and fetches the
-                    # vision mmproj for the preset ITSELF — no separate call.
-                    success = installer.download_model(default_model, model_progress)
-
-                    if not success:
-                        return False, f"Failed to download model: {default_model.display_name}"
-
-                # Qwen3.5-0.8B caption / draft model — dedicated llama-server
-                # on port 8081 used by VisionService (live frame captioning,
-                # 1s/frame) and as the speculative draft for the main 4B.
-                # Non-fatal: if this fails, vision falls back to MiniCPM /
-                # mobilevlm / clip via lightweight_backend; draft-first chat
-                # just uses the main 4B standalone.
-                try:
-                    from llama_installer import MODEL_PRESETS as _MP
-                    _p08 = next((p for p in _MP if "0.8B" in p.display_name), None)
-                    # Skip if the 0.8B IS the main model just downloaded above.
-                    if _p08 and _p08.display_name != default_model.display_name:
-                        _qwen08b_path = self.models_dir / _p08.file_name
-                        if _qwen08b_path.exists() and not force_reinstall:
-                            self._report_progress(
-                                "Qwen3.5-0.8B (vision + draft) already present", 83)
-                        else:
-                            self._report_progress(
-                                "Downloading Qwen3.5-0.8B (vision + draft, ~750MB)...", 83)
-                            # download_model(preset) — fetches weights + mmproj.
-                            if not installer.download_model(_p08):
-                                logger.warning(
-                                    "Qwen3.5-0.8B download failed — vision will fall "
-                                    "back to MiniCPM; draft-first chat uses the main model")
-                except Exception as _qe:
-                    logger.warning(f"Qwen3.5-0.8B step non-fatal error: {_qe}")
-
-            self._report_progress("Llama.cpp installation complete", 85)
-            return True, "Llama.cpp and model installed successfully"
-
+            self._report_progress("Setting up local AI...", 5)
+            available = initialize_llama_on_first_run(
+                lambda message: self._report_progress(str(message), 45),
+                force_install=True)
         except ImportError as e:
             return False, f"Llama installer module not available: {e}"
         except Exception as e:
-            logger.error(f"Llama installation failed: {e}")
+            logger.exception("Local AI setup failed")
             return False, str(e)
+
+        if not available:
+            return False, "Local AI setup failed; the log says why"
+        self._report_progress("Local AI is available", 85)
+        return True, "Local AI is available"
 
     def install_tts(self,
                     force_reinstall: bool = False,
@@ -641,14 +514,28 @@ class AIInstaller:
             return True, f"Will download on first use ({e})"
 
     def _install_piper_voice(self, force_reinstall: bool = False) -> tuple[bool, str]:
-        """Pre-download default Piper voice (CPU fallback, ~20MB)."""
+        """Pre-download default Piper voice (CPU fallback, ~63 MB), and the voice of the
+        other gender in its language (#123): an agent of that gender with no voice sample
+        speaks in it (voice_for_lang(..., gender)), and its first line must not wait for
+        a download (12-06 realtime rule).  Only the default voice decides the step."""
         try:
-            from tts.piper_tts import DEFAULT_VOICE, PiperTTS
+            from tts.piper_tts import DEFAULT_VOICE, VOICE_PRESETS, PiperTTS, voice_for_lang
             tts = PiperTTS()
-            if tts.is_voice_installed(DEFAULT_VOICE) and not force_reinstall:
+            preset = VOICE_PRESETS.get(DEFAULT_VOICE, {})
+            other = {'female': 'male', 'male': 'female'}.get(preset.get('gender'))
+            twin = voice_for_lang(preset['language'], gender=other) if other else None
+            voices = [DEFAULT_VOICE] + ([twin] if twin and twin != DEFAULT_VOICE else [])
+            missing = [v for v in voices if force_reinstall or not tts.is_voice_installed(v)]
+            if not missing:
                 return True, "Already downloaded"
-            self._report_progress(f"Downloading Piper voice: {DEFAULT_VOICE}...", 86)
-            ok = tts.download_voice(DEFAULT_VOICE)
+            ok = True
+            for voice in missing:
+                self._report_progress(f"Downloading Piper voice: {voice}...", 86)
+                got = tts.download_voice(voice)
+                if voice == DEFAULT_VOICE:
+                    ok = got
+                elif not got:
+                    logger.warning(f"Piper voice {voice} not downloaded (will download on first use)")
             return ok, "Voice downloaded" if ok else "Download failed (will retry on first use)"
         except Exception as e:
             logger.warning(f"Piper voice pre-download failed: {e}")
@@ -672,7 +559,9 @@ class AIInstaller:
             skip_llama: Skip llama.cpp installation
             skip_tts: Skip TTS installation
             skip_vibevoice: Ignored (kept for backward compatibility)
-            force_reinstall: Force reinstall all components
+            force_reinstall: Reinstall the speech components even when
+                present; local AI is set up by the app's first-run setup,
+                which keeps what is installed
             skip_endpoint_scan: Skip scanning for existing endpoints
 
         Returns:
@@ -700,7 +589,7 @@ class AIInstaller:
         if not skip_llama and not force_reinstall and not skip_endpoint_scan:
             self._report_progress("Scanning for existing AI endpoints...", 5)
             try:
-                from llama_config import LlamaConfig, scan_existing_llm_endpoints, scan_openai_compatible_ports
+                from llama.llama_config import LlamaConfig, scan_existing_llm_endpoints, scan_openai_compatible_ports
 
                 existing = scan_existing_llm_endpoints()
                 if not existing:
@@ -723,13 +612,14 @@ class AIInstaller:
 
                     skip_llama = True  # Skip llama installation
                     self._report_progress(f"Will use {existing['name']} for AI chat", 45)
-            except Exception as e:
-                logger.debug(f"Endpoint scan failed: {e}")
-                # Continue with normal installation
+            except Exception:
+                # Both scans return None when nothing answers, so this is
+                # unexpected; continue with the normal installation.
+                logger.warning("Endpoint scan failed", exc_info=True)
 
         # Install llama.cpp (if no existing endpoint found)
         if not skip_llama:
-            success, msg = self.install_llama(force_reinstall)
+            success, msg = self.install_llama()
             results["components"]["llama"] = {"success": success, "message": msg}
 
         # Install TTS engines (auto-selects based on hardware)
@@ -789,14 +679,16 @@ class AIInstaller:
 
         # Check llama.cpp
         try:
-            from llama_installer import LlamaInstaller
-            installer = LlamaInstaller(str(self.llama_dir), str(self.models_dir))
+            from llama.llama_installer import LlamaInstaller
+            # The app's own folders (the saved models folder, then the
+            # environment's, then the default), as install_llama uses them.
+            installer = LlamaInstaller()
             server = installer.find_llama_server()
             if server:
                 status["components"]["llama"]["installed"] = True
                 status["components"]["llama"]["path"] = server
-                if self.models_dir.exists():
-                    models = list(self.models_dir.glob("*.gguf"))
+                if installer.models_dir.exists():
+                    models = list(installer.models_dir.glob("*.gguf"))
                     if models:
                         status["components"]["llama"]["model"] = models[0].name
         except Exception as e:
