@@ -42,6 +42,7 @@ if str(_E2E) not in sys.path:
 # this conftest's namespace too.
 from conftest import (  # type: ignore  # noqa: E402,F401
     _alloc_port,
+    _pick_live_base_url,
     ephemeral_port,
     isolated_nunba_home,
     llama_mock_server,
@@ -56,8 +57,8 @@ from conftest import (
 
 # ── NUNBA_USE_LIVE override ─────────────────────────────────────────
 # When NUNBA_USE_LIVE=1, we bypass the in-process Flask fixture and
-# route `nunba_flask_app` to an HTTP client that talks to the already-
-# running desktop Nunba on :5000.  This avoids re-importing main.py
+# route `nunba_flask_app` to an HTTP client that talks to the live
+# Nunba `_pick_live_base_url` names.  This avoids re-importing main.py
 # (HARTOS + torch + redis cold-boot) for every test.
 
 
@@ -65,9 +66,14 @@ from conftest import (
 def nunba_flask_app(request):  # noqa: F811 — intentional override
     if os.environ.get("NUNBA_USE_LIVE") != "1":
         return request.getfixturevalue("_fixture_nunba_flask_app")
-    # Live mode — import lazily to avoid circulars
+    # Live mode: import lazily to avoid circulars.  The base is the one
+    # picker's (NUNBA_LIVE_URL, or the journey harness on :5189): the
+    # owner's installed app on :5000 only when NUNBA_LIVE_URL names it.
     from tests.journey._live_client import _LiveNunba  # type: ignore
-    base = os.environ.get("NUNBA_LIVE_URL", "http://localhost:5000")
+    base = _pick_live_base_url()
+    if not base:
+        pytest.skip("NUNBA_USE_LIVE=1 but no live Nunba is named and up: "
+                    "set NUNBA_LIVE_URL to the instance to drive.")
     try:
         import requests
         r = requests.get(f"{base}/backend/health", timeout=5)

@@ -18,8 +18,10 @@ import pytest
 _NUNBA = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _NUNBA not in sys.path:
     sys.path.insert(0, _NUNBA)
-_HARTOS = os.path.normpath(os.path.join(_NUNBA, '..', 'HARTOS'))
-if os.path.isdir(_HARTOS) and _HARTOS not in sys.path:
+from tests.hartos_root import hartos_root  # noqa: E402
+
+_HARTOS = hartos_root()
+if _HARTOS and _HARTOS not in sys.path:
     sys.path.insert(0, _HARTOS)
 
 from models.orchestrator import VLMLoader  # noqa: E402

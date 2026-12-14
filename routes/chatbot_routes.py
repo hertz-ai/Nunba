@@ -915,8 +915,10 @@ def vision_frame_ingest():
             return jsonify({'ok': False, 'error': 'frame_too_large',
                             'max_bytes': _MAX_FRAME_BYTES}), 413
     # Who sent it: this route, by the caller's address (the store keeps it
-    # beside the frame and the caption row carries it).
-    sender = f"http:{request.remote_addr or 'unknown'}"
+    # beside the frame and the caption row carries it), read by HARTOS's one
+    # client-address rule.
+    from core.auth_local import client_key
+    sender = f"http:{client_key() or 'unknown'}"
     if device_user is not None:
         # The phone's own key says which phone, written as the owner's
         # trusted-phones list shows it ('3f9a 1c02 77de b4e1'); its address
@@ -3094,6 +3096,11 @@ def _run_chat_turn(data):
             _svc = _get_vision_service()
             _store = getattr(_svc, 'store', None) if _svc is not None else None
             _frame_bytes = _store.get_frame(str(user_id)) if _store is not None else None
+            from integrations.social.consent_service import known_agent_id
+            # The one agent-id normaliser every consent ask files under (rv_page DRY nit): the
+            # consent read below and the camera ask (#251) name the same agent.
+            _consent_agent = known_agent_id(prompt_id) or known_agent_id(
+                agent_id if agent_id != 'local_assistant' else None)
             if not _frame_bytes and _store is not None and media_mode == 'video':
                 # A stream can be starting only for a person who said YES to the camera: the granted
                 # 'camera_capture' row the page's useCameraConsent reads (ConsentService), and not
@@ -3106,11 +3113,8 @@ def _run_chat_turn(data):
                 # grant is filed under the same id the page sends as /chat's user_id (live 27 Nov:
                 # user 10202's blanket 'camera_capture' row).  A pure read: commit=False.
                 try:
-                    from integrations.social.consent_service import ConsentService, known_agent_id
+                    from integrations.social.consent_service import ConsentService
                     from integrations.social.models import db_session
-                    # The one agent-id normaliser every consent ask files under (rv_page DRY nit).
-                    _consent_agent = known_agent_id(prompt_id) or known_agent_id(
-                        agent_id if agent_id != 'local_assistant' else None)
                     with db_session(commit=False) as _db:
                         _starting = bool(ConsentService.check_consent(
                             _db, str(user_id), 'camera_capture', agent_id=_consent_agent))
@@ -3184,6 +3188,33 @@ def _run_chat_turn(data):
             else:
                 # Every turn with the camera off lands here: not worth an INFO line each.
                 logger.debug(f"camera caption: no live frame for user {user_id}")
+                # #251 (owner 10 Dec, tablet: "the camera stream is active I asked do you see me"): the
+                # person's phone streams its camera here, and every frame is refused by the owner's No
+                # for the camera feed (core.ai_sensing withheld, not the eye button's cut).  The one
+                # camera ask (HARTOS consent_service.ask_owner; owner 12-08: one card per request that
+                # needs the camera, even after an earlier No) is raised here, by the turn, which names
+                # its agent: a frame names none, and with none the owner's blanket No stands and
+                # nobody is asked.  Keyed to this turn's id: request_id_context binds it for the call
+                # (camera_task_id reads it first) and restores the binding after.
+                from core import ai_sensing
+                if (_store is not None and ai_sensing.is_withheld('camera')
+                        and not ai_sensing.is_disabled('camera')
+                        and _store.phone_camera_live(str(user_id))):
+                    from core.llm_outbound_logger import request_id_context
+                    from integrations.social.consent_service import ask_owner
+                    with request_id_context(request_id):
+                        _asked = ask_owner('camera_capture',
+                                           f'Camera access needed: {text}'.strip()[:300],
+                                           _consent_agent, turn_user=user_id)
+                    logger.info("camera: phone camera refused by the feed's No; ask for agent %s: %s "
+                                "(request_id=%s)", _consent_agent, _asked, request_id)
+                    from integrations.social.consent_service import OWNER_ASKED
+                    if _asked == OWNER_ASKED:
+                        # Not blind: the model gets the camera tool's own words for a sent ask
+                        # (hartos.helper.camera_owner_asked), as the caption above reaches it.
+                        from hartos.helper import camera_owner_asked
+                        _told = camera_owner_asked()
+                        text = f"{_told.problem[:1].upper()}{_told.problem[1:]}. {_told.fix}.\nUSER QUESTION: {text}"
         except Exception as _ve:
             logger.warning(f"Video-mode inline describe skipped: {_ve}")
 
@@ -4712,24 +4743,6 @@ def llm_config_test():
 # Vault API — generic secret storage (tool keys, channel secrets)
 # Extends AIKeyVault that already handles provider configs via /api/llm/config
 # ---------------------------------------------------------------------------
-def _is_owner_credential(key_name):
-    """True when key_name is a credential the owner of this computer entered
-    for an agent: HARTOS AIKeyVault.owner_credential_names, the one list of
-    them (a granted 'credential' consent row, scope 'secret:NAME', or a value
-    stored through the vault this process).  The consent card stores a
-    re-entered value here before it grants again, so the earlier grant is
-    what names it.  A first entry is not on the list yet; export_to_env
-    handles it (the environment for a name the process reads, else HARTOS's
-    vault).  A lookup that fails names nothing."""
-    try:
-        from hartos.ai_key_vault import get_ai_key_vault
-        return key_name in get_ai_key_vault().owner_credential_names()
-    except Exception:
-        logger.warning('vault store: could not read the owner credential names; '
-                       '%s is not put into the environment', key_name, exc_info=True)
-        return False
-
-
 def _is_node_secret(key_name):
     """True for the node's own secrets (HARTOS is_node_secret:
     SOCIAL_SECRET_KEY, SOCIAL_DB_KEY, DATABASE_URL, REDIS_URL).  Only the
@@ -4743,12 +4756,77 @@ def _is_node_secret(key_name):
     return bool(is_node_secret(key_name))
 
 
+def store_tool_key(key_name, value):
+    """Keep a tool key typed on this computer: the desktop vault, then
+    export_to_env, then HARTOS is told the name.  The one writer for the
+    consent card (POST /api/vault/store) and the Providers page (POST
+    /api/admin/providers/<id>/api-key).  Returns (body, status) for the
+    route to answer with."""
+    from desktop.ai_key_vault import AIKeyVault, reads_from_env
+
+    # A key is text.  Anything else saved in the vault made the next start's
+    # export_to_env raise, and app.py swallows that, so no tool key after it
+    # was exported again (rv_stepA finding 1).
+    if not isinstance(value, str) or not value:
+        return {'success': False, 'error': f'{key_name} must be text'}, 400
+
+    if _is_node_secret(key_name):
+        return {'success': False, 'error': (
+            f"{key_name} is this computer's own setting and can't be "
+            f"entered here.")}, 400
+
+    vault = AIKeyVault.get_instance()
+    _prev = vault.get_tool_key(key_name)
+    vault.set_tool_key(key_name, value)
+    # The owner just typed this value, so it replaces what the process
+    # holds (export_to_env only setdefault()s, which kept a value a site had
+    # rejected, or a key retyped on the Providers page, in use until the
+    # next restart).  Only for a name the process reads from its
+    # environment (reads_from_env: never PATH or NUNBA_CI, review of
+    # 670aed3f), and only while the process value is unset or still the one
+    # this vault put there, the rule AIKeyVault.delete_tool_key uses: a
+    # value the process was launched with, or that something else set,
+    # stays.
+    if reads_from_env(key_name) and os.environ.get(key_name) in (None, _prev):
+        os.environ[key_name] = value
+
+    # A name the process reads from its environment goes there (only if
+    # unset); any other value is held by HARTOS's vault, a re-entered one
+    # replacing what it held, and reaches a tool through its alias.
+    unheld = vault.export_to_env() or set()
+    if key_name in unheld:
+        # Saved in this computer's vault, but the installed HART OS cannot
+        # hold it for agents (older than hold_credential).  Said to the
+        # owner on the card (success false, 200 so the card reads the
+        # error), never papered over with the environment.
+        return {
+            'success': False, 'key_name': key_name, 'stored': True,
+            'error': ("Saved on this computer, but agents cannot use it yet: "
+                      "this HART OS version cannot hold it for them. Update "
+                      "HART OS and enter it again."),
+        }, 200
+
+    # A key typed on this computer is kept by the desktop vault and never
+    # passes through HARTOS's store_credential, so HARTOS is told here, by
+    # name: whatever was set aside for want of this key (a voice whose repo
+    # refused or lacked it) is put back.  An older HART OS has nobody to
+    # tell.
+    try:
+        from hartos.ai_key_vault import announce_credential_stored
+    except ImportError:
+        pass
+    else:
+        announce_credential_stored(key_name)
+
+    return {'success': True, 'key_name': key_name, 'stored': True}, 200
+
+
 def vault_store():
     """POST /api/vault/store — Store a secret in the vault.
     Body: { key_type: 'tool_key'|'channel_secret', key_name: str, value: str, channel_type?: str }
     """
     try:
-        from desktop.ai_key_vault import AIKeyVault, reads_from_env
+        from desktop.ai_key_vault import AIKeyVault
         data = request.get_json() or {}
         key_type = data.get('key_type', 'tool_key')
         key_name = data.get('key_name', '')
@@ -4758,60 +4836,15 @@ def vault_store():
         if not key_name or not value:
             return jsonify({'success': False, 'error': 'key_name and value are required'}), 400
 
-        if key_type != 'channel_secret' and _is_node_secret(key_name):
-            return jsonify({'success': False, 'error': (
-                f"{key_name} is this computer's own setting and can't be "
-                f"entered here.")}), 400
-
-        vault = AIKeyVault.get_instance()
-
-        if key_type == 'channel_secret':
-            if not channel_type:
-                return jsonify({'success': False, 'error': 'channel_type required for channel secrets'}), 400
-            vault.set_channel_secret(channel_type, key_name, value)
-        else:
-            _prev = vault.get_tool_key(key_name)
-            vault.set_tool_key(key_name, value)
-            # The owner just typed this value, so it replaces what the
-            # process holds (export_to_env only setdefault()s, which kept a
-            # value a site had rejected in use until the next restart).  Only
-            # for a credential the owner entered for an agent, and only while
-            # the process value is unset or still the one this vault stored:
-            # being an owner credential is not enough, since a card for PATH
-            # would make PATH one (review of 670aed3f).
-            if (reads_from_env(key_name) and _is_owner_credential(key_name)
-                    and os.environ.get(key_name) in (None, _prev)):
-                os.environ[key_name] = value
-
-        # A name the process reads from its environment goes there (only if
-        # unset); any other value is held by HARTOS's vault, a re-entered one
-        # replacing what it held, and reaches a tool through its alias.
-        unheld = vault.export_to_env() or set()
-        if key_type != 'channel_secret' and key_name in unheld:
-            # Saved in this computer's vault, but the installed HART OS cannot
-            # hold it for agents (older than hold_credential).  Said to the
-            # owner on the card (success false, 200 so the card reads the
-            # error), never papered over with the environment.
-            return jsonify({
-                'success': False, 'key_name': key_name, 'stored': True,
-                'error': ("Saved on this computer, but agents cannot use it yet: "
-                          "this HART OS version cannot hold it for them. Update "
-                          "HART OS and enter it again."),
-            })
-
         if key_type != 'channel_secret':
-            # A key typed on this computer's card is kept by the desktop
-            # vault and never passes through HARTOS's store_credential, so
-            # HARTOS is told here, by name: whatever was set aside for want
-            # of this key (a voice whose repo refused or lacked it) is put
-            # back.  An older HART OS has nobody to tell.
-            try:
-                from hartos.ai_key_vault import announce_credential_stored
-            except ImportError:
-                pass
-            else:
-                announce_credential_stored(key_name)
+            body, status = store_tool_key(key_name, value)
+            return jsonify(body), status
 
+        if not channel_type:
+            return jsonify({'success': False, 'error': 'channel_type required for channel secrets'}), 400
+        vault = AIKeyVault.get_instance()
+        vault.set_channel_secret(channel_type, key_name, value)
+        vault.export_to_env()
         return jsonify({'success': True, 'key_name': key_name, 'stored': True})
     except Exception as e:
         logger.error(f'Vault store error: {e}')
@@ -5156,6 +5189,26 @@ def hart_seal():
             return jsonify({'error': 'No user_id'}), 400
 
         data = request.get_json(silent=True) or {}
+        # The ceremony is where the person picks a language on purpose, so the
+        # pick is written whether or not the name seals: a re-run with a new
+        # name answers 409 (seal_name case (a)), and a first-run seal can fail
+        # too (rv_langcode F2).  Written unmarked, so speech is heard in it and
+        # the page's own saved language (/api/ai/bootstrap, from_client) never
+        # replaces it.  Only a body that carries one; no 'en' default.
+        #
+        # ONE writer for hart_language.json: core.user_lang.set_preferred_lang
+        # (validates against SUPPORTED_LANG_DICT, writes atomically, fires
+        # on_lang_change, whose subscriber frees the 0.8B draft for a non-Latin
+        # script).  Its own try/except: the enclosing handler maps ImportError
+        # to a 501, which would fail the seal over a language hint.
+        if data.get('language'):
+            try:
+                from core.user_lang import set_preferred_lang
+                set_preferred_lang(data['language'])
+            except Exception:
+                logger.warning("HART seal: language persist failed; the seal "
+                               "goes on, only the device language is not kept",
+                               exc_info=True)
         name = data.get('name', '').lower().strip()
         if not name:
             return jsonify({'error': 'No name provided'}), 400
@@ -5173,31 +5226,6 @@ def hart_seal():
 
         if success:
             remove_session(user_id)
-            # Persist language preference for auto-bootstrap on next startup.
-            #
-            # ONE writer for hart_language.json: core.user_lang.
-            # set_preferred_lang.  It validates against
-            # SUPPORTED_LANG_DICT, writes atomically (tmp + fsync +
-            # os.replace), and fires the on_lang_change bus.  This was an
-            # inline open(..., 'w') that did none of the three — and the
-            # bus mattered most here, because the HART ceremony is the
-            # FIRST time a user ever picks a language, yet it was the one
-            # transition that notified nobody.  Its only subscriber,
-            # model_lifecycle._evict_draft_on_non_latin_switch, frees the
-            # 0.8B draft's ~1.2GB when the choice is a non-Latin script so
-            # Indic Parler fits beside the main 4B on 8GB GPUs.
-            #
-            # Stays in its own try/except: the enclosing handler maps
-            # ImportError to a 501, which would report an
-            # already-sealed-forever name as a failure to the client.
-            try:
-                from core.user_lang import set_preferred_lang
-                set_preferred_lang(data.get('language', 'en'))
-            except Exception:
-                logger.warning(
-                    "HART seal: language persist failed for %s — the name "
-                    "IS sealed, only the next-boot language hint is lost",
-                    name, exc_info=True)
             return jsonify({'sealed': True, 'name': name, 'display': f'@{name}'})
         else:
             return jsonify({'sealed': False, 'error': 'Name unavailable or already sealed'}), 409
