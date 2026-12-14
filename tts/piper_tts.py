@@ -31,7 +31,10 @@ VOICE_PRESETS = {
         "sample_rate": 22050,
         "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx",
         "config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json",
-        "size_mb": 63
+        "size_mb": 63,
+        # A voice's gender, where it is known: voice_for_lang picks the
+        # avatar's (#123).  The voices without one have none recorded yet.
+        "gender": "female",
     },
     "en_US-lessac-medium": {
         "name": "Lessac (US English)",
@@ -40,7 +43,8 @@ VOICE_PRESETS = {
         "sample_rate": 22050,
         "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
         "config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
-        "size_mb": 63
+        "size_mb": 63,
+        "gender": "female",
     },
     "en_GB-alan-medium": {
         "name": "Alan (British English)",
@@ -49,7 +53,8 @@ VOICE_PRESETS = {
         "sample_rate": 22050,
         "url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/en_GB-alan-medium.onnx",
         "config_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/en_GB-alan-medium.onnx.json",
-        "size_mb": 63
+        "size_mb": 63,
+        "gender": "male",
     },
     "en_US-libritts-high": {
         "name": "LibriTTS (US English, High Quality)",
@@ -305,7 +310,7 @@ class PiperLangUnavailable(Exception):
     """Piper has no voice for the requested language."""
 
 
-def voice_for_lang(lang: str | None) -> str:
+def voice_for_lang(lang: str | None, gender: str | None = None) -> str:
     """Return the Piper voice_id for the given language code.
 
     Accepts BCP-47 ('ta-IN'), POSIX ('ta_IN') or bare ('ta') forms.
@@ -317,7 +322,22 @@ def voice_for_lang(lang: str | None) -> str:
     a non-English language; that produces "speaking Tamil with
     English voice" = silent/garbled audio (data-scientist cohort
     analysis 2026-04-15).
+
+    ``gender``: the avatar's ('female' | 'male').  When the language's
+    voice is known to be of the other gender and VOICE_PRESETS has one of
+    the same language of the avatar's, that one is returned (#123; owner
+    12-08: with no cloning, the voice keeps the agent's gender).  A
+    language with no such voice keeps its own.
     """
+    if gender:
+        voice = voice_for_lang(lang)
+        if VOICE_PRESETS.get(voice, {}).get('gender') not in (None, gender):
+            bare = VOICE_PRESETS[voice]['language'].split('_')[0]
+            for voice_id, preset in VOICE_PRESETS.items():
+                if (preset.get('gender') == gender
+                        and preset['language'].split('_')[0] == bare):
+                    return voice_id
+        return voice
     if not lang:
         return DEFAULT_VOICE
     normalized = lang.replace('-', '_')

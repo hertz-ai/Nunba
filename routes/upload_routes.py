@@ -92,7 +92,7 @@ def _save_file(file_obj, dest_dir):
 
 
 def _without_background(path, name):
-    """The avatar just saved at ``path`` with its background cut away onto plain white, by
+    """The avatar just saved at ``path`` with its background cut away and left transparent, by
     HARTOS's model (integrations/vision/bg_remove: U^2-Net human seg from MakeItTalk's
     backgroundremover, the owner's pick of its models, set up on need by model setup).  Owner
     2026-12-02: "the avatr upload is not doing BG removal?"  The photo as sent stays beside its
@@ -131,6 +131,7 @@ def _learn_avatar_gender(path, avatar_id):
     stored on the row; anything else leaves it NULL, which every reader takes as no preference.  Then
     HARTOS's remembered lookup of the avatar is dropped, so the next reply reads it.  Runs on a
     background thread after the upload has answered; never raises."""
+    _GENDER_ASKED.add(avatar_id)
     try:
         answer = _describe_image_via_llm(str(path), AVATAR_GENDER_PROMPT, cache=False)
         if not answer:
@@ -148,6 +149,30 @@ def _learn_avatar_gender(path, avatar_id):
         logger.warning(f"Avatar {avatar_id}: its face's gender was not learned", exc_info=True)
 
 
+#: The avatars whose face was asked its gender in this run (#182): by their upload, or when a
+#: reply read one made before #128.  A face the model could not read is not asked again at every
+#: lookup (HARTOS reads an avatar again every LOOKUP_TTL_S).
+_GENDER_ASKED = set()
+
+
+def learn_an_older_avatars_gender(avatar_id, image_url):
+    """An avatar made before #128 has no gender on its row (#182): when it is read, its face is
+    asked the upload's one question, on the upload's background thread, once per run.  Only an
+    image stored on this node is asked (resolve_uploaded_image); central's avatars keep theirs.
+    Never raises."""
+    if avatar_id in _GENDER_ASKED:
+        return
+    _GENDER_ASKED.add(avatar_id)
+    try:
+        from integrations.vision.image_describe import resolve_uploaded_image
+        path = resolve_uploaded_image(image_url, UPLOAD_DIR)
+    except Exception as e:
+        logger.debug(f"Avatar {avatar_id}: no stored image to ask its gender of ({e})")
+        return
+    threading.Thread(target=_learn_avatar_gender, args=(path, avatar_id),
+                     daemon=True, name='avatar-gender').start()
+
+
 def _bounded_avatar(path, name):
     """The avatar just saved at ``path``, small enough for one device-link reply: a phone loads
     the portrait over its link to this desktop, which carries at most MAX_BODY_BYTES a reply
@@ -155,9 +180,10 @@ def _bounded_avatar(path, name):
     never reached the tablet, which showed the stock face.  A file over that is re-encoded by
     HARTOS's one shrink step for an image its producer did not size (frame_store.shrink_frame:
     a JPEG, never enlarged, a decompression bomb refused) at the largest size that fits: its
-    own size first, then half, and so on.  Returns (path, name) of what is stored.  A file that
-    fits, one with transparency (a JPEG would flatten it), and bytes that are no image are kept
-    as sent."""
+    own size first, then half, and so on.  One with transparency (an avatar cut out of its
+    background keeps it, bg_remove) is shrunk the same way into a PNG that keeps it, since a
+    JPEG would turn its clear pixels black.  Returns (path, name) of what is stored.  A file
+    that fits, and bytes that are no image, are kept as sent."""
     try:
         from integrations.mobile_adapter.adapter import MAX_BODY_BYTES
         if path.stat().st_size <= MAX_BODY_BYTES:
@@ -165,15 +191,11 @@ def _bounded_avatar(path, name):
         from PIL import Image
         with Image.open(path) as img:
             side = max(img.size)
-            if img.mode in ('RGBA', 'LA', 'PA') or 'transparency' in img.info:
-                logger.warning(f"Avatar {name} kept as sent: it has transparency, and a phone "
-                               f"cannot load it over its link ({path.stat().st_size} bytes)")
-                return path, name
         from integrations.vision.frame_store import shrink_frame
         sent = path.read_bytes()
         small = None
         while side >= 1:
-            small = shrink_frame(sent, max_side=side)
+            small = shrink_frame(sent, max_side=side, keep_alpha=True)
             if small is None or len(small) <= MAX_BODY_BYTES:
                 break
             side //= 2
@@ -182,7 +204,7 @@ def _bounded_avatar(path, name):
         return path, name
     if not small or len(small) > MAX_BODY_BYTES:
         return path, name
-    bounded_name = f"{Path(name).stem}.jpg"
+    bounded_name = f"{Path(name).stem}{'.png' if small[:8] == b'\x89PNG\r\n\x1a\n' else '.jpg'}"
     bounded = path.with_name(bounded_name)
     bounded.write_bytes(small)
     if bounded != path:
@@ -349,13 +371,14 @@ def upload_file():
 def upload_image():
     """Agent avatar upload (replaces MakeItTalk /upload_image/).
 
-    Accepts multipart form: image, user_id, name, request_id, prompt_id.
+    Accepts multipart form: image, user_id, name, request_id, prompt_id, remove_bg.
     Saves the image and records it as a teacher avatar in this node's DB
     (routes/db_routes.py), as MakeItTalk records it in central's.  The reply
     carries its teacher_avatar_id, the id a chat names to speak as this
     avatar; its voice is the recording uploaded with the same request_id.
-    As MakeItTalk does, the background is cut away first (_without_background);
-    toonify is a no-op locally (would need a separate model).
+    As MakeItTalk does, the background is cut away first (_without_background),
+    unless the form's remove_bg is 'false' (#201); toonify is a no-op locally
+    (would need a separate model).
     """
     image_file = request.files.get('image')
     if not image_file:
@@ -368,7 +391,11 @@ def upload_image():
     request_id = request.form.get('request_id', '')
 
     saved_path, name, _ = _save_file(image_file, AVATAR_DIR)
-    saved_path, name = _without_background(saved_path, name)
+    # #201, owner 2026-12-08: "bacground removal shd be made optional in avatar upload".  Each
+    # client's form sends remove_bg (MakeItTalk's name for the same choice); one that sends none
+    # keeps the cut.  The size bound and the face's gender (#128) run either way.
+    if request.form.get('remove_bg', 'true').strip().lower() != 'false':
+        saved_path, name = _without_background(saved_path, name)
     saved_path, name = _bounded_avatar(saved_path, name)
     logger.info(f"upload_image (avatar): {name} for user {user_id}")
 
@@ -398,6 +425,41 @@ def upload_image():
     })
 
 
+#: The longest a recording's conversion to WAV may take (a voice signature is seconds long).
+VOICE_WAV_TIMEOUT_S = 60
+#: The WAV copy's sample rate: MakeItTalk's own (main_end2end.py: -ar 16000).  A phone records
+#: AMR-NB at 8 kHz, and CosyVoice3 refuses a reference under 16 kHz (file_utils.load_wav asserts
+#: sample_rate >= 16000), so an 8 kHz copy left the agent without its voice (review of #169, R2-1).
+VOICE_WAV_RATE = 16000
+
+
+def _voice_as_wav(saved_path):
+    """The recording as a WAV, which every cloning engine reads: ``saved_path`` itself when it is
+    one, else a mono 16-bit PCM copy at VOICE_WAV_RATE beside it, made with HARTOS's one ffmpeg
+    (core.media_bin), as central's MakeItTalk converts a non-WAV recording before it records it.
+    The upload as sent stays beside its copy.  None when no copy could be made, said with the
+    traceback: the caller then records the upload as sent, as before."""
+    path = Path(saved_path)
+    if path.suffix.lower() == '.wav':
+        return path
+    wav = path.with_suffix('.wav')
+    try:
+        from core import media_bin
+        result = media_bin.run_ffmpeg(
+            ['-nostdin', '-y', '-i', str(path), '-ac', '1', '-ar', str(VOICE_WAV_RATE),
+             '-c:a', 'pcm_s16le', str(wav)],
+            timeout_s=VOICE_WAV_TIMEOUT_S)
+        if result.returncode == 0 and not result.timed_out and wav.is_file() \
+                and wav.stat().st_size > 44:  # more than a WAV header
+            return wav
+        raise RuntimeError(f"ffmpeg exit {result.returncode}, timed out {result.timed_out}: "
+                           f"{(result.stderr or '')[-400:]}")
+    except Exception:
+        logger.warning(f"upload_audio: {path.name} could not be made a WAV; it is recorded as "
+                       "sent, which a cloning voice may not read", exc_info=True)
+        return None
+
+
 @upload_bp.route('/upload/audio', methods=['POST'])
 def upload_audio():
     """Agent voice signature upload (replaces MakeItTalk /upload_audio).
@@ -405,9 +467,10 @@ def upload_audio():
     Accepts multipart form: audio, user_id, request_id.
     Saves the recording and records it as a voice sample in this node's DB
     (routes/db_routes.py): the avatar uploaded with the same request_id then
-    speaks with it, through a cloning TTS engine.  Stored as uploaded:
-    MakeItTalk converts a non-wav recording to wav with ffmpeg, which this
-    node does not do yet (Android's AMR recordings go to central, not here).
+    speaks with it, through a cloning TTS engine.  A recording that is not a
+    WAV (Android records AMR in 3GP) is recorded as its WAV copy, which the
+    cloning engines read, as MakeItTalk converts before it records
+    (_voice_as_wav; #169: the phone's voice step now comes here when linked).
     """
     audio_file = request.files.get('audio')
     if not audio_file:
@@ -420,6 +483,9 @@ def upload_audio():
 
     saved_path, name, _ = _save_file(audio_file, AUDIO_DIR)
     logger.info(f"upload_audio (voice sig): {name} for user {user_id}")
+    wav = _voice_as_wav(saved_path)
+    if wav is not None:
+        name = wav.name
 
     audio_url = f"/uploads/audio/{name}"
     try:

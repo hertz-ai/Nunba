@@ -39,32 +39,20 @@ if PROJECT_ROOT not in sys.path:
 # Fixtures
 # ────────────────────────────────────────────────────────────────────────
 
-def _reset_optional_import_registry():
-    """Drop the module-global _LOADED + _DEGRADED dicts so each test
-    exercises the resolver fresh."""
-    try:
-        from core.optional_import import _DEGRADED, _LOADED
-        _LOADED.clear()
-        _DEGRADED.clear()
-    except ImportError:
-        pass
-
-
 @pytest.fixture
-def app_client():
+def app_client(fresh_optional_imports):
     """Flask test client for main.app.
 
     Runs with the optional_import registry reset so each test's
     sys.modules injections are seen for the FIRST time by
     optional_import (successful imports are cached; we need the test
-    to exercise the lookup, not the cache).
+    to exercise the lookup, not the cache): tests/conftest.py
+    fresh_optional_imports.
     """
-    _reset_optional_import_registry()
     from main import app
     app.config['TESTING'] = True
     with app.test_client() as client:
         yield client
-    _reset_optional_import_registry()
 
 
 @pytest.fixture
@@ -156,13 +144,15 @@ class TestHelperResolvers:
         assert err is None
         assert mod is fake_registry_module
 
-    def test_providers_registry_returns_503_when_missing(self):
+    def test_providers_registry_returns_503_when_missing(self, fresh_optional_imports):
         # Ensure the module is NOT in sys.modules so optional_import
         # truly fails; also clear its _LOADED cache.
         sys.modules.pop('integrations.providers.registry', None)
-        _reset_optional_import_registry()
-        with patch('importlib.import_module', side_effect=ImportError('forced')):
-            from main import _providers_registry
+        fresh_optional_imports()
+        from main import _providers_registry, app
+        # jsonify builds the 503 reply, so the call needs the app's context.
+        with app.app_context(), \
+                patch('importlib.import_module', side_effect=ImportError('forced')):
             mod, err = _providers_registry()
         assert mod is None
         resp, status = err
@@ -182,11 +172,13 @@ class TestHelperResolvers:
         assert err is None
         assert mod is fake_matrix_module
 
-    def test_providers_matrix_503_uses_efficiency_matrix_message(self):
+    def test_providers_matrix_503_uses_efficiency_matrix_message(self, fresh_optional_imports):
         sys.modules.pop('integrations.providers.efficiency_matrix', None)
-        _reset_optional_import_registry()
-        with patch('importlib.import_module', side_effect=ImportError('forced')):
-            from main import _providers_matrix
+        fresh_optional_imports()
+        from main import _providers_matrix, app
+        # jsonify builds the 503 reply, so the call needs the app's context.
+        with app.app_context(), \
+                patch('importlib.import_module', side_effect=ImportError('forced')):
             mod, err = _providers_matrix()
         assert mod is None
         resp, status = err
@@ -199,11 +191,13 @@ class TestHelperResolvers:
         assert err is None
         assert mod is fake_wamp_module
 
-    def test_wamp_mod_503_message(self):
+    def test_wamp_mod_503_message(self, fresh_optional_imports):
         sys.modules.pop('wamp_router', None)
-        _reset_optional_import_registry()
-        with patch('importlib.import_module', side_effect=ImportError('forced')):
-            from main import _wamp_mod
+        fresh_optional_imports()
+        from main import _wamp_mod, app
+        # jsonify builds the 503 reply, so the call needs the app's context.
+        with app.app_context(), \
+                patch('importlib.import_module', side_effect=ImportError('forced')):
             mod, err = _wamp_mod()
         assert mod is None
         resp, status = err
@@ -248,9 +242,9 @@ class TestAdminProvidersList:
         resp = app_client.get('/api/admin/providers?type=affiliate')
         assert [p['id'] for p in resp.get_json()['providers']] == ['p2']
 
-    def test_list_503_when_registry_unavailable(self, app_client):
+    def test_list_503_when_registry_unavailable(self, app_client, fresh_optional_imports):
         sys.modules.pop('integrations.providers.registry', None)
-        _reset_optional_import_registry()
+        fresh_optional_imports()
         with patch('importlib.import_module', side_effect=ImportError('no mod')):
             resp = app_client.get('/api/admin/providers')
         assert resp.status_code == 503
@@ -279,17 +273,10 @@ class TestAdminProvidersGet:
 
 
 class TestAdminProvidersApiKey:
-    def test_set_api_key_success(self, app_client, fake_registry_module):
-        reg = MagicMock()
-        reg.set_api_key.return_value = True
-        fake_registry_module.get_registry.return_value = reg
-        resp = app_client.post(
-            '/api/admin/providers/openai/api-key',
-            json={'api_key': 'sk-test'},
-        )
-        assert resp.status_code == 200
-        assert resp.get_json()['success'] is True
-        reg.set_api_key.assert_called_once_with('openai', 'sk-test')
+    # What a set or removed key does (kept by the desktop vault, held by
+    # HARTOS, there after a restart, gone at once after DELETE) is pinned
+    # through the real registry and both vaults in
+    # tests/test_a_providers_page_key_is_kept.py.
 
     def test_set_api_key_missing_body_400(self, app_client, fake_registry_module):
         fake_registry_module.get_registry.return_value = MagicMock()
@@ -302,24 +289,13 @@ class TestAdminProvidersApiKey:
 
     def test_set_api_key_unknown_provider_404(self, app_client, fake_registry_module):
         reg = MagicMock()
-        reg.set_api_key.return_value = False
+        reg.get.return_value = None
         fake_registry_module.get_registry.return_value = reg
         resp = app_client.post(
             '/api/admin/providers/unknown/api-key',
             json={'api_key': 'sk-test'},
         )
         assert resp.status_code == 404
-
-    def test_remove_api_key(self, app_client, fake_registry_module, monkeypatch):
-        reg = MagicMock()
-        p = _FakeProvider(id='openai', env_key='OPENAI_API_KEY', api_key_set=True)
-        reg.get.return_value = p
-        fake_registry_module.get_registry.return_value = reg
-        monkeypatch.setenv('OPENAI_API_KEY', 'sk-existing')
-        resp = app_client.delete('/api/admin/providers/openai/api-key')
-        assert resp.status_code == 200
-        assert 'OPENAI_API_KEY' not in os.environ
-        reg.save.assert_called_once()
 
     def test_remove_api_key_unknown_provider_404(self, app_client, fake_registry_module):
         reg = MagicMock()
@@ -434,7 +410,7 @@ class TestAdminProvidersCapabilities:
 
 
 # ────────────────────────────────────────────────────────────────────────
-# /api/wamp/* + /crossbar HTTP bridge
+# /api/wamp/* + /publish HTTP bridge
 # ────────────────────────────────────────────────────────────────────────
 
 class TestWampEndpoints:
@@ -445,9 +421,9 @@ class TestWampEndpoints:
         assert resp.status_code == 200
         assert resp.get_json() == {'running': True, 'subscribers': 3}
 
-    def test_status_module_missing_preserves_response_shape(self, app_client):
+    def test_status_module_missing_preserves_response_shape(self, app_client, fresh_optional_imports):
         sys.modules.pop('wamp_router', None)
-        _reset_optional_import_registry()
+        fresh_optional_imports()
         with patch('importlib.import_module', side_effect=ImportError('no mod')):
             resp = app_client.get('/api/wamp/status')
         assert resp.status_code == 503
@@ -461,11 +437,11 @@ class TestWampEndpoints:
         assert resp.status_code == 200
         assert resp.get_json() == {'ticket': 'sekret'}
 
-    def test_ticket_module_missing_returns_empty_ticket(self, app_client):
+    def test_ticket_module_missing_returns_empty_ticket(self, app_client, fresh_optional_imports):
         # Ticket endpoint's contract is {ticket: ''} on unavailability —
         # frontend falls back to LAN mode w/o auth.
         sys.modules.pop('wamp_router', None)
-        _reset_optional_import_registry()
+        fresh_optional_imports()
         with patch('importlib.import_module', side_effect=ImportError('no mod')):
             resp = app_client.get('/api/wamp/ticket')
         assert resp.status_code == 200
@@ -473,12 +449,13 @@ class TestWampEndpoints:
 
 
 class TestCrossbarHttpBridge:
-    """The /crossbar HTTP → WAMP publish bridge used by legacy clients."""
+    """The /publish HTTP → WAMP publish bridge (crossbarhttp3-compatible)
+    used by legacy clients."""
 
     def test_publish_topic_forwards_to_wamp(self, app_client, fake_wamp_module):
         fake_wamp_module.is_running.return_value = True
         resp = app_client.post(
-            '/crossbar',
+            '/publish',
             json={'topic': 'com.hertzai.test', 'args': [1, 2], 'kwargs': {'k': 'v'}},
         )
         assert resp.status_code == 200
@@ -490,7 +467,7 @@ class TestCrossbarHttpBridge:
     def test_publish_not_running_returns_503(self, app_client, fake_wamp_module):
         fake_wamp_module.is_running.return_value = False
         resp = app_client.post(
-            '/crossbar',
+            '/publish',
             json={'topic': 'com.hertzai.test'},
         )
         assert resp.status_code == 503
@@ -498,7 +475,7 @@ class TestCrossbarHttpBridge:
 
     def test_publish_missing_topic_400(self, app_client, fake_wamp_module):
         fake_wamp_module.is_running.return_value = True
-        resp = app_client.post('/crossbar', json={'args': [1]})
+        resp = app_client.post('/publish', json={'args': [1]})
         assert resp.status_code == 400
         assert resp.get_json()['error'] == 'Missing topic'
 
@@ -507,17 +484,17 @@ class TestCrossbarHttpBridge:
         # bridge unwraps it so subscribers see the original structure.
         fake_wamp_module.is_running.return_value = True
         resp = app_client.post(
-            '/crossbar',
+            '/publish',
             json={'topic': 'com.hertzai.test', 'args': _flask_json.dumps({'wrapped': True})},
         )
         assert resp.status_code == 200
         args_called = fake_wamp_module.publish_local.call_args[0][1]
         assert args_called == [{'wrapped': True}]
 
-    def test_publish_module_missing_returns_503(self, app_client):
+    def test_publish_module_missing_returns_503(self, app_client, fresh_optional_imports):
         sys.modules.pop('wamp_router', None)
-        _reset_optional_import_registry()
+        fresh_optional_imports()
         with patch('importlib.import_module', side_effect=ImportError('no mod')):
-            resp = app_client.post('/crossbar', json={'topic': 'x'})
+            resp = app_client.post('/publish', json={'topic': 'x'})
         assert resp.status_code == 503
         assert resp.get_json()['error'] == 'WAMP router not available'

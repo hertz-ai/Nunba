@@ -16,6 +16,8 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
@@ -263,3 +265,84 @@ class TestStartBootstrap:
         # Reset
         with _lock:
             _state.phase = 'idle'
+
+    # Owner 2026-12-08 ~20:05 IST, "browser language isn't a speech pref" (review
+    # rv_langc B1): the desktop page POSTs its saved language (localStorage
+    # hart_language) to /api/ai/bootstrap on every load.  It is the client's, so
+    # it only fills an empty device file, and speech is not heard in it.
+
+    @staticmethod
+    def _device(monkeypatch, tmp_path):
+        """core.user_lang on a device file in tmp_path, nothing else set."""
+        from core import user_lang
+        monkeypatch.setattr(user_lang, '_HART_LANG_PATH', str(tmp_path / 'hart_language.json'))
+        monkeypatch.setattr(user_lang, '_legacy_checked', True)
+        monkeypatch.setitem(user_lang._cache, 'value', None)
+        monkeypatch.setitem(user_lang._cache, 'mtime', 0)
+        monkeypatch.delenv('HART_USER_LANGUAGE', raising=False)
+        monkeypatch.setattr(user_lang, '_load_from_node_identity', lambda: None)
+        monkeypatch.setattr(user_lang, '_fire_listeners', lambda old, new: None)
+        return user_lang
+
+    @staticmethod
+    def _start(language):
+        import models.language_bootstrap as lb
+        with lb._lock:
+            lb._state.phase = 'idle'
+        with patch('models.language_bootstrap.threading.Thread') as mock_thread:
+            mock_thread.return_value = MagicMock()
+            lb.start_bootstrap(language)
+        with lb._lock:  # start_bootstrap put a new state in place
+            lb._state.phase = 'idle'
+
+    def test_the_pages_language_never_replaces_a_device_language(self, monkeypatch, tmp_path):
+        user_lang = self._device(monkeypatch, tmp_path)
+        user_lang.set_preferred_lang('ta')
+        self._start('hi')
+        assert user_lang.get_preferred_lang() == 'ta'
+
+    def test_the_pages_language_fills_an_empty_device_but_is_not_heard(self, monkeypatch, tmp_path):
+        user_lang = self._device(monkeypatch, tmp_path)
+        self._start('hi')
+        assert user_lang.get_preferred_lang() == 'hi'
+        assert user_lang.stt_languages('u1', None) == ['en']
+
+    # The seal is where the person picks a language on purpose, so it writes the
+    # pick unmarked whether or not the name seals (rv_langcode F2): re-running
+    # the ceremony with a new name answers 409 (seal_name case (a)), and a
+    # first-run seal can fail too.  The page's own language never replaces it
+    # (the test above); together they are the rule.
+
+    @staticmethod
+    def _seal(monkeypatch, body, sealed):
+        """POST /api/hart/seal's handler with the name registry's answer stubbed."""
+        from flask import Flask
+        from hartos import hart_onboarding
+        import routes.chatbot_routes as cr
+        monkeypatch.setattr(hart_onboarding.HARTNameRegistry, 'seal_name',
+                            staticmethod(lambda **kw: sealed))
+        monkeypatch.setattr(hart_onboarding, 'remove_session', lambda user_id: None)
+        with Flask(__name__).test_request_context(
+                '/api/hart/seal', method='POST', json={'user_id': 'u1', 'name': 'ava', **body}):
+            resp = cr.hart_seal()
+        return resp[1] if isinstance(resp, tuple) else resp.status_code
+
+    @pytest.mark.parametrize('sealed, status', [(True, 200), (False, 409)])
+    def test_the_seal_writes_the_chosen_language_unmarked(self, monkeypatch, tmp_path, sealed, status):
+        user_lang = self._device(monkeypatch, tmp_path)
+        user_lang.set_preferred_lang('ta')
+        assert self._seal(monkeypatch, {'language': 'hi'}, sealed) == status
+        assert user_lang.get_preferred_lang() == 'hi'
+        assert user_lang.stt_languages('u1', None) == ['hi', 'en']
+
+    def test_a_failed_first_seal_hears_the_language_the_page_filled(self, monkeypatch, tmp_path):
+        user_lang = self._device(monkeypatch, tmp_path)
+        self._start('hi')
+        assert self._seal(monkeypatch, {'language': 'hi'}, False) == 409
+        assert user_lang.stt_languages('u1', None) == ['hi', 'en']
+
+    def test_a_seal_with_no_language_writes_none(self, monkeypatch, tmp_path):
+        user_lang = self._device(monkeypatch, tmp_path)
+        user_lang.set_preferred_lang('ta')
+        assert self._seal(monkeypatch, {}, True) == 200
+        assert user_lang.get_preferred_lang() == 'ta'
