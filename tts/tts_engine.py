@@ -3421,7 +3421,9 @@ class TTSEngine:
         loading it unloads nothing; a voice with no GPU need always fits.  Asked
         before _can_run_backend, whose VRAM step asks for a swap when it does not."""
         tool_name = self._get_vram_tool_name(backend)
-        if not tool_name:
+        # A voice on audio.cpp runs on the CPU: it has no GPU need either
+        # (rv_4f30 B-F1: its first check never ran on a full card or no GPU).
+        if not tool_name or _speaks_through_audio_cpp(backend):
             return True
         try:
             from integrations.service_tools.vram_manager import vram_manager
@@ -4308,9 +4310,11 @@ class TTSEngine:
         Then the active engine goes, and with it every other loaded engine
         that has a budget: after an English line the active engine is
         Piper while a GPU engine sits idle.  Switching to an engine with
-        none (Piper) unloads nothing, so switching back costs no reload."""
+        none (Piper), or one that speaks through audio.cpp on the CPU, unloads
+        nothing and books nothing, so switching back costs no reload."""
         active = self._active_backend
-        needs_gpu = self._get_vram_tool_name(new_backend) is not None
+        needs_gpu = (self._get_vram_tool_name(new_backend) is not None
+                     and not _speaks_through_audio_cpp(new_backend))
         # A copy: a synth thread can add a fallback engine to _backends
         # while this switch runs on its own thread (review of 3ebaee4f).
         to_unload = [b for b in list(self._backends) if needs_gpu and b != new_backend
@@ -4334,7 +4338,7 @@ class TTSEngine:
 
         self._active_backend = new_backend
         # Allocate VRAM for new backend
-        if hasattr(self, '_vram_manager') and self._vram_manager:
+        if needs_gpu and hasattr(self, '_vram_manager') and self._vram_manager:
             tool_name = self._get_vram_tool_name(new_backend)
             if tool_name:
                 self._vram_manager.allocate(tool_name)
