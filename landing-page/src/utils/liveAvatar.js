@@ -205,6 +205,11 @@ export function startLiveAvatar({streamUrl, seconds}) {
         } else if (!v.paused && ahead < 0.04 && !streamDone) {
           allowPlay = false;
           v.pause();
+        } else if (v.paused && streamDone) {
+          // Paused at the end of what came, and then its stream closed: nothing is left to
+          // play, and a paused element never fires 'ended'.  Live 12-08 19:53:51 (#382) the
+          // reply never ended and the page kept the mic deaf until a reload.
+          fail();
         }
       }, 100);
 

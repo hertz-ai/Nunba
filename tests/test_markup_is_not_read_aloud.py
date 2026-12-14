@@ -30,19 +30,14 @@ import routes.chatbot_routes as cr  # noqa: E402
 def _own_cache_and_no_model(tmp_path, monkeypatch):
     monkeypatch.setenv('HEVOLVE_CACHE_DIR', str(tmp_path / 'norm'))
     monkeypatch.setattr(tn, '_llm_normalize', lambda *a, **k: None)
-    # No engine has set a voice aside.  /tts/synthesize answers a missing
-    # file with 503 "No voice available" when the engine says voices were
-    # kept out (why_no_voice reads tts.tts_engine._engine), and with 500
-    # "Synthesis failed" otherwise.  An engine left by an earlier test file
-    # turned this file's 500 into 503 in the full run on CI (all three OSes,
-    # the #92 run), while the file alone passed.
-    import tts.tts_engine as te
-    monkeypatch.setattr(te, '_engine', None)
 
 
 @pytest.fixture
 def spoken(monkeypatch):
-    """What the engine was asked to say, in order."""
+    """What the engine was asked to say, in order.  The stand-in makes no
+    file and sets no voice aside: the process's real engine, when an
+    earlier test made one, has no say in why there is no audio (its
+    set-aside voices turned the 500 into a 503 in CI run 47710153497)."""
     said = []
 
     def _synthesize_text(text, voice=None, speed=1.0, output_path=None,
@@ -52,6 +47,7 @@ def spoken(monkeypatch):
 
     monkeypatch.setattr(cr, 'TTS_AVAILABLE', True)
     monkeypatch.setattr(cr, 'synthesize_text', _synthesize_text, raising=False)
+    monkeypatch.setattr('tts.tts_engine.why_no_voice', lambda language: ([], ''))
     return said
 
 

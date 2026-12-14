@@ -145,7 +145,7 @@ def _pick_greeting(lang: str | None) -> tuple[str, str]:
     return GREETING_FALLBACK_LANG, GREETINGS[GREETING_FALLBACK_LANG]
 
 
-def _measure_duration(wav_path: str, n_bytes: int) -> float:
+def measure_duration(wav_path: str, n_bytes: int) -> float:
     """Return audio duration in seconds.
 
     Preferred path: ``soundfile`` gives us an accurate frames/rate
@@ -267,7 +267,7 @@ def measure_speech_cost(engine, backend: str, lang: str, phrase: str | None = No
             out = engine.measure_line(backend, text, path, language=lang)
             took = time.monotonic() - t0
             size = os.path.getsize(out) if out and os.path.exists(out) else 0
-            audio = _measure_duration(out, size) if size else 0.0
+            audio = measure_duration(out, size) if size else 0.0
             return (len(text), took, audio) if audio > 0 else None
         finally:
             for made in {path, out}:
@@ -456,7 +456,7 @@ def run_handshake(engine, backend: str,
         log.warning("handshake: post-verify synth failed: %s", e)
 
     n_bytes = os.path.getsize(tmp_path) if os.path.exists(tmp_path) else 0
-    duration_s = _measure_duration(tmp_path, n_bytes) if n_bytes else 0.0
+    duration_s = measure_duration(tmp_path, n_bytes) if n_bytes else 0.0
     ok = (n_bytes >= MIN_AUDIO_BYTES) and (duration_s >= MIN_DURATION_S)
 
     err = ""

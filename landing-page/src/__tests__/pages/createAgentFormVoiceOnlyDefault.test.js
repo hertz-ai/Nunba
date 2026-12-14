@@ -130,4 +130,31 @@ describe('CreateAgentForm (Nunba)', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(global.fetch).not.toHaveBeenCalled();
   });
+
+  // #201, owner 2026-12-08: "bacground removal shd be made optional in avatar upload i guess in
+  // all clients".  Ticked, as before; unticked, /upload/image keeps the face as sent (remove_bg).
+  it('a chosen face asks /upload/image to remove its background, as before', async () => {
+    const onSubmit = jest.fn();
+    const {container} = render(<CreateAgentForm onClose={() => {}} onSubmit={onSubmit} userId="u1" />);
+    expect(screen.queryByLabelText('Remove background')).toBeNull(); // only with a face
+    pickFace(container);
+    expect(screen.getByLabelText('Remove background').checked).toBe(true);
+    fill();
+    fireEvent.click(screen.getByText('Create Agent'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(global.fetch.mock.calls[0][1].body.get('remove_bg')).toBe('true');
+  });
+
+  it('untick "Remove background" and the face is uploaded to be kept as sent', async () => {
+    const onSubmit = jest.fn();
+    const {container} = render(<CreateAgentForm onClose={() => {}} onSubmit={onSubmit} userId="u1" />);
+    pickFace(container);
+    fireEvent.click(screen.getByLabelText('Remove background'));
+    fill();
+    fireEvent.click(screen.getByText('Create Agent'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(global.fetch.mock.calls.map(([url]) => url)).toEqual([UPLOAD_IMAGE_URL]);
+    expect(global.fetch.mock.calls[0][1].body.get('remove_bg')).toBe('false');
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({teacher_avatar_id: 1000000017});
+  });
 });

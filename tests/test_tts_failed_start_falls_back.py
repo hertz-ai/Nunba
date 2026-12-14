@@ -103,15 +103,9 @@ def engine(monkeypatch, tmp_path):
     if pkg:
         monkeypatch.setitem(mod.TTSEngine._import_check_cache, pkg, True)
     monkeypatch.setattr(mod.TTSEngine, '_vram_allows', lambda self, b: True)
-    monkeypatch.setattr(mod.TTSEngine, '_get_vram_tool_name',
-                        classmethod(lambda cls, b: None))
-    # No handshake verdict from another test.  The selector skips a voice
-    # whose every cached handshake failed (tts_handshake.is_known_failed),
-    # and that cache is the process's own: a failed mms_tts handshake left
-    # by an earlier test file made the selector pass Tamil to piper on CI
-    # ubuntu (the #92 run) while this file alone passed.
-    from tts import tts_handshake
-    monkeypatch.setattr(tts_handshake, '_cache', {})
+    # The real budget lookup; no GPU reading, so no voice is weighed against
+    # this PC's free VRAM.
+    monkeypatch.setattr(mod, '_free_vram_gb', lambda: None)
     return mod, eng, spoken, built, str(tmp_path / 'line.wav')
 
 
