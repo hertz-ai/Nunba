@@ -3,7 +3,7 @@
  * tests/journey/test_J22x-J26x.
  *
  *   J221 restore scope active_only
- *   J222 forget-me wipes guest_id
+ *   J222 forget-me refuses an unconfirmed wipe of guest_id
  *   J230 cloud sync cross-device
  *   J231 sync defaults off
  *   J240 admin provider surface
@@ -52,9 +52,11 @@ describe('J221-J231: restore + forget + cloud sync', () => {
     });
   });
 
-  it('J222: DELETE /api/guest-id wipes guest id', () => {
+  it('J222: DELETE /api/guest-id without confirm deletes nothing', () => {
     // main.py api_guest_id_delete refuses a DELETE without
-    // {"confirm": true} (400 confirm_required), on purpose.
+    // {"confirm": true} (400 confirm_required), on purpose.  The confirmed
+    // DELETE is not sent: it would delete guest_id.json on whatever server
+    // apiUrl names, by default the installed Nunba on a developer's PC.
     cy.request({
       method: 'DELETE',
       url: `${Cypress.env('apiUrl')}/api/guest-id`,
@@ -64,17 +66,6 @@ describe('J221-J231: restore + forget + cloud sync', () => {
       expect(r.status).to.be.oneOf([400, 401, 403]);
       if (r.status === 400) {
         expect(r.body).to.have.property('error', 'confirm_required');
-      }
-    });
-    cy.request({
-      method: 'DELETE',
-      url: `${Cypress.env('apiUrl')}/api/guest-id`,
-      body: {confirm: true},
-      failOnStatusCode: false,
-    }).then((r) => {
-      expect(r.status).to.be.oneOf([200, 204, 401, 403, 404, 500, 503]);
-      if (r.status === 200) {
-        expect(r.body).to.have.property('deleted', true);
       }
     });
   });
