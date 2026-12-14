@@ -59,6 +59,78 @@ def _private_tts_state_file(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# No test reads or writes the desktop vault of the home it runs in.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _private_desktop_vault(tmp_path, monkeypatch):
+    """Point the desktop vault's files (desktop/ai_key_vault.py: ai_keys.enc
+    and vault.salt under ~/.nunba, fixed when the module is imported) at this
+    test's tmp dir, and start the test with no vault object.
+
+    A test that stores a key through a real route (the Providers page POST,
+    journey J260) or saves a vault it built with patched paths
+    (test_desktop_module TestAIKeyVault._make_vault puts the paths back
+    before the vault saves) wrote the vault of whatever home the run had: on
+    the owner's own home that replaces the owner's keys.  The folder is made
+    only when a vault is.  HARTOS's vault, which holds in memory what the
+    desktop vault hands over, is a fresh one per test as well, so a key one
+    test typed (J260's dummy) is not another test's provider key.
+    tests/test_tests_never_touch_the_real_vault.py pins it.
+    """
+    try:
+        import desktop.ai_key_vault as vault
+    except ImportError:
+        return      # no vault module: no test can reach a vault either
+    folder = tmp_path / 'desktop_vault'
+    monkeypatch.setattr(vault, '_NUNBA_DIR', folder)
+    monkeypatch.setattr(vault, '_VAULT_PATH', folder / 'ai_keys.enc')
+    monkeypatch.setattr(vault, '_SALT_PATH', folder / 'vault.salt')
+    monkeypatch.setattr(vault.AIKeyVault, '_instance', None)
+    try:
+        import hartos.ai_key_vault as hartos_vault
+    except ImportError:
+        return
+    monkeypatch.setattr(hartos_vault.AIKeyVault, '_instance', None)
+    monkeypatch.setattr(hartos_vault, '_instance', None)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures a test asks for by name (none is autouse).
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fresh_optional_imports():
+    """HARTOS core.optional_import.reset_for_tests before and after the test,
+    so a module the test puts into sys.modules, or takes out, is looked up
+    rather than served from another test's cache (a registry one test
+    resolved stayed cached, and a later test that injected a fake got the
+    real one: rv_stepA finding 4).  Yields the same reset for a test that
+    changes sys.modules part-way.  With no HARTOS on the path there is no
+    registry to clear."""
+    try:
+        from core.optional_import import reset_for_tests
+    except ImportError:
+        def reset_for_tests():
+            return None
+    reset_for_tests()
+    yield reset_for_tests
+    reset_for_tests()
+
+
+@pytest.fixture
+def clean_auth_env(monkeypatch):
+    """routes.auth as a fresh desktop has it: no local API token and none
+    of the variables that let a request past the guard (NUNBA_CI,
+    TRUSTED_PROXY, HARTOS_TRUSTED_ORIGINS), for a test of who a route lets
+    in."""
+    import routes.auth as auth
+    monkeypatch.setattr(auth, 'API_TOKEN', '')
+    for var in ('NUNBA_CI', 'TRUSTED_PROXY', 'HARTOS_TRUSTED_ORIGINS'):
+        monkeypatch.delenv(var, raising=False)
+
+
+# ---------------------------------------------------------------------------
 # The owner's real Hugging Face cache is never a test's to read or clean.
 # ---------------------------------------------------------------------------
 
@@ -106,6 +178,50 @@ def _no_real_first_voice_check(monkeypatch):
     except Exception:
         pass
     yield
+
+
+def _speaker_stand_in(wav_path):
+    """Stands in for tts.tts_handshake._play_locally: keeps the file it was
+    asked to play and plays nothing."""
+    _speaker_stand_in.played.append(wav_path)
+
+
+_speaker_stand_in.played = []
+
+
+@pytest.fixture(autouse=True)
+def _no_real_speaker(request, monkeypatch):
+    """A test's handshake never plays the greeting on the machine's speaker.
+
+    A handshake that passes plays "Hey, I'm Nunba. Can you hear me?" on the
+    default output device (tts/tts_handshake.py _play_locally, sounddevice,
+    not blocking).  About 20 test files reach run_handshake and three
+    replaced the player, so on 10 Dec 2026 the owner heard the line stutter
+    on his speakers three times, once per Nunba TTS pytest run: each new
+    play cut the one before it.
+
+    The stand-in is put on the module and left there, not taken off when the
+    test ends: an install checks its voice on a background thread
+    (TTSEngine._bg_install) that can finish after its test, when a patch
+    undone at teardown would have given the real player back.  A test's own
+    monkeypatch of _play_locally still wins inside that test.  Yields the
+    list of files this test would have played.  A module that checks the
+    player itself, with sounddevice.play replaced by its own double, sets
+    REAL_SPEAKER_PATH = True (tests/journey/test_J212_real_engine_handshake.py).
+    tests/test_no_test_plays_on_the_real_speaker.py pins it.
+    """
+    try:
+        import tts.tts_handshake as hs
+    except Exception:
+        yield _speaker_stand_in.played      # no handshake module, no player
+        return
+    if hs._play_locally is not _speaker_stand_in:
+        _speaker_stand_in.real = hs._play_locally
+        hs._play_locally = _speaker_stand_in
+    del _speaker_stand_in.played[:]
+    if getattr(request.module, 'REAL_SPEAKER_PATH', False):
+        monkeypatch.setattr(hs, '_play_locally', _speaker_stand_in.real)
+    yield _speaker_stand_in.played
 
 
 @pytest.fixture(autouse=True)
@@ -193,6 +309,38 @@ def _private_weights_cache(tmp_path, monkeypatch):
         return real(model_id)
 
     monkeypatch.setattr(pi, '_hf_cache_model_dir', private)
+
+
+# ---------------------------------------------------------------------------
+# A test's chat turn is never answered from another test's run.
+# ---------------------------------------------------------------------------
+
+def _forget_chat_turns():
+    cr = sys.modules.get('routes.chatbot_routes')
+    lock = getattr(cr, '_RUNNING_TURNS_LOCK', None)
+    if lock is None:
+        return
+    with lock:
+        cr._RUNNING_TURNS.clear()
+        cr._FINISHED_TURNS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_chat_turn_from_another_test():
+    """Each test starts and ends with no chat turn running or answered.
+
+    /chat answers a turn whose (user_id, request_id) is still running, or
+    answered within the page's give-up window (180 s), from that run instead
+    of running it again (routes/chatbot_routes._chat_turn, a45e5451).  Tests
+    send fixed ids, so a test got an earlier test's reply and its own
+    stand-in for HARTOS was never called: CI run 47710153497 (Nunba
+    621236ec) failed 79 tests that way in test_reel_attachments_passthrough,
+    test_a_video_turn_shows_the_face_without_the_camera and
+    test_the_chat_reply_names_its_persona.
+    """
+    _forget_chat_turns()
+    yield
+    _forget_chat_turns()
 
 
 # ---------------------------------------------------------------------------

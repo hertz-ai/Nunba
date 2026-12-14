@@ -514,54 +514,58 @@ class TestNFTIdempotency(unittest.TestCase):
 # ═══════════════════════════════════════════════════════════════════════════
 
 class TestPopulateMediaGenNoDirectMutation(unittest.TestCase):
-    """Drift-guard: AST scan of populate_media_gen rejects direct
-    ``_existing.X = Y`` mutation of a ModelEntry attribute.
+    """Drift-guard: AST scan of populate_media_gen and the ACE-Step amend it
+    calls (_own_acestep_surface, also run by _enforce_nunba_business_rules)
+    rejects direct ``existing.X = Y`` mutation of a ModelEntry attribute.
 
     If this test fails, a commit reintroduced the pre-#330 parallel
     write path. Route the amendment through catalog.override() instead.
     """
 
-    def _get_function_ast(self):
+    def _function_ast(self, fn):
         import ast
         import inspect
+        return ast.parse(inspect.getsource(fn)).body[0]
 
+    def _amend_paths(self):
         from models import catalog as _mc
-        src = inspect.getsource(_mc.populate_media_gen)
-        return ast.parse(src).body[0]
+        return [self._function_ast(_mc.populate_media_gen),
+                self._function_ast(_mc._own_acestep_surface)]
 
     def test_no_direct_attribute_assignment_on_existing_entry(self):
         import ast
-        fn = self._get_function_ast()
 
         offenders = []
-        for node in ast.walk(fn):
-            if not isinstance(node, ast.Assign):
-                continue
-            for target in node.targets:
-                # Match `<name>.<attr> = <value>` where <name> looks like
-                # a ModelEntry handle returned by catalog.get().
-                if (isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id.lstrip('_').startswith('existing')):
-                    offenders.append(
-                        f"{target.value.id}.{target.attr} = ..."
-                        f" at line {getattr(node, 'lineno', '?')}",
-                    )
+        for fn in self._amend_paths():
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Assign):
+                    continue
+                for target in node.targets:
+                    # Match `<name>.<attr> = <value>` where <name> looks like
+                    # a ModelEntry handle returned by catalog.get().
+                    if (isinstance(target, ast.Attribute)
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id.lstrip('_').startswith('existing')):
+                        offenders.append(
+                            f"{fn.name}: {target.value.id}.{target.attr} = ..."
+                            f" at line {getattr(node, 'lineno', '?')}",
+                        )
 
         self.assertFalse(
             offenders,
             msg=(
-                "populate_media_gen must not mutate a returned ModelEntry "
+                "the ACE-Step amend must not mutate a returned ModelEntry "
                 "directly — use catalog.override() to preserve catalog "
                 f"lock + dirty-flag + log semantics.\nOffenders: {offenders}"
             ),
         )
 
     def test_calls_catalog_override(self):
-        """Positive assertion: the refactored path must invoke
-        catalog.override(...) at least once."""
+        """Positive assertion: the amend must invoke catalog.override(...)."""
         import ast
-        fn = self._get_function_ast()
+
+        from models import catalog as _mc
+        fn = self._function_ast(_mc._own_acestep_surface)
 
         found = False
         for node in ast.walk(fn):
@@ -573,7 +577,7 @@ class TestPopulateMediaGenNoDirectMutation(unittest.TestCase):
 
         self.assertTrue(
             found,
-            msg=("populate_media_gen is expected to call catalog.override() "
+            msg=("_own_acestep_surface is expected to call catalog.override() "
                  "for the HARTOS-registered audio_gen-acestep amendment"),
         )
 
@@ -620,6 +624,43 @@ class TestPopulateMediaGenOverrideBehavior(unittest.TestCase):
         self.assertIn('generative', entry.tags)
         # HARTOS's original tag must be preserved (merge, not replace).
         self.assertIn('audio_gen', entry.tags)
+        self.assertTrue(entry.supports_cpu)
+        self.assertEqual(entry.idle_timeout_s, 300)
+
+
+class TestAceStepSurfaceOnAFreshCatalogue(unittest.TestCase):
+    """A first run: Nunba's populators run, then HARTOS's built-ins.
+
+    HARTOS's audio_gen populator drops every audio_gen row that has no
+    capabilities (Nunba's own ACE-Step row has none), then media_agent
+    registers its narrower row.  get_catalog runs
+    _enforce_nunba_business_rules after every populate, so Nunba's surface
+    must land there.  CI run 47710153497 found HARTOS's row with none of it
+    (test_catalog_business_rules::test_ace_step_is_music).
+    """
+
+    def setUp(self):
+        self.catalog, self._tmp = _fresh_catalog()
+
+    def tearDown(self):
+        try:
+            os.unlink(self._tmp)
+        except Exception:
+            pass
+
+    def test_nunba_surface_lands_after_hartos_populators(self):
+        import models.catalog as _mc
+        self.catalog.register_populator('media_gen', populate_media_gen)
+        self.catalog.populate_from_subsystems()
+        # -1: this catalogue has not been through the rules, whatever mark
+        # an earlier catalogue left on the module.
+        with patch.object(_mc, '_business_rules_enforced_at', -1):
+            _mc._enforce_nunba_business_rules(self.catalog)
+
+        entry = self.catalog.get('audio_gen-acestep')
+        self.assertIsNotNone(entry)
+        self.assertIn('music', entry.tags)
+        self.assertIn('generative', entry.tags)
         self.assertTrue(entry.supports_cpu)
         self.assertEqual(entry.idle_timeout_s, 300)
 

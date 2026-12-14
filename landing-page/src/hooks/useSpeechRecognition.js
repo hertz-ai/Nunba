@@ -82,27 +82,6 @@ export function micOf(stream) {
   return {label: track.label || '', settings};
 }
 
-// How long a mic stays deaf after the agent's voice stops on the page, in
-// ms: the frame being captured as it stopped (frameSamples at sampleRate),
-// plus the latency the audio graph reports on the way out to the speakers
-// and on the way in from the microphone.  A latency the browser does not
-// report counts as nothing.  #289, live 2026-11-26 10:20:51: the frame being
-// captured as a 112 s reply ended went to the speech server, and Whisper
-// made 'Mm-hmm' of it for the parent's answer.
-export function agentVoiceTailMs({frameSamples, sampleRate, outputLatencyS, inputLatencyS} = {}) {
-  const ms = (s) => (Number.isFinite(s) && s > 0 ? s * 1000 : 0);
-  const frame = frameSamples > 0 && sampleRate > 0 ? (frameSamples / sampleRate) * 1000 : 0;
-  return frame + ms(outputLatencyS) + ms(inputLatencyS);
-}
-
-// Whether what a mic captures `now` may carry the agent's own voice: while
-// it plays on the page (`voiceOn`), and until `tailMs` after it stopped at
-// `voiceEndedAt` (ms on the clock `now` reads).  Such audio is never sent.
-export function hearsAgentVoice(voiceOn, voiceEndedAt, now, tailMs) {
-  if (voiceOn) return true;
-  return typeof voiceEndedAt === 'number' && now - voiceEndedAt < tailMs;
-}
-
 // How long a mic waits before each try to get its speech socket back.  After
 // the last one it gives up and says so.  Owner 2026-11-24: the chat mic's
 // socket died at 14:39, the button kept showing Stop, nothing reconnected, and

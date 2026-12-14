@@ -23,6 +23,8 @@ const CreateAgentForm = ({onClose, onSubmit, userId}) => {
   // as hevolve.ai's create form (Hevolve c6518da).
   const [withFace, setWithFace] = useState(false);
   const [cloneVoice, setCloneVoice] = useState(false);
+  // #201 (owner 2026-12-08): the face's background removal is a choice; ticked, as before.
+  const [removeBg, setRemoveBg] = useState(true);
   const imageInputRef = useRef(null);
   const audioInputRef = useRef(null);
 
@@ -58,6 +60,7 @@ const CreateAgentForm = ({onClose, onSubmit, userId}) => {
     formData.append('vtoonify', 'true');
     formData.append('request_id', requestId);
     formData.append('name', agentName);
+    formData.append('remove_bg', removeBg ? 'true' : 'false');
     const response = await fetch(UPLOAD_IMAGE_URL, {method: 'POST', body: formData});
     if (!response.ok) {
       throw new Error('Failed to upload image');
@@ -220,6 +223,15 @@ const CreateAgentForm = ({onClose, onSubmit, userId}) => {
                 className="hidden"
               />
             </div>
+            <label className="flex items-center text-white mt-2">
+              <input
+                type="checkbox"
+                checked={removeBg}
+                onChange={(e) => setRemoveBg(e.target.checked)}
+                className="w-4 h-4 mr-2 rounded bg-gray-700 border-gray-600"
+              />
+              Remove background
+            </label>
           </div>
           )}
 
