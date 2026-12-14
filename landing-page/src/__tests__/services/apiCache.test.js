@@ -38,6 +38,18 @@ describe('apiCache.buildKey', () => {
     expect(key).toMatch(/^[^:]+:GET:\/posts:/);
   });
 
+  // #254: a Hevolve (Kong) login is opaque, no dots.  Every cloud account
+  // got the same scope, so a second sign-in was served the first account's
+  // cached /auth/me and the Feed named the first account.
+  it('gives two opaque logins two scopes', () => {
+    localStorage.setItem('access_token', 'opaqueloginofaccountx0000000000a');
+    const keyX = apiCache.buildKey({method: 'get', url: '/auth/me'});
+    localStorage.setItem('access_token', 'opaqueloginofaccounty0000000000b');
+    const keyY = apiCache.buildKey({method: 'get', url: '/auth/me'});
+    expect(keyX).not.toMatch(/^anon:/);
+    expect(keyX).not.toEqual(keyY);
+  });
+
   it('uses pub prefix when _publicScope is true', () => {
     const key = apiCache.buildKey({
       method: 'get',

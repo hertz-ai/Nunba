@@ -16,14 +16,13 @@ allowed, would have reached HARTOS with no ask_id.
 import pytest
 from flask import Flask, g, jsonify, request
 
-import routes.auth as auth
 import routes.hartos_backend_adapter as adapter
 
 LAN = {'REMOTE_ADDR': '192.168.0.50'}
 
 
 @pytest.fixture
-def hartos(monkeypatch):
+def hartos(monkeypatch, clean_auth_env):
     """HARTOS's door stand-in: what its GET handler was given."""
     got = []
     fake = Flask('fake_hartos_approval')
@@ -36,9 +35,6 @@ def hartos(monkeypatch):
 
     monkeypatch.setattr(adapter, '_hevolve_app', fake)
     monkeypatch.setattr(adapter, '_hartos_backend_available', True)
-    monkeypatch.setattr(auth, 'API_TOKEN', '')
-    for var in ('NUNBA_CI', 'TRUSTED_PROXY', 'HARTOS_TRUSTED_ORIGINS'):
-        monkeypatch.delenv(var, raising=False)
     return got
 
 

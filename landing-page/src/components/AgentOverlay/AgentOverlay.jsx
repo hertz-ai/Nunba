@@ -2,7 +2,8 @@ import { API_BASE_URL } from '../../config/apiBase';
 import {
   CAMERA_CONSENT_TYPE, CONSENT_ANSWER_TYPES, FINGERPRINT_CAPTION, answerCoversAsk,
   askTitle, askerOf, asksForSecret, canDecline, consentAskText, declineLabel,
-  declineNote, deviceFingerprint, grantLabel, isPerRequester, secretName,
+  declineNote, deviceFingerprint, grantLabel, isPerRequester, neverAskAgainLabel,
+  secretName,
 } from '../../constants/consentAsks';
 import { NUNBA_CAMERA_CONSENT } from '../../constants/events';
 import { formatMoney } from '../../constants/liquidFragments';
@@ -43,14 +44,10 @@ const AUTO_DISMISS_MS = 15000;
 // file_request: an agent waits on her files (HARTOS person_ask), so the card
 // stays until it is answered here or anywhere else (ask.answered).
 const PERSIST_TYPES = new Set(['checkout', 'approval', 'form', 'meet_copilot', 'consent.request', 'qr_pair', 'file_request']);
-// "Later" on an agent's ask puts its card off on this surface for this long,
-// the period the phone's Later uses (Android PersonAskSurface.LATER_MS).
+// "Later" on an agent's ask puts it off on every surface for this long
+// (HARTOS person_ask.LATER_S, the same period; Android PersonAskSurface
+// .LATER_MS): this window brings it back by itself at the end too.
 export const ASK_LATER_MS = 5 * 60 * 1000;
-
-// The HARTOS shell's own HOME composition (LiquidUIService.compose_home ->
-// HartHome.compose).  The web app has no HOME to compose, so these are never a
-// card; they used to show their payload as raw JSON.
-const SHELL_HOME_TYPES = ['home_compose', 'home'];
 
 // The card's frosted surface is the ONE HART glass (src/theme/hartGlass,
 // mirroring HARTOS theme_service.py's emitted shell values), so an overlay
@@ -705,11 +702,36 @@ export function askBelongsInChat(card, chat) {
   return true;
 }
 
+/**
+ * Later on an ask, from this window: HARTOS puts it off on every surface
+ * (ask.later {ask_id, until} on her topic and SSE, and a data-only push to
+ * her phones) and sends it again everywhere when the period ends (owner
+ * 2026-12-10: "Later means at all places").  An agent's question goes by its
+ * ask_id (person_ask.later_ask, through the approval door); a consent ask by
+ * its row id, the note's request_id (consent_service.put_off_ask).  The ask
+ * stays open.  A refusal is only logged: the card is off this screen either
+ * way and comes back here by itself when the period ends.
+ */
+export function putOffEverywhere(card) {
+  if (!card) return Promise.resolve();
+  let send = null;
+  if (card.ask_id) {
+    send = () => postApproval({ ask_id: card.ask_id, later: true }).then((res) => {
+      if (!res.ok) console.warn(`ask ${card.ask_id}: the Later was refused (HTTP ${res.status})`);
+    });
+  } else if (card.type === 'consent.request' && card.request_id) {
+    send = () => consentApi.later({ request_id: card.request_id });
+  }
+  return send ? Promise.resolve().then(send)
+    .catch((err) => console.warn('the Later did not reach HARTOS', err))
+    : Promise.resolve();
+}
+
 // The person closed the ask's card here with its X (Dismiss): every surface
 // drops it.  The card goes from this screen whatever HARTOS answers (an ask
 // already answered or gone elsewhere is closed there too), so a refusal is
-// only logged.  "Later" is not this: it puts the card off on this surface
-// only (ASK_LATER_MS).
+// only logged.  "Later" is not this: it puts the ask off on every surface
+// and it comes back (putOffEverywhere).
 function dismissAsk(askId) {
   answeredHere.add(askId);
   dismissedHere.add(askId);
@@ -902,13 +924,11 @@ function ApprovalOverlay({ data, onDismiss, onAction, onLater, inChat }) {
   // MEANS: the game-sound card offers 'Keep it' / 'Compose another'.
   // Only approve | deny are answers /api/agent/approval records; HARTOS
   // refuses 'later' with 400, so on a plain approval the defer button closes
-  // the card and sends nothing, like "Not now" on the consent card (the
-  // producer asks again).  On an agent's ask it puts the card off on this
-  // surface only, for ASK_LATER_MS, as the phone's Later does: the ask stays
-  // open on her other surfaces and comes back here unless she answers or
-  // dismisses it meanwhile.  Only the X dismisses an ask everywhere.  (Owner
-  // 2026-11-04 had Later dismiss everywhere, 8d6bc928; the 11-23 review made
-  // it this surface's, as Android's.)
+  // the card and sends nothing (the producer asks again).  On an agent's ask
+  // it puts the ask off on every surface (onLater: AgentOverlay.putOff,
+  // putOffEverywhere; owner 2026-12-10 "Later means at all places"): it stays
+  // open and comes back everywhere unless she answers or dismisses it
+  // meanwhile.  Only the X dismisses an ask everywhere.
   const later = () => {
     if (data.ask_id && onLater) onLater();
     else if (onDismiss) onDismiss();
@@ -1546,21 +1566,10 @@ export function OverlayContent({ data, onDismiss, navigate, onAction, onLater, i
       };
       return <NotificationCard data={oauthData} navigate={navigate} onDismiss={onDismiss} />;
     }
-    case 'app_installed': {
-      // HARTOS's shell pins a desktop icon and toasts "Installed"
-      // (app_installer._push_desktop_icon).  The web app has no desktop
-      // icons, so it shows the same notice as a notification.
-      const installedData = {
-        title: 'Installed',
-        message: `${data.title || data.id || 'App'} was installed.`,
-        severity: 'info',
-      };
-      return <NotificationCard data={installedData} navigate={navigate} onDismiss={onDismiss} />;
-    }
     case 'home_compose':
     case 'home':
-      // HOME composition for the HARTOS shell (SHELL_HOME_TYPES): nothing to
-      // show here, including as a layout child.
+      // A composed home is for HartHome (handleEvent drops it): nothing to
+      // show here as a layout child either.
       return null;
     case 'product_card': return <ProductCardOverlay data={data} onAction={onAction} />;
     case 'cart': return <CartOverlay data={data} onAction={onAction} />;
@@ -1663,6 +1672,13 @@ function consentCardFor(data) {
       declineLabel: canDecline(type)
         ? declineLabel(type, data.agent_id, data.agent_name, data.agent_asker)
         : null,
+      // HARTOS says on the card whether its plain no is for the asking
+      // request only (no_is_for_this_request: a camera or screen ask an
+      // agent's task filed); then this choice turns the type off for the
+      // agent (owner 2026-12-08).  The page keeps no copy of that rule
+      // (rv_cam2 N1).  null on every other card.
+      noIsForThisRequest: data.no_is_for_this_request === true,
+      neverAskLabel: canDecline(type) ? neverAskAgainLabel(data.no_is_for_this_request) : null,
     };
   }
   const platform = data.platform || data.scope || 'platform';
@@ -1811,12 +1827,15 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
       {consent_type: card.consentType, scope: card.scope, ...askId()}), true);
   };
   // The ask's own agent: a no to one agent's ask leaves the others open.
-  const decline = async () => {
+  // ``never``: "Never ask again for this agent" (never_ask_again), the
+  // standing no for that agent; without it a camera or screen ask's no is
+  // for the request that asked (HARTOS ConsentService.decline).
+  const decline = async (never = false) => {
     if (busy) return;
-    setBusy('decline');
+    setBusy(never ? 'never' : 'decline');
     await answer('decline', () => consentApi.decline({
       consent_type: card.consentType, scope: card.scope, agent_id: card.agentId,
-      ...askId(),
+      ...askId(), ...(never ? {never_ask_again: true} : {}),
     }), false);
   };
   // Which ask the answer is for, when the card knows it (a phone's ask).
@@ -1909,19 +1928,29 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
       {error && <AnswerError text={error} />}
       {card.declineLabel && (
         <Typography variant="caption" sx={{display: 'block', opacity: 0.6, mb: 1}}>
-          {declineNote(card.consentType, card.declineLabel)}
+          {declineNote(card.consentType, card.declineLabel, card.noIsForThisRequest)}
         </Typography>
       )}
       <Box sx={{display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end'}}>
-        <button className="btn-feedback" onClick={onDismiss} disabled={Boolean(busy)}
+        {/* Not now puts the ask off on every surface, not only here
+            (putOffEverywhere; owner 2026-12-10). */}
+        <button className="btn-feedback" disabled={Boolean(busy)}
+          onClick={() => { putOffEverywhere({...data, type: 'consent.request'}); onDismiss(); }}
           style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #555', background: 'transparent', color: '#ccc', cursor: 'pointer'}}>
           Not now
         </button>
         {card.declineLabel && (
-          <button className="btn-feedback" onClick={decline} disabled={Boolean(busy)}
+          <button className="btn-feedback" onClick={() => decline()} disabled={Boolean(busy)}
             aria-busy={busy === 'decline'}
             style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #FF6B6B', background: 'transparent', color: '#FF6B6B', cursor: 'pointer'}}>
             {card.declineLabel}
+          </button>
+        )}
+        {card.neverAskLabel && (
+          <button className="btn-feedback" onClick={() => decline(true)} disabled={Boolean(busy)}
+            aria-busy={busy === 'never'}
+            style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #FF6B6B', background: 'transparent', color: '#FF6B6B', cursor: 'pointer'}}>
+            {card.neverAskLabel}
           </button>
         )}
         <button className="btn-feedback" data-testid="liquid-consent-grant" onClick={grant}
@@ -2278,11 +2307,13 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
     // own cards (App.js: AgentContactRequest with its Accept and Deny, and
     // AgentMessageToast).  They name an agent, so they travel here too, and
     // this overlay has no card for them: the default branch drew a second
-    // one under the type's name with the payload as raw JSON.
-    if (type === 'agent_contact_request' || type === 'agent_message') return;
-
-    // A HOME composition is for the HARTOS shell, not a card (SHELL_HOME_TYPES).
-    if (SHELL_HOME_TYPES.includes(type)) return;
+    // one under the type's name with the payload as raw JSON.  An installed
+    // app's desktop icon (HARTOS app_installer, for the desktop shell's
+    // hartPinIcon) and a composed home (liquid_ui_service.compose_home, for
+    // HartHome, as home_compose or home) are for other surfaces: nothing on
+    // this page draws them, and the default branch drew them as raw JSON too.
+    if (type === 'agent_contact_request' || type === 'agent_message' ||
+        type === 'app_installed' || type === 'home_compose' || type === 'home') return;
 
     // Navigate type: orchestrate page navigation, don't render overlay
     if (type === 'navigate' && navigate && payload.target) {
@@ -2380,18 +2411,13 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       toThisChat, waitForChat]);
   handleEventRef.current = handleEvent;
 
-  // "Later" on an ask's card: off this screen now, back after ASK_LATER_MS
-  // as if the ask had just arrived.  Nothing is sent: the ask stays open on
-  // her other surfaces.
-  const putOff = useCallback((overlay) => {
-    dismiss(overlay._id);
-    const askId = overlay.ask_id;
-    if (!askId) return;
+  // Hold ask `askId` off this screen for `ms`, then bring `card` back as if
+  // the ask had just arrived (routed again: into its chat if that is in front
+  // by then, else as a card).  One hold per ask: a newer one replaces it.
+  const holdOff = useCallback((askId, card, ms) => {
     const prior = laterRef.current.get(askId);
     if (prior) clearTimeout(prior.timer);
-    // A waiting notice brings back the card it waits with (waitForChat), so it
-    // is routed again; any other card comes back itself.
-    const held = { card: overlay.waits || overlay, timer: null };
+    const held = { card, timer: null };
     held.timer = setTimeout(() => {
       if (laterRef.current.get(askId) !== held) return;
       laterRef.current.delete(askId);
@@ -2400,12 +2426,50 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       if (!inChatRef.current.has(askId) && bubbledRef.current.has(askId)) {
         tellChat({ askId, state: 'moved' });
       }
-    }, ASK_LATER_MS);
+    }, Math.max(0, ms));
     laterRef.current.set(askId, held);
     // Its chat's bubble (if it has one) says it is put off: no card shows
     // meanwhile.
     if (bubbledRef.current.has(askId)) tellChat({ askId, state: 'later' });
-  }, [dismiss, handleEvent, tellChat]);
+  }, [handleEvent, tellChat]);
+
+  // "Later" on an ask's card: off this screen now and off every other surface
+  // (putOffEverywhere: HARTOS tells them and sends the ask again when the
+  // period ends), back here after ASK_LATER_MS in case that send is lost.
+  const putOff = useCallback((overlay) => {
+    dismiss(overlay._id);
+    const askId = overlay.ask_id;
+    if (!askId) return;
+    // A waiting notice brings back the card it waits with (waitForChat), so it
+    // is routed again; any other card comes back itself.
+    const card = overlay.waits || overlay;
+    holdOff(askId, card, ASK_LATER_MS);
+    putOffEverywhere(card);
+  }, [dismiss, holdOff]);
+
+  // Later pressed on another surface (HARTOS ask.later {ask_id, until}): the
+  // ask's card, its waiting notice and a copy waiting for its chat leave this
+  // screen until `until`, and come back then as after this window's own Later.
+  // A consent ask is named by its row id, its card's request_id.  Nothing of
+  // it here, nothing to do: its chat row hears ask.later itself.
+  const putOffHere = useCallback((later) => {
+    const askId = later && later.ask_id;
+    if (!askId) return;
+    const its = (o) => o.ask_id === askId || o.request_id === askId
+      || o.msg_id === `waiting:${askId}`;
+    const shown = overlaysRef.current.filter(its);
+    const waiting = pendingRef.current.find((c) => c.ask_id === askId || c.request_id === askId);
+    const prior = laterRef.current.get(askId);
+    const card = (prior && prior.card) || waiting || inChatRef.current.get(askId)
+      || (shown[0] && (shown[0].waits || shown[0]));
+    if (!card) return;
+    shown.forEach((o) => dismiss(o._id));
+    pendingRef.current = pendingRef.current.filter((c) => c !== waiting);
+    parkedRef.current = parkedRef.current.filter((o) => !its(o));
+    inChatRef.current.delete(askId);
+    const until = Number(later.until);
+    holdOff(askId, card, Number.isFinite(until) && until > 0 ? until - Date.now() : ASK_LATER_MS);
+  }, [dismiss, holdOff]);
 
   // A slot freed (a card answered, closed, timed out or replaced): the oldest
   // parked asks come back into it.
@@ -2431,14 +2495,16 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
     const unsubAnswers = CONSENT_ANSWER_TYPES.map(
       (t) => realtimeService.on(t, settleAsks));
     const unsubRead = realtimeService.on('ask.answered', dropAnswered);
+    const unsubLater = realtimeService.on('ask.later', putOffHere);
 
     return () => {
       unsub();
       unsubAnswers.forEach((u) => u && u());
       if (unsubRead) unsubRead();
+      if (unsubLater) unsubLater();
       Object.values(timersRef.current).forEach(clearTimeout);
     };
-  }, [handleEvent, settleAsks, dropAnswered, subscribe]);
+  }, [handleEvent, settleAsks, dropAnswered, putOffHere, subscribe]);
 
   // Put-off asks do not come back to a page that is gone.
   useEffect(() => () => {

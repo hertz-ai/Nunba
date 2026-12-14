@@ -382,14 +382,26 @@ export const consentApi = {
 
   // POST /api/social/consent/decline — say no to a pending ask (the
   // consent card's "Don't allow").  agent_id is the ask's agent, so a no
-  // to one agent's ask leaves other agents' asks open.
-  decline: ({consent_type, scope, agent_id, request_id}) =>
+  // to one agent's ask leaves other agents' asks open.  never_ask_again:
+  // the card's "Never ask again for this agent" and Admin's Off, the
+  // standing no for that agent (HARTOS ConsentService.decline); without it
+  // a no on a camera or screen ask an agent's task filed is for that
+  // request only.
+  decline: ({consent_type, scope, agent_id, request_id, never_ask_again}) =>
     socialApi.post('/consent/decline', {
       consent_type,
       scope,
       agent_id,
       request_id,
+      never_ask_again,
     }),
+
+  // POST /api/social/consent/later — put an open ask off on every surface
+  // (the card's "Not now"): nothing is answered, HARTOS sends no copy of it
+  // meanwhile and sends it again everywhere when the period ends
+  // (consent_service.put_off_ask; owner 2026-12-10: "Later means at all
+  // places").  request_id is the ask's row id, as its note carries it.
+  later: ({request_id}) => socialApi.post('/consent/later', {request_id}),
 
   // POST /api/social/consent/reopen — take a no back: the (type, scope) is
   // undecided again for every agent and the next ask shows the card;

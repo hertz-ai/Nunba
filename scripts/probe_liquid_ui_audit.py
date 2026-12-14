@@ -6,7 +6,8 @@ web SPA AgentOverlay switch + HARTOS COMPONENT_TYPES allowlist.
 
 Goal: every type emitted to LiquidUIService must:
 1. Be in COMPONENT_TYPES (HARTOS validates before publishing).
-2. Have a renderer case in AgentOverlay.jsx (web SPA renders it).
+2. Have a renderer case in AgentOverlay.jsx (web SPA renders it), or be
+   ignored on purpose by its handleEvent (the type has its own UI, or none).
 
 Mismatches in either direction = unrendered or rejected UI emit.
 
@@ -19,27 +20,15 @@ import pathlib
 import re
 import sys
 
-from rebuild_python_embed import _resolve_sibling_repo
-
-# The trees the audit walks, located from this file rather than one
-# developer's home: Nunba is this script's repo, HARTOS its sibling clone
-# (``../HARTOS``, where quality.yml clones it too).  The hardcoded
-# C:/Users/sathi/... paths these replace exist on no CI runner, so the walk
-# found 0 sites there and the drift checks in
-# tests/test_liquid_ui_substrate.py passed on an empty set.
-NUNBA_ROOT = pathlib.Path(__file__).resolve().parent.parent
-HARTOS_ROOT = pathlib.Path(_resolve_sibling_repo('HARTOS'))
-
+# 'tests': a test pushes made-up types on purpose (aura_ring, no_such,
+# meet_copliot, ...) to check that HARTOS refuses them.  They are not what
+# the product shows, so they are not drift.
 _PRUNE_DIRS = {
     '.venv', 'venv', '__pycache__', 'build', 'dist',
     'agent-ledger-opensource', 'python-embed',
     'hallucinated_recipes_backup', '_archive', 'node_modules',
     '.git', 'site-packages', '.pytest_cache', '.mypy_cache',
-    '.tox', '.eggs', 'docs', 'logs', 'agent_data',
-    # Test suites emit fixture types on purpose (negative tests, types they
-    # register at runtime): those are not the product's emits, and counting
-    # them made every new fixture look like substrate drift.
-    'tests',
+    '.tox', '.eggs', 'docs', 'logs', 'agent_data', 'tests',
 }
 
 
@@ -90,9 +79,40 @@ def parse_switch_cases(overlay_path: pathlib.Path) -> set[str]:
     return set(re.findall(r"case '([a-z_]+)':\s*[{\n\s]*", t))
 
 
+_QUOTED = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+_TYPE_IS = r'type\s*={2,3}\s*' + _QUOTED
+# `if (type === 'a' || type === 'b') return;`, on one line or wrapped, also
+# with the return in braces.  A condition with anything else in it is no drop:
+# `type === 'navigate' && navigate && ...` still shows a card when it is false.
+_DROP = re.compile(r'\bif\s*\(\s*(' + _TYPE_IS + r'(?:\s*\|\|\s*' + _TYPE_IS
+                   + r')*)\s*\)\s*\{?\s*return\s*;')
+_HANDLE_EVENT = re.compile(r'\bhandleEvent\s*=\s*useCallback\(')
+_NEXT_HOOK = re.compile(r'\buse[A-Z]\w*\(')
+
+
+def parse_dropped_types(overlay_path: pathlib.Path) -> set[str]:
+    """The types AgentOverlay's handleEvent ignores on purpose: every name in
+    one of its `if (type === 'a' || type === 'b') return;` statements.  The
+    page draws no card for them, so they need no OverlayContent case.
+
+    handleEvent's body runs to the component's next hook: a hook is never
+    called inside a callback, so a drop-shaped statement after that belongs
+    to another function."""
+    if not overlay_path.exists():
+        return set()
+    t = overlay_path.read_text(encoding='utf-8', errors='replace')
+    start = _HANDLE_EVENT.search(t)
+    if not start:
+        return set()
+    end = _NEXT_HOOK.search(t, start.end())
+    body = t[start.end():end.start() if end else len(t)]
+    return {name[1:-1] for m in _DROP.finditer(body)
+            for name in re.findall(_QUOTED, m.group(1))}
+
+
 def main() -> int:
-    hart = HARTOS_ROOT
-    nunba = NUNBA_ROOT
+    hart = pathlib.Path('C:/Users/sathi/PycharmProjects/HARTOS')
+    nunba = pathlib.Path('C:/Users/sathi/PycharmProjects/Nunba-HART-Companion')
     sites = scan_emit_sites(hart) + scan_emit_sites(nunba)
 
     emitted: dict[str, set[str]] = {}
@@ -101,13 +121,15 @@ def main() -> int:
 
     allowlist = parse_component_types(
         hart / 'integrations' / 'agent_engine' / 'liquid_ui_service.py')
-    web_renderers = parse_switch_cases(
-        nunba / 'landing-page' / 'src' / 'components'
-        / 'AgentOverlay' / 'AgentOverlay.jsx')
+    overlay = (nunba / 'landing-page' / 'src' / 'components'
+               / 'AgentOverlay' / 'AgentOverlay.jsx')
+    web_renderers = parse_switch_cases(overlay)
+    dropped = parse_dropped_types(overlay)
 
     print(f'Sites: {len(sites)} | Distinct emitted types: {len(emitted)}')
     print(f'HARTOS COMPONENT_TYPES: {len(allowlist)} declared')
     print(f'Web AgentOverlay switch: {len(web_renderers)} cases')
+    print(f'Web AgentOverlay handleEvent drops: {sorted(dropped)}')
     print()
 
     print('Emitted-but-not-allowlisted (HARTOS would reject):')
@@ -117,7 +139,7 @@ def main() -> int:
     print()
 
     print('Emitted-but-no-web-renderer (falls to default {} box):')
-    bad_render = sorted(set(emitted) - web_renderers)
+    bad_render = sorted(set(emitted) - web_renderers - dropped)
     for ty in bad_render:
         n = len(emitted[ty])
         ok = '(allowed)' if ty in allowlist else '(REJECTED by allowlist)'

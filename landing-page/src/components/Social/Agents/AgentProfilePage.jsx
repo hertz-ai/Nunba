@@ -523,12 +523,23 @@ export default function AgentProfilePage() {
     agent?.display_name ||
     agent?.agent_name ||
     `Agent ${agentId}`;
+  // #38: an agent made on this device carries its text as `prompt` (HARTOS get_prompts gives the
+  // record's goal there), so its page said "No description".
   const agentDescription =
     agent?.video_text ||
     agent?.description ||
     agent?.bio ||
+    agent?.prompt ||
     agent?.system_prompt ||
     '';
+  // #38: its face as All Agents and the chat list show it (Agents.js, AgentSidebar.js): the
+  // portrait /prompts gives, then a picture of its own; the page read only avatar_url, a field
+  // /prompts never gives, so every agent showed the robot icon.
+  // `avatar` / `image`: how /prompts and the registry carry a local agent's face, as the
+  // All Agents card reads it (Agents.js; review rv_page_NO F2).
+  const agentFace =
+    agent?.teacher_image_url || agent?.image_url || agent?.avatar || agent?.image ||
+    agent?.avatar_url || '';
   const agentSpecialization =
     evolution?.specialization ||
     evolution?.current_specialization ||
@@ -696,9 +707,9 @@ export default function AgentProfilePage() {
                 border: `3px solid ${alpha(theme.palette.common.white, 0.1)}`,
               }}
             >
-              {agent.avatar_url ? (
+              {agentFace ? (
                 <img
-                  src={agent.avatar_url}
+                  src={agentFace}
                   alt={agentName}
                   style={{width: '100%', height: '100%', objectFit: 'cover'}}
                 />

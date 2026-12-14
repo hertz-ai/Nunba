@@ -1,7 +1,17 @@
 /* eslint-disable react-hooks/exhaustive-deps */
+import {closeTypedMarks} from './TypeWriterSubtitle';
 import {logger} from '../../utils/logger';
 
+import Markdown from 'markdown-to-jsx';
+
 import React, {useState, useRef, useEffect, useMemo} from 'react';
+
+// The preview line is one line (forceInline); a link opens outside the app, as in the reply bubble
+// (ChatMessageList ASSISTANT_MD_OPTS), never in the app window.
+const PREVIEW_MD_OPTS = {
+  forceInline: true,
+  overrides: {a: {props: {target: '_blank', rel: 'noopener noreferrer', className: 'underline'}}},
+};
 
 
 // #208 — hard ceiling on the thinking spinner.  Without this, a
@@ -203,7 +213,9 @@ const ThinkingProcessContainer = ({
     if (!latestStep || !latestStep.content) return '';
 
     const words = latestStep.content.trim().split(/\s+/);
-    const preview = words.slice(0, 6).join(' ');
+    // Cut as the reply bubble's typed part is (closeTypedMarks), so a mark cut part-way or left
+    // open is closed and drawn, not shown raw (#194, walk W40: "**One-line answer:**").
+    const preview = closeTypedMarks(words.slice(0, 6).join(' '));
 
     return words.length > 6 ? `${preview}...` : preview;
   };
@@ -278,7 +290,7 @@ const ThinkingProcessContainer = ({
                 className="block mt-1 max-w-full truncate animate-fade-in"
               >
                 <span className="text-xs font-mono bg-gradient-to-r from-gray-400 via-gray-800 to-gray-400 bg-[length:200%_100%] bg-clip-text text-transparent animate-shimmer">
-                  {currentPreview}
+                  <Markdown options={PREVIEW_MD_OPTS}>{currentPreview}</Markdown>
                 </span>
               </span>
             )}
