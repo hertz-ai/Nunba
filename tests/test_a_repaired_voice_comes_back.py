@@ -608,3 +608,28 @@ def test_switching_to_a_voice_on_audio_cpp_unloads_and_books_nothing(
         assert unloaded == [BACKEND_INDIC_PARLER]
         assert released == [engine._get_vram_tool_name(BACKEND_INDIC_PARLER)]
         assert booked == [engine._get_vram_tool_name(BACKEND_KOKORO)]
+
+@pytest.mark.parametrize('on_audio_cpp', [True, False])
+def test_an_idle_voice_on_audio_cpp_stays_through_a_switch_to_a_gpu_voice(
+        state_path, machine, monkeypatch, on_audio_cpp):
+    """rv_daf4 F3: a switch to another GPU voice unloaded an idle kokoro on
+    audio.cpp as if it held room this engine booked (it books none), and the
+    next English line started its server again.  It now stays, as Piper does;
+    the active voice still goes, and kokoro not on audio.cpp goes as before."""
+    from tts.tts_engine import BACKEND_CHATTERBOX_TURBO, BACKEND_INDIC_PARLER
+    _kokoro_on_audio_cpp(monkeypatch, on_audio_cpp)
+    monkeypatch.setattr(TTSEngine, '_pin_active_tts_backend',
+                        lambda self, new_backend, unloaded=(): None)
+    engine = TTSEngine(auto_init=False)
+    unloaded, released = [], []
+    engine._backends = {BACKEND_INDIC_PARLER: _LoadedVoice(BACKEND_INDIC_PARLER, unloaded),
+                        BACKEND_KOKORO: _LoadedVoice(BACKEND_KOKORO, unloaded)}
+    engine._active_backend = BACKEND_INDIC_PARLER
+    engine._vram_manager = types.SimpleNamespace(allocate=lambda name: None,
+                                                 release=released.append)
+    engine._switch_backend(BACKEND_CHATTERBOX_TURBO)
+    if on_audio_cpp:
+        assert unloaded == [BACKEND_INDIC_PARLER]
+        assert BACKEND_KOKORO in engine._backends
+    else:
+        assert sorted(unloaded) == sorted([BACKEND_INDIC_PARLER, BACKEND_KOKORO])

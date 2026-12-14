@@ -3269,7 +3269,11 @@ class TTSEngine:
 
         def _set_up() -> None:
             for backend in voices:
-                if audio_cpp.runtime(backend) or not audio_cpp.can_set_up(backend):
+                # Set up already: nothing here, unless its CPU build should
+                # move to the GPU build this machine takes (owner 14 Dec: the
+                # GPU builds approved); install fetches that once.
+                if (audio_cpp.runtime(backend) and not audio_cpp.wants_gpu_build(backend)) \
+                        or not audio_cpp.can_set_up(backend):
                     continue
                 with TTSEngine._auto_install_lock:
                     if backend in TTSEngine._auto_install_pending:
@@ -4189,14 +4193,17 @@ class TTSEngine:
         new_backend = self._select_backend_for_language(language)
         # #242: a voice still loading is let go when the language chosen needs
         # another GPU voice, as _switch_backend lets go the voices it unloads for
-        # one (its pin yields to no pressure).  For Piper it stays kept: the load
-        # still ends and the voice stays up, as for a Tamil reply's English words.
-        # The voice chosen is pinned even when it is the active one already.
+        # one (its pin yields to no pressure), with _switch_backend's own test:
+        # a VRAM tool name, and not a voice on audio.cpp (rv_daf4 F1).  For Piper
+        # and a voice on audio.cpp it stays kept: the load still ends and the
+        # voice stays up, as for a Tamil reply's English words.  The voice
+        # chosen is pinned even when it is the active one already.
         loading = getattr(self, '_pending_backend', None)
         self._pin_active_tts_backend(
             new_backend,
             unloaded=[loading] if (loading and loading != new_backend and
-                                   self._get_vram_tool_name(new_backend) is not None) else ())
+                                   self._get_vram_tool_name(new_backend) is not None
+                                   and not _speaks_through_audio_cpp(new_backend)) else ())
         if new_backend != self._active_backend:
             if new_backend in self._backends:
                 # Already loaded — switch immediately
@@ -4317,8 +4324,11 @@ class TTSEngine:
                      and not _speaks_through_audio_cpp(new_backend))
         # A copy: a synth thread can add a fallback engine to _backends
         # while this switch runs on its own thread (review of 3ebaee4f).
+        # An idle voice on audio.cpp holds no room this engine booked (rv_daf4
+        # F3): it stays, as Piper does; the active voice still goes.
         to_unload = [b for b in list(self._backends) if needs_gpu and b != new_backend
-                     and (b == active or self._get_vram_tool_name(b) is not None)]
+                     and (b == active or (self._get_vram_tool_name(b) is not None
+                                          and not _speaks_through_audio_cpp(b)))]
         for old in to_unload:
             old_inst = self._backends.pop(old, None)
             if old_inst:
