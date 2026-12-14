@@ -410,7 +410,8 @@ def test_a_read_during_a_write_gets_the_old_full_record(
     _write(fake_home, json.dumps({'user_id': '10202', 'access_token': 'old'}))
     mid = _ReadsMidWrite()
     monkeypatch.setattr(gi, 'json', mid)  # the atomic writer's dump
-    reply = _set_storage_handler(json_module=mid)({'access_token': 'new'})
+    # A sign-in's write (only a sign-in replaces the login, 13 Dec).
+    reply = _set_storage_handler(json_module=mid)({'access_token': 'new', 'sign_in': True})
     assert reply['success'] is True
     assert mid.seen and mid.seen[0] == {'success': True, 'data': 'old'}
     record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
@@ -432,7 +433,8 @@ def test_a_write_waits_out_a_reader_holding_the_record_open(
         return real(path, payload)
 
     monkeypatch.setattr(gi, '_atomic_write', busy_once)
-    reply = _post_to_set_storage({'access_token': 'new'})
+    # A sign-in's write (only a sign-in replaces the login, 13 Dec).
+    reply = _post_to_set_storage({'access_token': 'new', 'sign_in': True})
     assert reply['success'] is True
     assert len(calls) == 2
     record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
@@ -504,7 +506,9 @@ def test_a_post_of_the_placeholder_keeps_the_owner(fake_home, gi, clean_owner_en
     reply = _post_to_set_storage({'user_id': 'guest', 'access_token': 'new'})
     assert reply['success'] is True
     record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
-    assert record == {'user_id': '10202', 'access_token': 'new'}
+    # The page's background post is no sign-in: the login on file stays too
+    # (owner 13 Dec: only a sign-in, a sign-out or a switch changes it).
+    assert record == {'user_id': '10202', 'access_token': 'old'}
     assert os.environ[OWNER_ENV] == '10202'
 
 
@@ -775,7 +779,8 @@ def test_signing_in_as_another_account_keeps_the_first_accounts_login(
     _owner_a_signed_in(fake_home, users_table)
     _store, login_of = users_table
     _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
-                          'email': 'c@example.com', 'agentname': 'Nunba'})
+                          'email': 'c@example.com', 'agentname': 'Nunba',
+                          'sign_in': True})
     assert login_of('10202') == LOGIN_A, "a second sign-in signed the first account out"
     assert login_of('30404') == LOGIN_C
     record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
@@ -892,7 +897,8 @@ def test_the_desktops_own_page_switches_and_the_first_account_keeps_its_login(
     the first account stays signed in (owner 12-07, multiple logins)."""
     _owner_a_signed_in(fake_home, users_table)
     reply = _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
-                                  'email': 'c@example.com', 'agentname': 'Nunba'},
+                                  'email': 'c@example.com', 'agentname': 'Nunba',
+                                  'sign_in': True},
                                  origin=OWN_PAGE)
     assert reply['success'] is True
     _store, login_of = users_table
@@ -906,13 +912,15 @@ def test_the_desktops_own_page_switches_and_the_first_account_keeps_its_login(
 @pytest.mark.parametrize('posted_id', ['10202', 10202])
 def test_the_same_account_signing_in_again_keeps_its_new_login(
         fake_home, gi, clean_owner_env, users_table, posted_id):
-    """A refreshed login, or the page's mirror naming the account again (as
-    a number or a string), is no switch."""
+    """The same account signing in again (its id as a number or a string)
+    is no switch, and its new login replaces the old one.  A page's
+    background post of another login is not a sign-in (13 Dec, below)."""
     _owner_a_signed_in(fake_home, users_table)
     _store, login_of = users_table
     _post_to_set_storage({'user_id': posted_id,
                           'access_token': 'fake-hevolve-login-a2',
-                          'email': 'a@example.com', 'agentname': 'Nunba'})
+                          'email': 'a@example.com', 'agentname': 'Nunba',
+                          'sign_in': True})
     assert login_of('10202') == 'fake-hevolve-login-a2'
 
 
@@ -926,7 +934,8 @@ def test_a_switch_from_an_account_that_is_no_cloud_id_leaves_its_row(
     _write(fake_home, json.dumps({'user_id': USER_ID,
                                   'access_token': 'fake-node-own-token'}))
     _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
-                          'email': 'c@example.com', 'agentname': 'Nunba'})
+                          'email': 'c@example.com', 'agentname': 'Nunba',
+                          'sign_in': True})
     assert login_of(USER_ID) == 'fake-node-own-token'
     assert login_of('30404') == LOGIN_C
 
@@ -1000,7 +1009,7 @@ def test_the_desktops_own_page_keeps_its_hart_reset_and_account_switch(
     assert _get_storage('access_token') == {'success': True, 'data': LOGIN_A}
     switch = _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
                                    'email': 'c@example.com',
-                                   'agentname': 'Nunba'})
+                                   'agentname': 'Nunba', 'sign_in': True})
     assert switch['success'] is True
     assert _get_storage('user_id') == {'success': True, 'data': '30404'}
     assert _get_storage('access_token') == {'success': True, 'data': LOGIN_C}
@@ -1176,7 +1185,122 @@ def test_phone_only_first_sign_ins_bind_each_account_to_its_own_row(
     (`email == None` is IS NULL and finds the first account's row), and
     each new row gets a username of its own.  RED before the fix: no row."""
     _store, login_of = users_table
-    _post_to_set_storage({'user_id': '555', 'access_token': 'kong-555'})
-    _post_to_set_storage({'user_id': '10202', 'access_token': 'kong-new'})
+    _post_to_set_storage({'user_id': '555', 'access_token': 'kong-555', 'sign_in': True})
+    _post_to_set_storage({'user_id': '10202', 'access_token': 'kong-new', 'sign_in': True})
     assert login_of('10202') == 'kong-new'
     assert _found_by_token('kong-new') == ('10202', None)
+
+
+# ── only a sign-in, a sign-out or a switch changes this desktop's login ────
+# Owner 13 Dec ~11:40 IST: "Something changed in nunba and it lost its login
+# in nunba desktop and localhost"; "how to protect it when the existing one
+# is valid and not logged out by user explicitly or user has not switched
+# explicitly to another account".  Live 13 Dec 11:19:26-27 IST
+# (gui_app.log): a localhost tab holding an older cloud login of the same
+# account sent it (refused, unknown_token), and its background mirror
+# (Demopage's post on every agent change) posted it 0.1 s later; the users
+# row was rebound to it ("Cloud user synced to local DB (updated api_token)")
+# and the desktop window's login was the unknown one from then on.  The
+# sign-in step (useAuthSession.setAuthFromOtp) marks its post as a sign-in;
+# any other post that carries another login than the one on file changes
+# neither the users row nor the record.
+
+def test_a_background_post_with_an_older_login_keeps_this_desktops_login(
+        fake_home, gi, clean_owner_env, users_table):
+    _owner_a_signed_in(fake_home, users_table)
+    _store, login_of = users_table
+    reply = _post_to_set_storage({'user_id': '10202', 'access_token': 'older-login-a',
+                                  'email': 'a@example.com', 'agentname': 'Story Weaver'})
+    assert reply['success'] is True
+    assert login_of('10202') == LOGIN_A, "a background post replaced the desktop's login"
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert record['access_token'] == LOGIN_A
+    # The rest of the post is the page's to write.
+    assert record['agentname'] == 'Story Weaver'
+    assert os.environ[OWNER_ENV] == '10202'
+
+
+def test_a_background_post_naming_another_account_with_its_old_login_switches_nothing(
+        fake_home, gi, clean_owner_env, users_table):
+    """A tab still holding another account's login is no switch: the person
+    switches by signing in."""
+    _owner_a_signed_in(fake_home, users_table)
+    gi.sync_owner_identity_env()
+    before = _record(fake_home).read_text(encoding='utf-8')
+    reply = _post_to_set_storage({'user_id': '30404', 'access_token': LOGIN_C,
+                                  'email': 'c@example.com', 'agentname': 'Nunba'})
+    assert reply['success'] is False
+    assert _record(fake_home).read_text(encoding='utf-8') == before
+    _store, login_of = users_table
+    assert login_of('10202') == LOGIN_A
+    assert login_of('30404') == 'NO ROW'
+    assert os.environ[OWNER_ENV] == '10202'
+
+
+def test_a_sign_in_replaces_the_login_and_the_mark_is_not_stored(
+        fake_home, gi, clean_owner_env, users_table):
+    _owner_a_signed_in(fake_home, users_table)
+    _store, login_of = users_table
+    reply = _post_to_set_storage({'user_id': '10202', 'access_token': 'fresh-login-a',
+                                  'email': 'a@example.com', 'sign_in': True})
+    assert reply['success'] is True
+    assert login_of('10202') == 'fresh-login-a'
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert record['access_token'] == 'fresh-login-a'
+    assert 'sign_in' not in record
+
+
+def test_the_login_on_file_posted_again_repairs_the_users_row(
+        fake_home, gi, clean_owner_env, users_table):
+    """The record names the desktop's login; a post of that same login binds
+    it again when the row holds another (13 Dec morning: record and row
+    disagreed and every call with the record's login was refused)."""
+    store, login_of = users_table
+    store('10202', 'some-other-login')
+    _write(fake_home, json.dumps({'user_id': '10202', 'access_token': LOGIN_A,
+                                  'email': 'a@example.com', 'agentname': 'Nunba'}))
+    _post_to_set_storage({'user_id': '10202', 'access_token': LOGIN_A,
+                          'email': 'a@example.com', 'agentname': 'Nunba'})
+    assert login_of('10202') == LOGIN_A
+
+
+def test_first_use_still_takes_a_login_with_no_sign_in_mark(
+        fake_home, gi, clean_owner_env, users_table):
+    """Nothing on file: the first post with a login binds it, as before."""
+    _store, login_of = users_table
+    reply = _post_to_set_storage({'user_id': '10202', 'access_token': LOGIN_A,
+                                  'email': 'a@example.com', 'agentname': 'Nunba'})
+    assert reply['success'] is True and login_of('10202') == LOGIN_A
+
+
+def test_sign_out_still_drops_the_login_with_no_sign_in_mark(
+        fake_home, gi, clean_owner_env, users_table):
+    _owner_a_signed_in(fake_home, users_table)
+    _store, login_of = users_table
+    _post_to_set_storage({'user_id': '', 'access_token': '', 'email': ''})
+    assert _get_storage('access_token') == {'success': False, 'error': 'Key not found'}
+    assert login_of('10202') is None
+
+
+# A guest (an id this node numbers itself) or an empty record has no account
+# whose login needs keeping: a sign-in from a page with no sign-in mark (the
+# hevolve.ai page's, before 13 Dec's mark) and a guest's renewed token go
+# through as before, the account and its login together (review rv_login1213
+# C2: dropping only the login left one account with another's login).
+def test_over_a_guest_a_post_with_an_account_and_its_login_signs_in_as_before(
+        fake_home, gi, clean_owner_env, users_table):
+    _write(fake_home, json.dumps({'user_id': USER_ID, 'access_token': 'fake-guest-jwt-1'}))
+    _store, login_of = users_table
+    reply = _post_to_set_storage({'user_id': '10202', 'access_token': LOGIN_A,
+                                  'email': 'a@example.com', 'agentname': 'Nunba'})
+    assert reply['success'] is True
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert (record['user_id'], record['access_token']) == ('10202', LOGIN_A)
+    assert login_of('10202') == LOGIN_A
+
+
+def test_a_guests_renewed_token_reaches_the_record(fake_home, gi, clean_owner_env):
+    _write(fake_home, json.dumps({'user_id': USER_ID, 'access_token': 'fake-guest-jwt-1'}))
+    _post_to_set_storage({'user_id': USER_ID, 'access_token': 'fake-guest-jwt-2'})
+    record = json.loads(_record(fake_home).read_text(encoding='utf-8'))
+    assert (record['user_id'], record['access_token']) == (USER_ID, 'fake-guest-jwt-2')

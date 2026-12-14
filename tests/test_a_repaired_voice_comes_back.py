@@ -40,6 +40,7 @@ import tts.tts_handshake as hs  # noqa: E402
 from tts.tts_engine import BACKEND_KOKORO, TTSEngine  # noqa: E402
 
 _REAL_FINGERPRINT = te._install_fingerprint
+_REAL_PROBE = te._probe_backend_runnable
 
 
 class _Machine:
@@ -368,3 +369,186 @@ def test_the_check_is_in_a_language_the_voice_speaks(
     engine._language = desktop
     engine._check_and_heal(BACKEND_KOKORO)
     assert machine.spoken_in == [checked_in]
+
+
+# Owner 2026-12-11: kokoro is set up to speak through audio.cpp (tts/audio_cpp.py).
+# Its demotion (here until 13 Dec, 4 failures) was earned on its Python pipeline,
+# so the new set-up is an install change (_install_fingerprint carries its stamp)
+# and earns the one check, even for a voice that spoke here (203 lines on the
+# owner's desktop): the same record, so once per set-up, across restarts, and a
+# voice lifted on it and demoted again waits for the next one.
+
+@pytest.fixture
+def audio_cpp_set_up(monkeypatch):
+    from tts import audio_cpp
+    stamp = {'now': 'S1'}
+    monkeypatch.setattr(audio_cpp, 'installed_stamp',
+                        lambda b: stamp['now'] if b == BACKEND_KOKORO else '')
+    return stamp
+
+
+def test_a_voice_that_spoke_here_is_checked_once_when_audio_cpp_is_set_up(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.imports = True
+    engine = _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO]
+    assert engine._is_demoted(BACKEND_KOKORO)
+    assert '|audiocpp:S1' in _on_file(state_path)['demoted'][BACKEND_KOKORO]['probed_on']
+    _start(monkeypatch)                          # the same set-up: not again
+    assert machine.synthesised == [BACKEND_KOKORO]
+    audio_cpp_set_up['now'] = 'S2'               # fetched again: checked again
+    _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO, BACKEND_KOKORO]
+
+
+def test_a_voice_that_spoke_here_and_passes_on_audio_cpp_is_back(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.imports = machine.speaks = True
+    engine = _start(monkeypatch)
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    assert BACKEND_KOKORO not in _on_file(state_path)['demoted']
+
+
+def test_lifted_on_audio_cpp_and_demoted_again_waits_for_the_next_set_up(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """Review rv_K1211 finding 2: not lifted again at every start."""
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.imports = machine.speaks = True
+    engine = _start(monkeypatch)
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    for _ in range(3):                           # it stops speaking on real lines
+        engine._record_backend_failure(BACKEND_KOKORO)
+    assert engine._is_demoted(BACKEND_KOKORO)
+    machine.synthesised.clear()
+    again = _start(monkeypatch)                  # next start, same set-up
+    assert machine.synthesised == [] and again._is_demoted(BACKEND_KOKORO)
+
+
+def test_a_voice_that_spoke_here_with_no_new_set_up_is_still_left_alone(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """The audio.cpp set-up it was checked on is on file: its venv changing
+    (the check writes __pycache__ there) does not earn another check."""
+    machine.install()
+    seen = f"{te._venv_install_fingerprint(BACKEND_KOKORO, 'kokoro')}|audiocpp:S1"
+    _demoted_row(state_path, successes=203, probed_on=seen)
+    machine.install()                            # the venv changes after it
+    machine.imports = True
+    _start(monkeypatch)
+    assert machine.synthesised == []
+
+
+def _on_audio_cpp_with_a_broken_package(monkeypatch):
+    """Kokoro set up to speak through audio.cpp, and its venv's 'kokoro' does not
+    import: the engine's own probe runs (not the machine's stand-in)."""
+    from tts import audio_cpp
+    monkeypatch.setattr(te, '_probe_backend_runnable', _REAL_PROBE)
+    monkeypatch.setattr(bv, 'is_venv_healthy', lambda engine_id, probe_module=None: False)
+    monkeypatch.setattr(audio_cpp, 'runtime',
+                        lambda b: {'server': 'audiocpp_server.exe'} if b == BACKEND_KOKORO else None)
+
+
+def test_a_voice_on_audio_cpp_whose_package_does_not_import_is_checked_and_comes_back(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """Live on build #48 (13 Dec 13:51:23, #265): kokoro was set up on audio.cpp,
+    the recheck stopped at the venv import ('kokoro stays demoted: kokoro is on
+    disk in its venv and does not import'), and kokoro never spoke again."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.speaks = True
+    engine = _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO]
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    assert BACKEND_KOKORO not in _on_file(state_path)['demoted']
+
+
+def test_a_voice_on_audio_cpp_is_runnable_without_its_package(
+        state_path, machine, monkeypatch, audio_cpp_set_up):
+    """The ladder's own question (_can_run_backend, through the same probe):
+    without this, kokoro stays off the ladder after every restart."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    # This test's own copy of the class-wide cache, CUDA known to work: kokoro's
+    # 0.2 GB GPU row asks for CUDA, and nothing here leaks into later tests
+    # (review rv_265b N1; the pattern of test_f5_is_judged_by_its_own_venv).
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {'_torch_cuda': True})
+    engine = TTSEngine(auto_init=False)
+    assert engine._can_run_backend(BACKEND_KOKORO)
+
+
+@pytest.mark.parametrize('cuda_torch', [False, True])
+def test_a_voice_on_audio_cpp_needs_no_cuda_torch_and_no_room_on_the_card(
+        state_path, machine, monkeypatch, audio_cpp_set_up, cuda_torch):
+    """rv_5c80 C-2: audio.cpp speaks without torch and without the GPU's room,
+    yet kokoro's catalog row asks for VRAM, so the ladder's own check still
+    asked for CUDA torch (a machine without it never gets kokoro back) and
+    for room on the card (a full card asked the lifecycle to unload a model
+    for a voice that needs none).  With CUDA torch the old check reached the
+    room question, so that case pins "no room asked" (rv_71f0 F2)."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    # This test's own copy of the cache.
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {'_torch_cuda': cuda_torch})
+    asked = []
+    monkeypatch.setattr(TTSEngine, '_vram_allows',
+                        lambda self, backend: asked.append(backend) or False)
+    engine = TTSEngine(auto_init=False)
+    assert engine._can_run_backend(BACKEND_KOKORO)
+    assert asked == [], 'no room asked of the card for a voice that uses none'
+
+
+def _a_card(monkeypatch, card):
+    """'no GPU', or 'a full card' (every room question answered no, and
+    recorded)."""
+    asked = []
+    if card == 'no GPU':
+        monkeypatch.setattr(TTSEngine, '_ensure_hw_detected',
+                            lambda self: setattr(self, 'has_gpu', False))
+    else:
+        monkeypatch.setattr(TTSEngine, '_vram_allows',
+                            lambda self, backend: asked.append(backend) or False)
+    return asked
+
+
+@pytest.mark.parametrize('card', ['no GPU', 'a full card'])
+def test_a_demoted_voice_on_audio_cpp_is_rechecked_whatever_the_card(
+        state_path, machine, monkeypatch, audio_cpp_set_up, card):
+    """rv_71f0 F1: the recheck at start gated on the catalog row's GPU memory,
+    so with no GPU a demoted kokoro set up on audio.cpp stayed Piper until
+    the 7-day expiry, and on a full card it asked the lifecycle for room
+    (an unload) for a voice that runs on the CPU."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    asked = _a_card(monkeypatch, card)
+    _demoted_row(state_path, successes=203)
+    machine.install()
+    machine.speaks = True
+    engine = _start(monkeypatch)
+    assert machine.synthesised == [BACKEND_KOKORO]
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    assert asked == []
+
+
+@pytest.mark.parametrize('card', ['no GPU', 'a full card'])
+def test_a_demoted_voice_on_audio_cpp_is_healed_whatever_the_card(
+        state_path, machine, monkeypatch, audio_cpp_set_up, card):
+    """rv_71f0 F1, the second reader: the heal the ladder runs for a demoted
+    voice (_try_auto_install_backend) answered False with no GPU and asked
+    for room on a full card."""
+    _on_audio_cpp_with_a_broken_package(monkeypatch)
+    machine.install()
+    seen = f"{te._venv_install_fingerprint(BACKEND_KOKORO, 'kokoro')}|audiocpp:S1"
+    _demoted_row(state_path, successes=203, probed_on=seen)
+    engine = _start(monkeypatch)                 # this set-up was checked: no recheck
+    assert machine.synthesised == []
+    asked = _a_card(monkeypatch, card)
+    machine.speaks = True
+    assert engine._try_auto_install_backend(BACKEND_KOKORO) is True
+    for thread in threading.enumerate():
+        if thread.name == f'tts-heal-{BACKEND_KOKORO}':
+            thread.join(timeout=20)
+    assert machine.synthesised == [BACKEND_KOKORO]
+    assert not engine._is_demoted(BACKEND_KOKORO)
+    assert asked == []

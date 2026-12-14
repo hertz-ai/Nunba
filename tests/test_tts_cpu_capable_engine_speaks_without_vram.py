@@ -431,3 +431,108 @@ def test_a_cpu_only_voice_with_cpu_torch_is_not_counted_as_a_gpu_voice_on_cpu(ri
     for be in cpu_only:
         _torch_build(rig, be, '2.14.1+cpu')
         assert not mod._gpu_voice_on_cpu_torch(be), be
+
+
+# Owner 2026-12-11: "let's quickly wire it similar to how llama.cpp is
+# autosetup".  Kokoro speaking through audio.cpp's server (tts/audio_cpp.py)
+# runs on the CPU but not on torch, so the CPU-torch rule above does not move
+# it; what setup measured of it decides, at a 60-char first sentence
+# (_FIRST_SENTENCE_CHARS): ahead of Piper while making it keeps up with
+# playing it, after Piper when not.  The rows below are speech_cost rows as
+# record_speech_cost keeps them; the 'keeps up' one is the line fitted to
+# audio.cpp's Kokoro on the owner's desktop on 2026-12-11 (61 chars 3.95 s for
+# 4.0 s of audio, 123 chars 7.91 s); the 'falls behind' one is the same with
+# 0.5 s a call, which puts the 60-char sentence past its playing time.
+
+KEEPS_UP = {'per_call_s': 0.05, 'per_char_s': 0.064, 'audio_per_char_s': 0.0656, 'at': 0}
+FALLS_BEHIND = {'per_call_s': 0.5, 'per_char_s': 0.064, 'audio_per_char_s': 0.0656, 'at': 0}
+
+
+def _through_audio_cpp(rig, monkeypatch, *backends):
+    """audio.cpp's server, GGUF and eSpeak set up for ``backends`` only."""
+    from tts import audio_cpp
+    monkeypatch.setattr(audio_cpp, 'runtime',
+                        lambda b: {'AUDIOCPP_SERVER': 'audiocpp_server.exe'}
+                        if b in backends else None)
+
+
+def _measured(rig, monkeypatch, eng, backend, row):
+    monkeypatch.setattr(rig.mod, '_engine', eng)
+    eng._speech_cost = {backend: {'en': {'cpu': dict(row)}}} if row else {}
+
+
+@pytest.mark.parametrize('row, expected', [(None, 'kokoro'), (KEEPS_UP, 'kokoro'),
+                                           (FALLS_BEHIND, 'piper')],
+                         ids=['unmeasured', 'keeps-up', 'falls-behind'])
+def test_kokoro_through_audio_cpp_is_placed_by_its_measured_speed(rig, monkeypatch, row, expected):
+    """Its venv still holds the CPU torch build (its Python fallback): through
+    audio.cpp the CPU-torch rule does not put it after Piper; its measured
+    speed does, when its first sentence takes longer to make than to play."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _torch_build(rig, mod.BACKEND_KOKORO, '2.14.1+cpu')
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, row)
+    want = {'kokoro': mod.BACKEND_KOKORO, 'piper': mod.BACKEND_PIPER}[expected]
+    assert eng._select_backend_for_language('en') == want
+    ladder = mod._get_lang_preference('en')
+    ahead = ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER)
+    assert ahead == (expected == 'kokoro'), ladder
+    assert not mod._gpu_voice_on_cpu_torch(mod.BACKEND_KOKORO)
+
+
+def test_kokoro_through_audio_cpp_keeps_its_place_on_a_full_gpu(rig, monkeypatch):
+    """0.3 GB free puts kokoro after Piper when it would need the GPU
+    (test_on_a_full_gpu_english_keeps_the_pick_it_had); through audio.cpp it
+    needs none, so the room on the GPU does not move it."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO)
+    rig.vram.free = NO_ROOM_GB
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, KEEPS_UP)
+    ladder = mod._get_lang_preference('en')
+    assert ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER), ladder
+
+
+def test_a_new_measure_reorders_the_ladder_with_no_cache_cleared(rig, monkeypatch):
+    """The ladder's cache knows which audio.cpp voices fall behind, so the
+    measure a check records moves the voice on the next read."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    before = mod._get_lang_preference('en')
+    assert before.index(mod.BACKEND_KOKORO) > before.index(mod.BACKEND_PIPER), before
+    eng._speech_cost[mod.BACKEND_KOKORO]['en']['cpu'] = dict(KEEPS_UP)
+    after = mod._get_lang_preference('en')
+    assert after.index(mod.BACKEND_KOKORO) < after.index(mod.BACKEND_PIPER), after
+
+
+def test_a_measure_on_the_gpu_does_not_place_a_voice_through_audio_cpp(rig, monkeypatch):
+    """Only its CPU row counts: audio.cpp's build here runs on the CPU."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    monkeypatch.setattr(mod, '_engine', eng)
+    eng._speech_cost = {mod.BACKEND_KOKORO: {'en': {'cuda': dict(FALLS_BEHIND)}}}
+    assert not mod._falls_behind_playback(mod.BACKEND_KOKORO)
+    eng._speech_cost = {mod.BACKEND_KOKORO: {'en': {'cpu': dict(FALLS_BEHIND)}}}
+    assert mod._falls_behind_playback(mod.BACKEND_KOKORO)
+
+
+@pytest.mark.parametrize('entry', ['line', 'segment'])
+def test_a_running_kokoro_through_audio_cpp_speaks_its_line_on_a_full_gpu(rig, monkeypatch, entry):
+    """Review rv_K1211 finding 1: its running worker reads as 'cuda' to the
+    speaking path, as one on CPU torch does; with 0.3 GB free it still says the
+    line itself (test_a_running_kokoro_without_headroom_hands_an_english_line_to_piper
+    is the same line with no audio.cpp: Piper says it)."""
+    mod = rig.mod
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_KOKORO, 'en', on_cuda=True)
+    rig.vram.free = NO_ROOM_GB
+    assert _speak(rig, eng, entry, EN, 'en') == rig.out
+    assert rig.log.spoken == [(mod.BACKEND_KOKORO, EN, 'en')]
