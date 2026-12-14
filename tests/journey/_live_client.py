@@ -1,7 +1,8 @@
 """Live-HTTP client for the running Nunba desktop instance.
 
-Journey tests under J200-series target the ALREADY-RUNNING Nunba
-(PID 1612 on :5000 at test time), not a freshly-imported Flask
+Journey tests under J200-series target an ALREADY-RUNNING Nunba (the
+one NUNBA_LIVE_URL names, or the journey harness on :5189; never the
+owner's installed app on :5000 by itself), not a freshly-imported Flask
 app.  Importing main.py pulls in HARTOS + autogen + torch → many
 seconds of cold start that blows past pytest's timeout.
 
@@ -24,7 +25,8 @@ import time
 import pytest
 import requests
 
-NUNBA_BASE = os.environ.get("NUNBA_LIVE_URL", "http://localhost:5000")
+from tests.e2e.conftest import _pick_live_base_url
+
 # Short timeouts — live tests need to run fast or bail.
 DEFAULT_TIMEOUT = float(os.environ.get("NUNBA_LIVE_TIMEOUT", "8"))
 
@@ -80,29 +82,20 @@ class _LiveNunba:
         return _Resp(r)
 
 
-def _live_nunba_reachable(base: str, timeout: float = 3.0) -> bool:
-    try:
-        r = requests.get(f"{base}/status", timeout=timeout)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
 @pytest.fixture
 def live_nunba():
-    """Return a live-HTTP client for the running Nunba instance.
+    """Return a live-HTTP client for the live Nunba the one picker names
+    (tests/e2e/conftest.py _pick_live_base_url, which also checks /status):
+    NUNBA_LIVE_URL, or the journey harness on :5189.  The owner's installed
+    app on :5000 is driven only when NUNBA_LIVE_URL names it.
 
-    Skips the test if the live instance is unreachable.  The running
-    instance is assumed to be the frozen desktop build on :5000
-    (PID typically in the thousands) driven by a human operator — we
-    don't own its lifecycle.
+    Skips the test when no live instance is named and up.
     """
-    if not _live_nunba_reachable(NUNBA_BASE):
-        pytest.skip(
-            f"Live Nunba unreachable at {NUNBA_BASE}/status — "
-            "start the desktop app or set NUNBA_LIVE_URL."
-        )
-    return _LiveNunba(NUNBA_BASE)
+    base = _pick_live_base_url()
+    if not base:
+        pytest.skip("No live Nunba named and up: set NUNBA_LIVE_URL to the "
+                    "instance to drive.")
+    return _LiveNunba(base)
 
 
 def _unique_device_id(prefix: str) -> str:

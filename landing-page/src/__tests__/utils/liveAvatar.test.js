@@ -280,6 +280,78 @@ describe('the live player', () => {
     expect(v.play).toHaveBeenCalled();
   });
 
+  // Live 12-08 19:53:51 (#382): the face caught up with its stream and paused at the buffer end;
+  // the server then closed the stream normally.  Nothing restarted a paused face with nothing left
+  // ahead, and a paused element never fires 'ended', so the reply never ended and the page kept
+  // the mic deaf until a reload.  The stream's own close ends the face.
+  it('a face paused at its buffer end ends when its stream closes (#382)', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    let i = 0;
+    fetchWith(() => ({
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: () => {
+            i += 1;
+            if (i === 1) return Promise.resolve({done: false, value: new Uint8Array(30)});
+            return gate.then(() => ({done: true}));
+          },
+        }),
+      },
+    }));
+    const onEnd = jest.fn();
+    const onFail = jest.fn();
+    const {v} = start({onEnd, onFail}, 3);
+    await flush(10);
+    jest.advanceTimersByTime(250); // the whole 3 s reply is buffered: it plays
+    expect(v.play).toHaveBeenCalled();
+    v.dispatchEvent(new Event('playing'));
+    v.currentTime = 3; // it played to the end of what came
+    jest.advanceTimersByTime(100); // the buffer rule pauses it there: the stream is still open
+    expect(v.paused).toBe(true);
+    release(); // the server closes the stream
+    await flush(20);
+    jest.advanceTimersByTime(250);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledWith({natural: false, playedS: 3, cut: false});
+    expect(onFail).not.toHaveBeenCalled();
+    expect(deletes).toEqual([]); // the whole stream arrived: nothing to stop on the server
+  });
+
+  // A face waits for its next sentence while its stream stays open: a 12.4 s gap between
+  // sentences was measured on 12-03.  Only the stream's close ends it (rv_mic F6).
+  it('a face paused at its buffer end waits while its stream is still open', async () => {
+    let i = 0;
+    fetchWith(() => ({
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: () => {
+            i += 1;
+            if (i === 1) return Promise.resolve({done: false, value: new Uint8Array(30)});
+            return new Promise(() => {}); // the next sentence has not been voiced yet
+          },
+        }),
+      },
+    }));
+    const onEnd = jest.fn();
+    const onFail = jest.fn();
+    const {p, v} = start({onEnd, onFail}, 3);
+    await flush(10);
+    jest.advanceTimersByTime(250);
+    v.dispatchEvent(new Event('playing'));
+    v.currentTime = 3;
+    jest.advanceTimersByTime(100);
+    expect(v.paused).toBe(true);
+    p.grow(6); // the next sentence's bundle says the reply runs to 6 s
+    jest.advanceTimersByTime(13000);
+    expect(onEnd).not.toHaveBeenCalled();
+    expect(onFail).not.toHaveBeenCalled();
+    expect(p.active).toBe(true);
+    expect(deletes).toEqual([]);
+  });
+
   it('a stream that fails before any of it arrived falls back to the audio, once, and stops the server', async () => {
     fetchWith(streamOf([], {failAfter: 0}));
     const onFail = jest.fn();
