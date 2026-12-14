@@ -31,7 +31,7 @@ const drawnAbove = new Function(`return (${cut(LIST_SRC, 'export const drawnAbov
 const helpers = new Function('window', 'drawnAbove', `${cut(SRC, 'export function chatScrollBox(endEl) {',
   '\n// Samples per captured mic frame').replace(/export /g, '')}
   return {chatScrollBox, boxAtEnd, followsNewMessages, chatEnd};`)(window, drawnAbove);
-const effects = cut(SRC, '  const chatAtEndRef = useRef(true);', '  const scrollToBottom = () => {');
+const effects = cut(SRC, '  const chatAtEndRef = useRef(true);', '  const scrollToBottom = (');
 // eslint-disable-next-line no-new-func
 const runEffects = new Function('useRef', 'useEffect', 'chatScrollBox', 'boxAtEnd', 'followsNewMessages',
   'chatEnd', 'messagesEndRef', 'messages', 'shouldScroll', 'setShouldScroll', 'scrollToBottom', 'probe',
@@ -288,5 +288,77 @@ describe('chatEnd counts the end the person sees without text (#82/#111, rv_demo
 
   test('a card still open, sent again on the next look, leaves the end as it was', () => {
     expect(grew([own, card()], [own, card()])).toBe(false);
+  });
+});
+
+// #200, owner 2026-12-08: "after an agent is selected it usually scrolls to
+// bottom immediately this is another regression after some ui changes".
+// Opening an agent clears the chat to the carried setup cards (no rows), then
+// loads its history; the server copy may fill an empty chat later.  The chat
+// filling from no rows lands on the latest message at once ('auto'), wherever
+// the view sat over the setup cards.
+describe('opening an agent lands on its latest message (#200)', () => {
+  const setupCard = {type: 'setup_progress', jobType: 'tts', steps: [{message: 'downloading'}]};
+  const agentA = [{type: 'user', content: 'hi A'}, {type: 'assistant', content: 'hello from A'}];
+  const agentB = [{type: 'user', content: 'hi B'}, {type: 'assistant', content: 'hello from B'},
+    {type: 'assistant', content: 'the latest from B'}];
+
+  function opened() {
+    const probe = {};
+    const scroll = jest.fn();
+    const view = render(<Page messages={agentA} tick={0} scrollToBottom={scroll} probe={probe} />);
+    act(() => { jest.advanceTimersByTime(60); });
+    const show = (next) => {
+      view.rerender(<Page messages={next} tick={0} scrollToBottom={scroll} probe={probe} />);
+      act(() => { jest.advanceTimersByTime(60); });
+    };
+    const scrollUp = () => {
+      const box = view.getByTestId('box');
+      sized(box);
+      box.scrollTop = 0;
+      act(() => { box.dispatchEvent(new Event('scroll')); });
+    };
+    show([setupCard]);                       // the switch clears to the carried setup cards
+    scroll.mockClear();
+    return {scroll, show, scrollUp};
+  }
+
+  test('the history loading into the cleared chat lands at the end at once', () => {
+    const page = opened();
+    page.show([...agentB, setupCard]);
+    expect(page.scroll).toHaveBeenCalledTimes(1);
+    expect(page.scroll).toHaveBeenCalledWith('auto');
+  });
+
+  test('setup cards taller than the chat, the view left on them: the open still lands at the end', () => {
+    const page = opened();
+    page.scrollUp();                         // the view sits on the carried cards
+    page.show([...agentB, setupCard]);
+    expect(page.scroll).toHaveBeenCalledWith('auto');
+  });
+
+  test('an empty chat filled later by the server copy lands at the end', () => {
+    const page = opened();
+    page.show([setupCard]);                  // no saved rows on this device
+    expect(page.scroll).not.toHaveBeenCalled();
+    page.show([...agentB, setupCard]);       // the server history arrives
+    expect(page.scroll).toHaveBeenCalledWith('auto');
+  });
+
+  test('after the open, a new reply follows a reader at the end as before (smooth)', () => {
+    const page = opened();
+    page.show(agentB);
+    page.scroll.mockClear();
+    page.show([...agentB, {type: 'assistant', content: 'one more'}]);
+    expect(page.scroll).toHaveBeenCalledWith('smooth');
+  });
+
+  test('after the open, older rows loading above do not pull a reader who scrolled up', () => {
+    const page = opened();
+    page.show(agentB);
+    page.scrollUp();
+    page.scroll.mockClear();
+    page.show([{type: 'user', content: 'older'}, {type: 'assistant', content: 'older reply'}, ...agentB]);
+    expect(page.scroll).not.toHaveBeenCalled();
   });
 });

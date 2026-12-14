@@ -45,6 +45,11 @@ import pytest
 
 pytestmark = pytest.mark.journey
 
+# This file checks that the handshake calls the player, with sounddevice.play
+# replaced by its own spy (section 3), so it keeps the real _play_locally that
+# tests/conftest.py's _no_real_speaker otherwise stands in for.
+REAL_SPEAKER_PATH = True
+
 
 # ────────────────────────────────────────────────────────────────────
 # 1. Real-engine synthesis — the ONLY assertion that would catch a

@@ -141,6 +141,12 @@ def rig(monkeypatch, tmp_path):
                   mod.BACKEND_INDIC_PARLER: 'tts_indic_parler'}
     monkeypatch.setattr(mod.TTSEngine, '_get_vram_tool_name',
                         classmethod(lambda cls, b: vram_tools.get(b)))
+    # Which packages import is kept on the class, for every test in the
+    # process.  A "does not import" another test left there drops that voice
+    # from the ladder (_fallback_voices); this rig fakes no import state, so it
+    # starts with none.  On CI, with no transformers or parler_tts, a leftover
+    # entry dropped mms_tts and Indic Parler here (run 47710153497).
+    monkeypatch.setattr(mod.TTSEngine, '_import_check_cache', {})
 
     eng = mod.TTSEngine.__new__(mod.TTSEngine)
     eng.auto_init = True
