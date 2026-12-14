@@ -7,6 +7,13 @@
  * pins the contract on the pure helper (extracted for testability).
  */
 
+// markdown-to-jsx does not load under jest (its 'entities' subpath); the preview's marks are
+// checked in the real page by Cypress chat-agent-selection 5.8.
+jest.mock('markdown-to-jsx', () => {
+  const React = require('react');
+  return {__esModule: true, default: ({children}) => React.createElement('span', null, children)};
+});
+
 const {
   STALE_CEILING_SEC,
   computeIsReallyCompleted,

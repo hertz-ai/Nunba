@@ -86,10 +86,15 @@ class TestB_WampSecurity:
         assert _authorize_topic_for_authid(
             'com.hertzai.hevolve.chat.alice', 'bob') is False
 
-    def test_b1_public_prefix_open_to_anonymous(self):
+    def test_b1_everyone_topic_open_to_anonymous(self):
+        """community.feed is everyone's topic, open to an anonymous session.
+        chat.social is one person's bus topic: HARTOS d89d50223 removed the
+        public-prefix list that once opened it to anonymous sessions, and the
+        router now asks HARTOS realtime_acl.topic_open_to, which refuses a
+        session with no user."""
         from wamp_router import _authorize_topic_for_authid
-        assert _authorize_topic_for_authid('chat.social', 'anonymous') is True
         assert _authorize_topic_for_authid('community.feed', 'anonymous') is True
+        assert _authorize_topic_for_authid('chat.social', 'anonymous') is False
 
     def test_b1_anonymous_refused_user_scoped(self):
         from wamp_router import _authorize_topic_for_authid
@@ -243,9 +248,12 @@ class TestE_Resilience:
         assert 'k199' in d  # newest kept
         assert 'k0' not in d  # oldest evicted
 
-    def test_e3_disk_preflight_min_is_10gb(self):
+    def test_e3_disk_preflight_min_is_7gb(self):
+        """76cbae0f lowered the floor from 10 GB to 7 GB on purpose: the
+        partial build it guards against had 4.3 GB free, and 10 GB refused
+        machines that could build."""
         src = (REPO / 'scripts' / 'build.py').read_text(encoding='utf-8')
-        assert '_MIN_DISK_GB = 10' in src or '_MIN_DISK_GB = 10.0' in src
+        assert '_MIN_DISK_GB = 7.0' in src
 
     def test_e6_hartos_adapter_tuple_timeout(self):
         src = (REPO / 'routes' / 'hartos_backend_adapter.py').read_text(encoding='utf-8')
@@ -264,10 +272,10 @@ class TestE_Resilience:
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestF_Vision:
-    def test_f5_wizard_adds_qwen08b(self):
-        src = (REPO / 'desktop' / 'ai_installer.py').read_text(encoding='utf-8')
-        assert 'Qwen3.5-0.8B' in src
-        assert 'unsloth/Qwen3.5-0.8B-GGUF' in src
+    # F5 (the setup wizard fetched the 0.8B itself) was withdrawn on
+    # purpose: the wizard installs through the app's first-run setup, and
+    # the 0.8B arrives when the caption server first starts, as after any
+    # install (tests/test_the_setup_wizard_installs_the_configured_model.py).
 
     def test_f1_qwen08b_is_available_file_aware(self, tmp_path, monkeypatch):
         """is_available() is True when the 0.8B's weights are in Nunba's
@@ -328,12 +336,10 @@ class TestF_Vision:
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestG_Hygiene:
-    def test_g1_setup_lock_bypass_threadlocal_exists(self):
-        src = (REPO / 'main.py').read_text(encoding='utf-8')
-        assert '_setup_lock_bypass = threading.local()' in src
-        assert '_patched_check' in src
-        assert '_setup_lock_bypass.active = True' in src
-        assert '_setup_lock_bypass.active = False' in src
+    # G1 (setup-lock bypass) left main.py for HARTOS
+    # hartos/hartos_bootstrap.py, whose test_bootstrap_a2a.py covers it.
+    # G3 (flat mode drops seed peers) was reversed on purpose by HARTOS
+    # 93393ff7a (universal peer join).
 
     def test_g2_hf_hub_offline_not_auto_set(self):
         src = (REPO / 'main.py').read_text(encoding='utf-8')
@@ -342,17 +348,6 @@ class TestG_Hygiene:
         # And there's a comment explaining why we leave it alone
         assert 'do NOT force-set HF_HUB_OFFLINE' in src or \
                'HF_HUB_OFFLINE=1 globally at boot' in src
-
-    def test_g3_flat_mode_strips_seed_peers(self):
-        hartos = REPO.parent / 'HARTOS'
-        if not hartos.is_dir():
-            pytest.skip('HARTOS sibling missing')
-        src = (hartos / 'integrations' / 'social' /
-               'peer_discovery.py').read_text(encoding='utf-8')
-        fn_start = src.find('def _announce_to_all')
-        fn_end = src.find('\n    def ', fn_start + 1)
-        body = src[fn_start:fn_end]
-        assert 'difference_update(self.seed_peers)' in body
 
     def test_g4_rotating_file_handler_used(self):
         gui = (REPO / 'app.py').read_text(encoding='utf-8')
@@ -394,25 +389,27 @@ class TestH_Cleanup:
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestJ_ProbeCorrectness:
-    def test_j1_model_lifecycle_excludes_llm_from_swap(self):
-        hartos = REPO.parent / 'HARTOS'
-        if not hartos.is_dir():
-            pytest.skip('HARTOS sibling missing')
-        src = (hartos / 'integrations' / 'service_tools' /
-               'model_lifecycle.py').read_text(encoding='utf-8')
-        fn_start = src.find('def request_swap')
-        fn_end = src.find('\n    def ', fn_start + 1)
-        body = src[fn_start:fn_end]
-        assert "s.name.startswith('llm-')" in body or \
-               "model_type != 'llm'" in body
+    # J1 (the LLM is never swapped out) moved into HARTOS
+    # model_lifecycle.ModelState.is_language_model, covered by HARTOS
+    # test_model_lifecycle_main_llm_pin.py and test_model_lifecycle_pinning.py.
 
     def test_probe_dispatcher_routes_venv_to_is_venv_healthy(self):
-        from tts.tts_engine import _is_venv_backend, _probe_backend_runnable
-        # indic_parler is the one known venv backend
-        assert _is_venv_backend('indic_parler') is True
-        # Main-interp backends are NOT flagged as venv
-        assert _is_venv_backend('kokoro') is False
-        assert _is_venv_backend('chatterbox_turbo') is False
+        """A voice is a venv voice exactly when HARTOS's engine registry
+        says install_target='venv', asked by its registry id.  This used
+        to list kokoro and chatterbox_turbo as in-process voices; HARTOS
+        has since moved both into venvs of their own."""
+        tts_router = pytest.importorskip(
+            'integrations.channels.media.tts_router')
+        from tts.tts_engine import _is_venv_backend
+        for engine_id, spec in tts_router.ENGINE_REGISTRY.items():
+            assert _is_venv_backend(engine_id) is (
+                spec.install_target == 'venv'), engine_id
+        # Nunba's older names are asked by their registry ids
+        assert _is_venv_backend('f5') is _is_venv_backend('f5_tts')
+        assert _is_venv_backend('chatterbox_multilingual') is \
+            _is_venv_backend('chatterbox_ml')
+        # Piper is bundled and runs in this process
+        assert _is_venv_backend('piper') is False
 
     def test_warmup_probe_uses_canonical_import_name(self):
         """Commit 273b3237: main.py warmup uses _get_required_package +
@@ -509,14 +506,6 @@ class TestLM_Smaller:
         assert 'timeout=(5, 60)' in src
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# I2 — drift-guard test already exists, this is a smoke check for it
-# ═══════════════════════════════════════════════════════════════════════
-
-class TestI_DriftGuard:
-    def test_speakers_drift_guard_file_present(self):
-        guard = REPO / 'tests' / 'unit' / 'test_indic_parler_speakers_drift.py'
-        assert guard.is_file()
-        content = guard.read_text(encoding='utf-8')
-        assert '_SPEAKERS' in content
-        assert 'ast.literal_eval' in content or 'ast.parse' in content
+# I2's speakers drift guard (tests/unit/test_indic_parler_speakers_drift.py)
+# was deleted on purpose by 77b03884, which removed the second speakers list
+# it guarded.

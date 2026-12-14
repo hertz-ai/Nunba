@@ -27,7 +27,9 @@ _tlib = None       # torch/lib DLL path
 def probe_err_path(backend: str) -> str:
     """Return the canonical path to a backend's probe-error file.
 
-    ``~/Documents/Nunba/logs/probe_<backend>.err``.  Single source of
+    ``probe_<backend>.err`` in the one log folder, HARTOS
+    core.platform_paths.get_log_dir() (which keeps a source run under
+    pytest off the owner's real folder, #384).  Single source of
     truth — both `_write_probe_err` (writer) and downstream consumers
     in `tts.package_installer` (which include the path in error_advice
     context dicts AND read the file in `_self_heal_missing_transitives`
@@ -35,10 +37,8 @@ def probe_err_path(backend: str) -> str:
     cannot drift between writer and reader.  Underscore prefix dropped
     so `package_installer` can import it as a supported public symbol.
     """
-    return os.path.join(
-        os.path.expanduser('~'), 'Documents', 'Nunba', 'logs',
-        f'probe_{backend}.err',
-    )
+    from core.platform_paths import get_log_dir
+    return os.path.join(get_log_dir(), f'probe_{backend}.err')
 
 
 def _write_probe_err(backend: str, content: str) -> None:
@@ -53,8 +53,8 @@ def _write_probe_err(backend: str, content: str) -> None:
     grep this file when triaging a broken engine; the latest failure
     is what they need.
     """
-    _err_file = probe_err_path(backend)
     try:
+        _err_file = probe_err_path(backend)
         os.makedirs(os.path.dirname(_err_file), exist_ok=True)
         with open(_err_file, 'w') as _ef:
             _ef.write(content)
