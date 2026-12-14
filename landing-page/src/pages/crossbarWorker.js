@@ -1,7 +1,7 @@
+import {API_BASE_URL} from '../config/apiBase';
+
 import autobahn from 'autobahn';
 import axios from 'axios';
-
-import {API_BASE_URL} from '../config/apiBase';
 
 let connectionInstance = null;
 let reconnectTimer = null;
