@@ -39,9 +39,15 @@ def tmp_nunba_dir(tmp_path):
 
 
 @pytest.fixture
-def db_app(tmp_nunba_dir):
-    """Create a minimal Flask app with db_routes registered, using temp DB."""
+def db_app(tmp_nunba_dir, monkeypatch):
+    """Create a minimal Flask app with db_routes registered, using temp DB.
+
+    An agent's history GET tells HARTOS's face the agent was opened (#195); stubbed here, so an
+    agent record on this machine can never start a real face load from a unit test (rv_a37 N3)."""
     from flask import Flask
+
+    monkeypatch.setattr('integrations.service_tools.avatarforcing_tool.agent_opened',
+                        lambda prompt_id: None)
 
     with patch.dict(os.environ, {"NUNBA_DATA_DIR": tmp_nunba_dir}):
         # Force reload of the module so it picks up the patched env
