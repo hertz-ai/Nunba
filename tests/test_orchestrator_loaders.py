@@ -434,7 +434,12 @@ class TestSTTLoader(unittest.TestCase):
         with patch('tts.package_installer.has_nvidia_gpu', return_value=False), \
              patch('tts.package_installer.is_cuda_torch', return_value=False), \
              patch('importlib.util.find_spec', return_value=MagicMock()):
-            self.assertTrue(self.loader.download(self._stt_entry()))
+            # A row with a runner that needs no fetch here (sherpa): its
+            # backend is an engine whisper_tool runs.  A row whose backend is
+            # not (ModelEntry's default 'torch') is not downloaded (design
+            # hf_any_model_1208 step B).
+            self.assertTrue(self.loader.download(
+                self._stt_entry(id='stt-sherpa-whisper-small', backend='sherpa_onnx')))
 
     def test_download_cuda_install_fails(self):
         # install_cuda_torch was renamed install_gpu_torch when ROCm /
@@ -442,12 +447,18 @@ class TestSTTLoader(unittest.TestCase):
         # which wasn't accurate anymore.
         with patch('tts.package_installer.has_nvidia_gpu', return_value=True), \
              patch('tts.package_installer.is_cuda_torch', return_value=False), \
-             patch('tts.package_installer.install_gpu_torch', return_value=(False, 'err')):
-            self.assertFalse(self.loader.download(self._stt_entry()))
+             patch('tts.package_installer.install_gpu_torch',
+                   return_value=(False, 'err')) as install:
+            self.assertFalse(self.loader.download(
+                self._stt_entry(id='stt-faster-whisper-base', backend='faster_whisper')))
+        install.assert_called_once()
 
     def test_download_exception_returns_false(self):
-        with patch('tts.package_installer.has_nvidia_gpu', side_effect=Exception("boom")):
-            self.assertFalse(self.loader.download(self._stt_entry()))
+        with patch('tts.package_installer.has_nvidia_gpu',
+                   side_effect=Exception("boom")) as asked:
+            self.assertFalse(self.loader.download(
+                self._stt_entry(id='stt-faster-whisper-base', backend='faster_whisper')))
+        asked.assert_called_once()
 
 
 # ═══════════════════════════════════════════════════════════════════════

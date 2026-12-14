@@ -238,8 +238,12 @@ describe('AgentPermissionsPanel: the switch', () => {
     expect(within(row).getByText('On')).toBeTruthy();
     fireEvent.click(within(row).getByRole('button', {name: OFF_LABEL}));
     await waitFor(() => expect(consentApi.decline).toHaveBeenCalledTimes(1));
+    // never_ask_again: the standing off for this agent, which a camera or
+    // screen card left open at this moment cannot make a no for one request
+    // (owner 2026-12-08; HARTOS ConsentService.decline).
     expect(consentApi.decline).toHaveBeenCalledWith(
-      {consent_type: 'computer_control', scope: '*', agent_id: AGENT});
+      {consent_type: 'computer_control', scope: '*', agent_id: AGENT,
+       never_ask_again: true});
     expect(consentApi.reopen).not.toHaveBeenCalled();
     await waitFor(() => expect(
       within(screen.getByTestId('permission-computer_control'))

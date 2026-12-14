@@ -72,8 +72,12 @@ def on_windows():
 def run(image, gdi, presence=None):
     user32, gdi32, _ = gdi
     presence = presence or MagicMock()
+    # A refused bitmap reads ctypes.get_last_error, which ctypes has on
+    # Windows only (CI run 47710153497, ubuntu and macOS): part of the OS
+    # boundary these tests fake.
     with on_windows(), patch.object(glass, '_gdi', return_value=(user32, gdi32)), \
-            patch.object(platform_utils, 'set_window_floating_presence', presence):
+            patch.object(platform_utils, 'set_window_floating_presence', presence), \
+            patch.object(ctypes, 'get_last_error', return_value=0, create=True):
         return glass.apply_image_alpha(FakeTk(), image)
 
 
