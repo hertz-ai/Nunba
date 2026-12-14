@@ -318,6 +318,7 @@ class TestStartBootstrap:
         """POST /api/hart/seal's handler with the name registry's answer stubbed."""
         from flask import Flask
         from hartos import hart_onboarding
+
         import routes.chatbot_routes as cr
         monkeypatch.setattr(hart_onboarding.HARTNameRegistry, 'seal_name',
                             staticmethod(lambda **kw: sealed))
