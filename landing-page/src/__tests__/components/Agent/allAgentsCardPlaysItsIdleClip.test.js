@@ -9,7 +9,7 @@
  * idleLinkOf).  The real Agents overlay is drawn, as allAgentsShowEachAgentsOwnFace does.
  */
 import React from 'react';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {act, fireEvent, render, screen} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 
 jest.mock('../../../assets/images/AgentPoster.png', () => 'agent-poster.png', {virtual: true});
@@ -91,5 +91,26 @@ test('no card plays its clip until it is hovered or focused, and it stops when l
   fireEvent.focus(card);
   expect(cardOf('Face 3').querySelector('video')).not.toBeNull();
   fireEvent.blur(card);
+  expect(container.querySelectorAll('video').length).toBe(0);
+});
+
+test("mouse and focus share the card: leaving a focused card, or tabbing to its Talk button, keeps the one clip playing (rv_ac41 F2)", () => {
+  const {container} = drawn([WITH_CLIP, NO_CLIP]);
+  const card = cardOf('Face Test Cut').closest('.agent-card');
+  const talk = card.querySelector('button');
+  expect(talk).not.toBeNull();
+  act(() => card.focus());                    // real focus: document.activeElement is the card
+  fireEvent.mouseEnter(card);
+  const clip = card.querySelector('video');
+  expect(clip).not.toBeNull();
+  fireEvent.mouseLeave(card);                 // the mouse goes, focus stays on the card
+  expect(card.querySelector('video')).toBe(clip);
+  // A Tab to the Talk button, as a browser delivers it: the card's focusout (relatedTarget =
+  // the button) is handled and rendered before the button's focusin bubbles to the card.
+  fireEvent.blur(card, {relatedTarget: talk});
+  expect(card.querySelector('video')).toBe(clip);
+  fireEvent.focus(talk);
+  expect(card.querySelector('video')).toBe(clip);   // the same element: never unmounted, never restarted
+  act(() => card.blur());                     // focus leaves the card with no mouse over it
   expect(container.querySelectorAll('video').length).toBe(0);
 });

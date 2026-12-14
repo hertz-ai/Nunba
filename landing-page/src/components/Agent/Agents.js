@@ -406,7 +406,16 @@ const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) =
   // clip at once put up to 63 video decoders on the page on build #51.
   const [clipShown, setClipShown] = useState(false);
   const showClip = () => setClipShown(true);
-  const hideClip = () => setClipShown(false);
+  // Mouse and focus share the one flag, so each hides the clip only when the other no longer
+  // holds the card (rv_ac41 F2): the mouse leaving a focused card kept nothing playing, and focus
+  // moving to the card's own Talk button blurred the card and restarted its clip.  As
+  // VoiceOrbPage's focusout handler reads relatedTarget.
+  const hideClipOnLeave = (e) => {
+    if (!e.currentTarget.contains(document.activeElement)) setClipShown(false);
+  };
+  const hideClipOnBlur = (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setClipShown(false);
+  };
 
   const handleButtonClick = () => {
     if (isOverlay) {
@@ -451,9 +460,9 @@ const AgentCard = ({agent, index = 0, isOverlay = false, onSelect = () => {}}) =
       onClick={handleButtonClick}
       onKeyDown={handleKeyDown}
       onMouseEnter={showClip}
-      onMouseLeave={hideClip}
+      onMouseLeave={hideClipOnLeave}
       onFocus={showClip}
-      onBlur={hideClip}
+      onBlur={hideClipOnBlur}
       role="button"
       tabIndex={0}
       aria-label={`Talk to ${agent.name}`}
