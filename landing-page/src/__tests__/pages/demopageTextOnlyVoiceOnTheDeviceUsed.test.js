@@ -61,6 +61,8 @@ function page({currentTurn = null, ttsEnabled = true, element = audioElement(),
     setAnimatingMessageIndex: () => {},
     setShouldScroll: () => {},
     setDuration: () => {},
+    typeWithVoice: () => {}, // #194: its typing follows its clips (demopageTypingFollowsTheVoice)
+    typeWithClip: () => {},
     setWaitingText: () => {},
     setLoading: () => {},
     setIsRequestInFlight: () => {},

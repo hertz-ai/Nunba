@@ -71,6 +71,7 @@ function page() {
       // Demopage's open-mic refs (07ebe6b9): each .current is a function.
       cutEarlierSpeechRef: {current: () => {}}, takeHeardTurnRef: {current: () => {}},
       messagesRef, announcedCapsRef: {current: new Set()},
+      currentAgentRef: {current: SPEECH}, // the agent open now, read by the turn-end save (#205 review)
       loadingRetryRef: {current: 0}, loadingRetryTimersRef: {current: []},
       setMessages: (v) => { msgs = typeof v === 'function' ? v(msgs) : v; messagesRef.current = msgs; },
       setCurrentAgent: () => {},

@@ -28,6 +28,7 @@ import {render, screen, fireEvent, waitFor} from '@testing-library/react';
 import {MemoryRouter, Routes, Route, useLocation} from 'react-router-dom';
 
 import {matchAgentBySlug, agentPath} from '../../../utils/agentSlug';
+import {agentKey} from '../../../utils/agentMediaMode';
 
 jest.mock('../../../assets/images/AgentPoster.png', () => 'agent-poster.png', {virtual: true});
 jest.mock('../../../components/footer', () => ({__esModule: true, default: () => null}));
@@ -127,6 +128,7 @@ function demopageOpens({agentData, agentName, search}) {
     // Demopage's one idle-face pick (utils/idleFace) and its failed-link memory.
     idleLinkOf,
     failedIdleUrlsRef: {current: new Set()},
+    urlSeenRef: {current: null}, // the URL the effect last saw (#205 review: an agent being made)
   };
   const names = Object.keys(scope);
   // eslint-disable-next-line no-new-func
@@ -273,6 +275,7 @@ function chatPage(open) {
     askStatesRef: {current: {}},
     navigate: (url) => { page.urls.push(url); },
     agentPath,
+    agentKey, // handleButtonClick compares agents by key (#176 F2)
     decryptedUserId: null,
     isGuestMode: true,
     chatApi: {syncAgents: () => Promise.resolve()},

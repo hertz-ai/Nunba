@@ -9,8 +9,9 @@
  * the security control").
  */
 import {
-  CONSENT_ASKS, FINGERPRINT_CAPTION, PRIVACY_CARD_TYPES, askTitle, askerName, askerOf, canDecline,
-  declineLabel, declineNote, deviceFingerprint, grantLabel, isPerRequester,
+  CONSENT_ASKS, FINGERPRINT_CAPTION, NEVER_ASK_AGAIN_LABEL, PRIVACY_CARD_TYPES, askTitle, askerName,
+  askerOf, canDecline, declineLabel, declineNote, deviceFingerprint, grantLabel, isPerRequester,
+  neverAskAgainLabel,
 } from '../constants/consentAsks';
 
 const KEY = '3f9a1c0277deb4e1' + 'c'.repeat(48);
@@ -102,6 +103,34 @@ describe('declineNote: only a credential promises "Allow asking again"', () => {
     const other = declineNote('data_access', 'No');
     expect(other).not.toMatch(/Allow asking again/);
     expect(other).not.toMatch(/Privacy settings/);
+  });
+});
+
+describe('the card says whether its plain no is for one request (owner 2026-12-08, rv_cam2 N1)', () => {
+  // HARTOS ConsentService.decline decides whether a plain no is for the
+  // asking request only, and request_consent puts that answer on the card
+  // (no_is_for_this_request).  The page words the card from the field and
+  // keeps no copy of the rule: its copy went untrue once (rv_cam F5).
+  test('a card that says so: the plain no is for this request', () => {
+    const note = declineNote('camera_capture', "Don't allow Agent Vijai", true);
+    expect(note).toMatch(/"Don't allow Agent Vijai" is for this request/);
+    expect(note).toMatch(/asks again the next time it needs it/);
+    expect(note).not.toMatch(/"Don't allow Agent Vijai" lasts until/);
+    expect(note).toMatch(new RegExp(`"${NEVER_ASK_AGAIN_LABEL}" lasts until you allow it again in Privacy settings`));
+    expect(neverAskAgainLabel(true)).toBe('Never ask again for this agent');
+  });
+
+  test('the field decides, not the type', () => {
+    // A camera card without the field (an older HARTOS, or a no that
+    // stands): the no lasts, and there is no choice to add.
+    expect(declineNote('camera_capture', "Don't allow Agent Vijai", false))
+      .toMatch(/"Don't allow Agent Vijai" lasts until you allow it again in Privacy settings/);
+    expect(declineNote('screen_capture', "Don't allow"))
+      .toMatch(/"Don't allow" lasts until you allow it again in Privacy settings/);
+    expect(neverAskAgainLabel(false)).toBeNull();
+    expect(neverAskAgainLabel(undefined)).toBeNull();
+    // Any card HARTOS says it of reads the same way.
+    expect(declineNote('computer_control', 'No', true)).toMatch(/"No" is for this request/);
   });
 });
 

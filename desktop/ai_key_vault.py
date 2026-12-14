@@ -145,6 +145,23 @@ def hold_in_hartos(key_name: str, value: str) -> bool:
         return False
 
 
+def release_from_hartos(key_name: str) -> bool:
+    """hold_in_hartos's pair: HARTOS's vault drops its held copy
+    (release_credential, which tells on_credential_removed listeners).
+    False when HARTOS is not installed: nothing holds a copy then.  Any
+    other failure (a HARTOS older than release_credential, a vault that
+    raises) propagates, because HARTOS may still hold the key and the
+    caller must not report it gone (rv_fwd X1)."""
+    try:
+        from hartos.ai_key_vault import get_ai_key_vault
+    except ImportError:
+        logger.debug("HARTOS not installed; no held copy of %s to release",
+                     key_name)
+        return False
+    get_ai_key_vault().release_credential(key_name)
+    return True
+
+
 def _get_machine_identity() -> str:
     """Derive a machine-unique string from hardware identifiers."""
     parts = [str(uuid.getnode())]  # MAC address
@@ -295,6 +312,19 @@ class AIKeyVault:
 
     def get_tool_key(self, key_name: str) -> str | None:
         return self._cache.get('_tool_keys', {}).get(key_name)
+
+    def delete_tool_key(self, key_name: str):
+        """Forget a tool key and undo what this vault handed out, so nothing
+        reads it any more, with no restart: the environment loses it only
+        while it still holds the value this vault put there (a value the
+        process was launched with, or that something else set, stays), and
+        HARTOS drops its held copy.  If HARTOS cannot drop it, that error
+        reaches the caller (release_from_hartos)."""
+        stored = self._cache.get('_tool_keys', {}).pop(key_name, None)
+        self._save()
+        if stored and os.environ.get(key_name) == stored:
+            os.environ.pop(key_name, None)
+        release_from_hartos(key_name)
 
     # ------------------------------------------------------------------
     # Channel secrets (Discord tokens, Slack webhooks, etc.)
