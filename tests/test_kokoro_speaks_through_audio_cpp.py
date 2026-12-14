@@ -138,6 +138,20 @@ def test_the_download_reads_audio_cpps_releases_and_installs_beside_llama_cpp(mo
     assert LlamaInstaller.RELEASES_REPO == 'ggml-org/llama.cpp'
 
 
+@pytest.mark.parametrize('platform, library', [
+    ('win32', 'espeak-ng.dll'), ('darwin', 'libespeak-ng.dylib'), ('linux', 'libespeak-ng.so')])
+def test_each_os_names_its_own_espeak_library(monkeypatch, platform, library):
+    monkeypatch.setattr(audio_cpp, 'sys', types.SimpleNamespace(platform=platform))
+    assert audio_cpp.espeak_library_name() == library
+
+
+@pytest.mark.parametrize('os_name, exe', [
+    ('windows', 'audiocpp_server.exe'), ('linux', 'audiocpp_server'), ('darwin', 'audiocpp_server')])
+def test_each_os_names_its_own_server(os_name, exe):
+    inst = _installer(os_name)
+    assert inst.server_path() == inst.install_dir / 'build' / 'bin' / 'Release' / exe
+
+
 # ── What is set up, and the worker pointed at it ─────────────────────
 
 @pytest.fixture
@@ -171,7 +185,10 @@ def storage(tmp_path, monkeypatch):
 def box(tmp_path, monkeypatch, storage):
     """A machine where audio.cpp can be set up: the voice's venv holds the
     espeakng_loader eSpeak-ng, the server is where try_download_prebuilt puts
-    it, and the GGUF is where model_storage fetched it."""
+    it, and the GGUF is where model_storage fetched it.  The library and the
+    server have this OS's file names, as audio_cpp looks for them (Windows
+    names alone left the box empty on Linux and macOS: CI run on #109,
+    14 Dec)."""
     import core.venv_paths as venv_paths
     venvs = tmp_path / 'venvs'
     monkeypatch.setattr(venv_paths, 'venv_site_packages',
@@ -181,10 +198,10 @@ def box(tmp_path, monkeypatch, storage):
         if espeak:
             loader = venvs / 'kokoro' / 'Lib' / 'site-packages' / 'espeakng_loader'
             (loader / 'espeak-ng-data').mkdir(parents=True, exist_ok=True)
-            (loader / 'espeak-ng.dll').write_bytes(b'MZ')
+            (loader / audio_cpp.espeak_library_name()).write_bytes(b'MZ')
             (loader / 'espeak-ng-data' / 'phontab').write_bytes(b'x')
         if server:
-            exe = _installer().install_dir / 'build' / 'bin' / 'Release' / 'audiocpp_server.exe'
+            exe = audio_cpp.AudioCppInstaller().server_path()
             exe.parent.mkdir(parents=True, exist_ok=True)
             exe.write_bytes(b'MZ')
         if model:
@@ -223,7 +240,7 @@ def test_what_is_set_up_is_found_with_the_venvs_espeak(box):
     assert env == {
         'AUDIOCPP_SERVER': audio_cpp.AudioCppInstaller().find_server(),
         'AUDIOCPP_MODEL': str(box.gguf),
-        'AUDIOCPP_ESPEAK_LIBRARY': str(loader / 'espeak-ng.dll'),
+        'AUDIOCPP_ESPEAK_LIBRARY': str(loader / audio_cpp.espeak_library_name()),
         'AUDIOCPP_ESPEAK_DATA': str(loader / 'espeak-ng-data'),
     }
     assert audio_cpp.installed_stamp(BACKEND_KOKORO)
