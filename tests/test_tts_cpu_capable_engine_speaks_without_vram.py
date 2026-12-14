@@ -572,6 +572,32 @@ def test_the_order_asks_the_room_test_hartos_places_it_by(rig, monkeypatch, fits
     assert ahead == (expected == 'kokoro'), ladder
 
 
+@pytest.mark.parametrize('alive, run_mode, expected', [(True, 'cpu', 'piper'),
+                                                       (True, 'gpu', 'kokoro'),
+                                                       (False, 'cpu', 'kokoro')],
+                         ids=['running-on-the-cpu', 'running-on-the-gpu', 'not-running'])
+def test_a_running_worker_keeps_its_place_whatever_the_room_now(rig, monkeypatch, alive,
+                                                                run_mode, expected):
+    """rv_bea1 A2: HARTOS places the worker when it starts and keeps it there,
+    so a Kokoro already speaking on the CPU (placed on a full card, or fallen
+    back from a failed GPU start) stays behind playback when the card frees
+    up; ordered first, it was #233 for the rest of the session."""
+    import types
+    from tts import package_installer
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cuda')
+    rig.vram.free = 4.0
+    worker = types.SimpleNamespace(run_mode=run_mode, is_alive=lambda: alive)
+    monkeypatch.setattr(package_installer, 'venv_engine_worker',
+                        lambda engine: worker if engine == 'kokoro' else None)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    ladder = mod._get_lang_preference('en')
+    ahead = ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER)
+    assert ahead == (expected == 'kokoro'), ladder
+
+
 def test_a_measure_on_the_gpu_does_not_place_a_voice_through_audio_cpp(rig, monkeypatch):
     """Only its CPU row is read for speed: on its CPU build audio.cpp runs on
     the CPU, and a GPU build is ordered by the room HARTOS places it by."""

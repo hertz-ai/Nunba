@@ -1161,28 +1161,32 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # reorders on the next read too.
     on_audio_cpp = frozenset(be for be in prefs if _speaks_through_audio_cpp(be))
     behind = frozenset(be for be in on_audio_cpp if _falls_behind_playback(be))
-    # Those on a GPU build (the install record's AUDIOCPP_BACKEND) that the
-    # card has room for: HARTOS starts them on the GPU exactly when
-    # vram_manager.can_fit says so (kokoro_tool._kokoro_placement, the test
-    # _fits_now asks too), so they fit as they are whatever their CPU speed.
-    # can_fit counts the voice's own booking and the room held for a chat model
-    # that is starting, which free_gb does not (rv_471c A: ordered first while
-    # HARTOS placed it on the CPU).  In the key, so an upgrade or a change of
-    # room reorders on the next read (rv_2848 F4).
+    # Those on a GPU build (the install record's AUDIOCPP_BACKEND) that run on
+    # the GPU: HARTOS starts them there exactly when vram_manager.can_fit says
+    # so (kokoro_tool._kokoro_placement, the test _fits_now asks too), so they
+    # fit as they are whatever their CPU speed.  can_fit counts the voice's own
+    # booking and the room held for a chat model that is starting, which
+    # free_gb does not (rv_471c A).  A running worker keeps its placement for
+    # its life, so one already on the CPU (placed there on a full card, or
+    # fallen back from a failed GPU start) has no room whatever can_fit says
+    # now (rv_bea1 A2).  In the key, so an upgrade, a change of room or a new
+    # worker reorders on the next read (rv_2848 F4).
     from tts import audio_cpp
     on_gpu_build = [be for be in on_audio_cpp
                     if ((audio_cpp.runtime(be) or {}).get('AUDIOCPP_BACKEND') or 'cpu') != 'cpu']
     gpu_room = frozenset()
     if on_gpu_build:
-        try:
-            from integrations.service_tools.vram_manager import vram_manager
-        except ImportError:
-            vram_manager = None
-        if vram_manager is not None:
-            gpu_room = frozenset(
-                be for be in on_gpu_build
-                if TTSEngine._get_vram_tool_name(be)
-                and vram_manager.can_fit(TTSEngine._get_vram_tool_name(be)))
+        from integrations.service_tools.vram_manager import vram_manager
+        from tts.package_installer import registry_engine_id, venv_engine_worker
+
+        def _runs_on_gpu(be: str) -> bool:
+            tool = TTSEngine._get_vram_tool_name(be)
+            if not tool or not vram_manager.can_fit(tool):
+                return False
+            worker = venv_engine_worker(registry_engine_id(be))
+            return not (worker is not None and worker.is_alive()
+                        and worker.run_mode == 'cpu')
+        gpu_room = frozenset(be for be in on_gpu_build if _runs_on_gpu(be))
     cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch,
                  on_audio_cpp, behind, gpu_room)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
