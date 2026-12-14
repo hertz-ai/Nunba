@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars, react-hooks/exhaustive-deps */
-import TypeWriterForSubtitle from './TypeWriterSubtitle';
+import TypeWriterForSubtitle, {closeTypedMarks} from './TypeWriterSubtitle';
 
 import hourglassAnimation from '../../assets/hourglass-lottie.json';
 import {OverlayContent, askClosedText, closedWithAnswer, dismissAskEverywhere} from '../../components/AgentOverlay/AgentOverlay';
@@ -55,6 +55,10 @@ const ASSISTANT_MD_OPTS = {
 const AssistantMarkdown = React.memo(function AssistantMarkdown({content}) {
   return <Markdown options={ASSISTANT_MD_OPTS}>{content || ''}</Markdown>;
 });
+
+// What a reply's typewriter has typed so far, drawn as a finished reply is (#194); the whole
+// line as written, its marks untouched (rv_194c N5: a closing "_" was cut off).
+const drawTyped = (typed, whole) => <AssistantMarkdown content={whole ? typed : closeTypedMarks(typed)} />;
 
 
 
@@ -238,6 +242,20 @@ function InlineAgentCard({message, setMessages}) {
     }));
     return () => offs.forEach((off) => { if (typeof off === 'function') off(); });
   }, [component, state]);
+  // Put off on any surface (HARTOS ask.later, owner 2026-12-10: "Later means
+  // at all places"): this row is put off too, as its own "Not now" does, and
+  // HARTOS sending the ask again when the period ends opens it again
+  // (AgentOverlay.chatMessagesAfterCard).  An agent's ask is named by its
+  // ask_id, a consent ask by its row id (request_id).
+  useEffect(() => {
+    if (state || !component) return undefined;
+    const id = component.ask_id || component.request_id;
+    if (!id) return undefined;
+    const off = realtimeService.on('ask.later', (later) => {
+      if (later && later.ask_id === id) setState('put_off');
+    });
+    return () => { if (typeof off === 'function') off(); };
+  }, [component, state]);
   if (state === 'done' || state === 'elsewhere') {
     return (
       <div data-testid="chat-card-done" style={{opacity: 0.75}}>
@@ -271,6 +289,10 @@ const ChatMessageList = ({
   currentThinkingId,
   animatingMessageIndex,
   duration,
+  // How far the voiced reply being said may type now, {text, upTo} (Demopage typeWithClip, #194).
+  typingHold = null,
+  // The typed line grew (#258): Demopage's chat follows it down when the reader is at the end.
+  onTyped,
   isTextMode,
   videoUrl,
   idleVideoUrl,
@@ -800,13 +822,20 @@ const ChatMessageList = ({
                           <AssistantMarkdown content={message.content} />
                         </div>
                       ) : animatingMessageIndex === index && duration > 0 ? (
-                        // Typewriter animation needs raw chars — Markdown
-                        // post-renders once the typewriter completes via
-                        // the next state transition into the static branch.
+                        // The typewriter counts raw chars; what it has typed is drawn with the
+                        // reply's own formatting as it goes (#194, #39 walk: raw ** showed while
+                        // the line typed), and the static branch takes over once it completes.
                         <TypeWriterForSubtitle
                           text={message.content}
                           duration={duration}
-                          isIdle={isIdleVideo(videoUrl)}
+                          format={drawTyped}
+                          // The line a voice is saying types with it over the idle clip too, never
+                          // drawn whole before its voice (#194 review); any other line there shows whole.
+                          isIdle={isIdleVideo(videoUrl)
+                            && !(typingHold && typingHold.text === message.content)}
+                          upTo={typingHold && typingHold.text === message.content
+                            ? typingHold.upTo : undefined}
+                          onGrow={onTyped}
                         />
                       ) : (
                         <div>

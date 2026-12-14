@@ -544,7 +544,6 @@ def test_a_key_typed_on_the_desktop_card_brings_the_voice_back(
     monkeypatch.setenv(KEY, 'placeholder')
     monkeypatch.delenv(KEY)
     monkeypatch.setattr(dv, 'reads_from_env', lambda name: name == KEY)
-    monkeypatch.setattr(routes, '_is_owner_credential', lambda name: False)
     app = flask.Flask(__name__)
     with app.test_request_context(json={
             'key_type': 'tool_key', 'key_name': KEY,

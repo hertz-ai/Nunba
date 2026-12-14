@@ -151,20 +151,33 @@ def test_every_nunba_preset_resolves_through_that_one_table():
     )
 
 
+def _int_literals(node):
+    """Every int written as code under ``node``, as text.  Comments and
+    docstrings are not code, so prose that names an old number does not
+    count as stating it."""
+    return {str(sub.value) for sub in ast.walk(node)
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, int)}
+
+
 def test_neither_repo_restates_the_duplicated_literals():
     """The nine numbers appear in the table and in no other table.
 
     Guards the exact regression this change undoes: two tables holding
-    byte-identical literals four months apart.
+    byte-identical literals four months apart.  Both halves read the
+    code, not the text: a comment in HARTOS's ladder (64a0d090d) names
+    22938 to say a row's size is an estimate that overstates its file,
+    and a text search failed on it (Nunba CI run 47710153497).
     """
     import inspect
+    import textwrap
 
     from integrations.service_tools.model_catalog import ModelCatalog
 
     import llama.llama_installer as installer_mod
 
-    hartos_ladder = inspect.getsource(ModelCatalog._populate_llm_models)
-    restated = [lit for lit in DUPLICATED_LITERALS if lit in hartos_ladder]
+    hartos_ladder = ast.parse(textwrap.dedent(
+        inspect.getsource(ModelCatalog._populate_llm_models)))
+    restated = sorted(_int_literals(hartos_ladder) & set(DUPLICATED_LITERALS))
     assert restated == [], (
         f'HARTOS _populate_llm_models still states weight literals {restated} '
         f'instead of reading MODEL_WEIGHT_BYTES'
@@ -178,9 +191,7 @@ def test_neither_repo_restates_the_duplicated_literals():
         if not any(isinstance(t, ast.Name) and t.id == 'MODEL_PRESETS'
                    for t in node.targets):
             continue
-        for sub in ast.walk(node.value):
-            if isinstance(sub, ast.Constant) and isinstance(sub.value, int):
-                preset_literals.add(str(sub.value))
+        preset_literals |= _int_literals(node.value)
     clash = sorted(preset_literals & set(DUPLICATED_LITERALS))
     assert clash == [], (
         f'Nunba MODEL_PRESETS still hard-codes weight literals {clash}; they '
