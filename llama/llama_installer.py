@@ -494,6 +494,10 @@ class LlamaInstaller:
     # candidate, and /api/llm/status polls; cache by mtime so a binary is
     # spawned with --version at most once until it changes on disk.
     _version_cache: dict[str, tuple[float, int]] = {}
+    #: The GitHub repo whose releases try_download_prebuilt reads.  A ggml
+    #: runtime set up the same way (tts.audio_cpp.AudioCppInstaller) names
+    #: its own repo and its own _select_release_assets.
+    RELEASES_REPO = "ggml-org/llama.cpp"
 
     def __init__(self, install_dir: str | None = None, models_dir: str | None = None, *, config_dir=None):
         """
@@ -1179,9 +1183,13 @@ class LlamaInstaller:
         count = 0
 
         def _flatten_prefix(names: list) -> str:
-            for n in names:
-                if "/" in n and not n.endswith("/"):
-                    return n.split("/")[0] + "/"
+            # The one top-level folder every file is in, or none.  Taking the
+            # first folder seen stripped it from its own files only: audio.cpp's
+            # flat zip (server at the root, model_specs/ and tools/ beside it)
+            # had tools/ spilled into the binary's folder (2026-12-11).
+            tops = {n.split("/")[0] for n in names}
+            if len(tops) == 1 and all("/" in n for n in names):
+                return tops.pop() + "/"
             return ""
 
         def _write(base: str, data: bytes, executable: bool):
@@ -1250,7 +1258,7 @@ class LlamaInstaller:
             # produced a llama-server.  Scan recent releases and take the first
             # that carries a compatible binary asset (the per-build `bNNNNN`
             # tags, which are not flagged "latest").
-            releases_url = ("https://api.github.com/repos/ggml-org/llama.cpp"
+            releases_url = (f"https://api.github.com/repos/{self.RELEASES_REPO}"
                             "/releases?per_page=20")
             req = urllib.request.Request(releases_url)
             req.add_header('User-Agent', 'Nunba/1.0')

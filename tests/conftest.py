@@ -181,6 +181,31 @@ def _no_real_first_voice_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_audio_cpp_set_up(monkeypatch):
+    """A test never fetches audio.cpp or points a real worker at it.
+
+    The engine that speaks sets audio.cpp up at its start
+    (TTSEngine._set_up_audio_cpp_voices), and a voice install takes the same
+    step (audio_cpp.install).  A test run's home has no audio.cpp, but the
+    voice venvs are the machine's, and the kokoro venv's eSpeak-ng would let
+    the step fetch the server zip and the GGUF over the network and start a
+    real worker and server (review rv_K1211 finding 3).  What audio_cpp found
+    is forgotten per test.  tests/test_kokoro_speaks_through_audio_cpp.py
+    gives the real ones back.
+    """
+    try:
+        import tts.tts_engine as _te
+        from tts import audio_cpp as _ac
+        monkeypatch.setattr(_te.TTSEngine, '_set_up_audio_cpp_voices',
+                            lambda self: None)
+        monkeypatch.setattr(_ac, 'install', lambda backend: False)
+        monkeypatch.setattr(_ac, '_FOUND', {})
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_handshake_verdict_from_another_test():
     """Each test starts with no voice handshake verdict kept.
 
