@@ -552,3 +552,84 @@ def test_a_demoted_voice_on_audio_cpp_is_healed_whatever_the_card(
     assert machine.synthesised == [BACKEND_KOKORO]
     assert not engine._is_demoted(BACKEND_KOKORO)
     assert asked == []
+
+
+def _kokoro_on_audio_cpp(monkeypatch, on_audio_cpp):
+    from tts import audio_cpp
+    monkeypatch.setattr(audio_cpp, 'runtime',
+                        lambda b: {'server': 'audiocpp_server.exe'}
+                        if on_audio_cpp and b == BACKEND_KOKORO else None)
+
+
+@pytest.mark.parametrize('on_audio_cpp', [True, False])
+def test_a_voice_on_audio_cpp_fits_a_full_card(
+        state_path, machine, monkeypatch, on_audio_cpp):
+    """rv_4f30 B-F1: _fits_now asked the card for kokoro on audio.cpp, so on a
+    full card (or no GPU) its first check never ran and English stayed Piper.
+    Kokoro on the GPU still needs the room."""
+    from integrations.service_tools.vram_manager import vram_manager
+    _kokoro_on_audio_cpp(monkeypatch, on_audio_cpp)
+    monkeypatch.setattr(vram_manager, 'can_fit', lambda tool_name: False)
+    engine = TTSEngine(auto_init=False)
+    assert engine._fits_now(BACKEND_KOKORO) is on_audio_cpp
+
+
+class _LoadedVoice:
+    def __init__(self, name, unloaded):
+        self.name, self.unloaded = name, unloaded
+
+    def unload_model(self):
+        self.unloaded.append(self.name)
+
+
+@pytest.mark.parametrize('on_audio_cpp', [True, False])
+def test_switching_to_a_voice_on_audio_cpp_unloads_and_books_nothing(
+        state_path, machine, monkeypatch, on_audio_cpp):
+    """rv_4f30 B-F1: a switch to kokoro on audio.cpp unloaded the loaded Tamil
+    GPU voice, released its budget and booked kokoro's on a card it never
+    uses.  It now leaves them, as a switch to Piper does; kokoro on the GPU
+    still makes its room."""
+    from tts.tts_engine import BACKEND_INDIC_PARLER
+    _kokoro_on_audio_cpp(monkeypatch, on_audio_cpp)
+    monkeypatch.setattr(TTSEngine, '_pin_active_tts_backend',
+                        lambda self, new_backend, unloaded=(): None)
+    engine = TTSEngine(auto_init=False)
+    unloaded, booked, released = [], [], []
+    engine._backends = {BACKEND_INDIC_PARLER: _LoadedVoice(BACKEND_INDIC_PARLER, unloaded)}
+    engine._active_backend = BACKEND_INDIC_PARLER
+    engine._vram_manager = types.SimpleNamespace(allocate=booked.append,
+                                                 release=released.append)
+    engine._switch_backend(BACKEND_KOKORO)
+    assert engine._active_backend == BACKEND_KOKORO
+    if on_audio_cpp:
+        assert (unloaded, booked, released) == ([], [], [])
+        assert BACKEND_INDIC_PARLER in engine._backends
+    else:
+        assert unloaded == [BACKEND_INDIC_PARLER]
+        assert released == [engine._get_vram_tool_name(BACKEND_INDIC_PARLER)]
+        assert booked == [engine._get_vram_tool_name(BACKEND_KOKORO)]
+
+@pytest.mark.parametrize('on_audio_cpp', [True, False])
+def test_an_idle_voice_on_audio_cpp_stays_through_a_switch_to_a_gpu_voice(
+        state_path, machine, monkeypatch, on_audio_cpp):
+    """rv_daf4 F3: a switch to another GPU voice unloaded an idle kokoro on
+    audio.cpp as if it held room this engine booked (it books none), and the
+    next English line started its server again.  It now stays, as Piper does;
+    the active voice still goes, and kokoro not on audio.cpp goes as before."""
+    from tts.tts_engine import BACKEND_CHATTERBOX_TURBO, BACKEND_INDIC_PARLER
+    _kokoro_on_audio_cpp(monkeypatch, on_audio_cpp)
+    monkeypatch.setattr(TTSEngine, '_pin_active_tts_backend',
+                        lambda self, new_backend, unloaded=(): None)
+    engine = TTSEngine(auto_init=False)
+    unloaded, released = [], []
+    engine._backends = {BACKEND_INDIC_PARLER: _LoadedVoice(BACKEND_INDIC_PARLER, unloaded),
+                        BACKEND_KOKORO: _LoadedVoice(BACKEND_KOKORO, unloaded)}
+    engine._active_backend = BACKEND_INDIC_PARLER
+    engine._vram_manager = types.SimpleNamespace(allocate=lambda name: None,
+                                                 release=released.append)
+    engine._switch_backend(BACKEND_CHATTERBOX_TURBO)
+    if on_audio_cpp:
+        assert unloaded == [BACKEND_INDIC_PARLER]
+        assert BACKEND_KOKORO in engine._backends
+    else:
+        assert sorted(unloaded) == sorted([BACKEND_INDIC_PARLER, BACKEND_KOKORO])
