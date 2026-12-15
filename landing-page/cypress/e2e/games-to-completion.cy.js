@@ -242,14 +242,13 @@ function engineText(doc) {
  * Whose piece a Checkers square holds: 'red', 'black' or 'empty'.
  *
  * Classified by hue rather than by an exact string. The men are
- * rgb(229,57,53) and rgb(51,51,51), but a crowned king need not paint itself
- * the same shade, and matching exact colours would quietly stop seeing a
- * piece the moment it is promoted.
+ * rgb(229,57,53) and rgb(51,51,51). A king keeps its man's colour in
+ * Checkers.js and only adds a crown, but exact matching would stop seeing
+ * a king the day it is painted another shade.
  *
- * The square may BE the piece. The cell list holds the innermost clickable
- * element, so on an occupied square that can be the piece itself rather than
- * a cell wrapping one -- reading only children[0] then reports every square
- * as empty, which is what left the board frozen at five pieces a side.
+ * Only the square carries onClick in CheckersBoard, so cell.el is the
+ * square and the piece is one of its children. The square's own colour
+ * reads as neither red nor black.
  */
 function occupantOf(cell, win) {
   const kindOf = (bg) => {
