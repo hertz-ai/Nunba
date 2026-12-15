@@ -1,8 +1,7 @@
 import OTPModal from './OTPModal';
 
-import {setSessionPhone} from '../hooks/useAuthSession';
+import {setAuthFromOtp} from '../hooks/useAuthSession';
 import {mailerApi} from '../services/socialApi';
-import {encrypt} from '../utils/encryption';
 
 import Alert from '@mui/material/Alert';
 import {getCountries, getCountryCallingCode} from 'libphonenumber-js';
@@ -160,10 +159,6 @@ export default function NewSignUp() {
     SetUserType(selectedType);
   };
 
-  const encryptData = (data) => {
-    return encrypt(data);
-  };
-
   const handleOtpVerification = async (e) => {
     e.preventDefault();
     if (!otp) {
@@ -183,13 +178,12 @@ export default function NewSignUp() {
       setExpireTime(expireTokenTime);
 
       if (result?.access_token) {
-        const encryptedUserId = encryptData(String(result.user_id));
-        const encryptedUserEmail = encryptData(result.email_address);
-        localStorage.setItem('access_token', result.access_token);
-        localStorage.setItem('user_id', encryptedUserId);
-        localStorage.setItem('email_address', encryptedUserEmail);
-        // The checkout names the payer by phone; see utils/checkoutSession.
-        setSessionPhone(result.phone_number);
+        // The one sign-in step: it tells the desktop first, marked as a
+        // sign-in (app.py set_storage keeps the login otherwise, 13 Dec),
+        // resends a missed post, then stores the login, the encrypted ids
+        // and the payer's phone (utils/checkoutSession).  This screen wrote
+        // its own copy before (rv_login1213 M1, rv_6f7c F1).
+        await setAuthFromOtp(result);
 
         setIsOtpModalOpen(false);
 
