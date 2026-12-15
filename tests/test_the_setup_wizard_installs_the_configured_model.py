@@ -10,10 +10,18 @@ install is the configured 4B), stored it in ~/.nunba/models over the
 person's saved or environment models folder, and fetched the 0.8B itself.
 
 These run the real install_all and install_llama, the real first-run setup
-(llama_config.initialize_llama_on_first_run) and the real LlamaInstaller
-constructor and models-folder rule.  Stood in: the config file
-(LlamaConfig), the endpoint scans (network), the GPU probe, and the
-installer's llama.cpp download and model download.
+(llama_config.initialize_llama_on_first_run), the real LlamaConfig on a
+scratch folder, and the real LlamaInstaller constructor and models-folder
+rule.  Stood in: the endpoint scans (network), the GPU probe, the lookup
+for a llama-server binary, and the installer's llama.cpp download and model
+download.
+
+rv_3053 (2026-12-09) found the first fold reported "Local AI is available"
+with no model fetched whenever the setup's runtime checks answered first:
+setup already marked finished (app.py marks it after any wizard install,
+even a failed one), any llama-server binary on the box (another product's
+included), or an AI server already running (Ollama, which the person had
+just passed over for the bundled install).
 """
 import sys
 
@@ -24,25 +32,8 @@ import llama.llama_config as lc
 import llama.llama_installer as li
 
 
-class _Config:
-    """The part of LlamaConfig the first-run setup reads and writes."""
-
-    def __init__(self, selected_index):
-        self.config = {'selected_model_index': selected_index}
-        self.setup_finished = False
-
-    def is_first_run(self):
-        return not self.setup_finished
-
-    def mark_first_run_complete(self):
-        self.setup_finished = True
-
-    def _save_config(self):
-        pass
-
-
 @pytest.fixture
-def new_box(monkeypatch, tmp_path):
+def new_box(monkeypatch, tmp_path, tmp_config_dir):
     """A new install on a box with a 24 GB NVIDIA card: no AI running, no
     llama.cpp, no model, and the person's models folder set to its own
     place (NUNBA_MODELS_DIR, which LlamaInstaller.resolve_models_dir reads
@@ -51,13 +42,14 @@ def new_box(monkeypatch, tmp_path):
     monkeypatch.setenv('NUNBA_MODELS_DIR', str(chosen))
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('USERPROFILE', str(tmp_path / 'home'))
-    record = {'fetched': [], 'download_ok': True, 'install_error': None}
+    record = {'fetched': [], 'download_ok': True, 'install_error': None,
+              'binary': None, 'running': None, 'scans': 0, 'on_disk': False}
 
     class _Installer(li.LlamaInstaller):
         """The real constructor and folder rule; the network is stood in."""
 
         def find_llama_server(self, *_a, **_k):
-            return None
+            return record['binary']
 
         def install_llama_cpp(self, progress_callback=None):
             if record['install_error'] is not None:
@@ -68,19 +60,23 @@ def new_box(monkeypatch, tmp_path):
             return True
 
         def is_model_downloaded(self, preset):
-            return False
+            return record['on_disk']
 
         def download_model(self, preset, progress_callback=None):
             record['fetched'].append((preset.display_name, self.models_dir))
             return record['download_ok']
 
+    def _scan(*_a, **_k):
+        record['scans'] += 1
+        return record['running']
+
     # Both names the code can reach it by: the first-run setup's and the module's.
     monkeypatch.setattr(li, 'LlamaInstaller', _Installer)
     monkeypatch.setattr(lc, 'LlamaInstaller', _Installer)
-    config = _Config(selected_index=0)
+    config = lc.LlamaConfig(config_dir=tmp_config_dir)
     monkeypatch.setattr(lc, 'LlamaConfig', lambda *_a, **_k: config)
-    monkeypatch.setattr(lc, 'scan_existing_llm_endpoints', lambda *_a, **_k: None)
-    monkeypatch.setattr(lc, 'scan_openai_compatible_ports', lambda *_a, **_k: None)
+    monkeypatch.setattr(lc, 'scan_existing_llm_endpoints', _scan)
+    monkeypatch.setattr(lc, 'scan_openai_compatible_ports', _scan)
     monkeypatch.setattr(ai, 'detect_gpu', lambda: {
         'available': True, 'type': 'cuda', 'name': 'NVIDIA GeForce RTX 4090',
         'vram_gb': 24.0, 'driver_cuda_ok': True})
@@ -90,10 +86,6 @@ def new_box(monkeypatch, tmp_path):
     wizard = ai.AIInstaller(base_dir=str(tmp_path / 'nunba'),
                             progress_callback=lambda message, pct: shown.append(message))
     return wizard, record, config, chosen.resolve(), shown
-
-
-def _configured(config):
-    return li.MODEL_PRESETS[config.config['selected_model_index']]
 
 
 def test_install_bundled_ai_downloads_the_configured_model_into_the_persons_folder(new_box):
@@ -106,7 +98,53 @@ def test_install_bundled_ai_downloads_the_configured_model_into_the_persons_fold
     _ok, results = wizard.install_all(skip_tts=True, skip_endpoint_scan=True)
 
     assert results['components']['llama']['success'] is True, results
-    assert record['fetched'] == [(_configured(config).display_name, chosen)], record
+    assert record['fetched'] == [
+        (config.get_selected_model_preset().display_name, chosen)], record
+
+
+def test_setup_marked_finished_with_no_model_still_installs_the_model(new_box):
+    """app.py marks setup finished after any "Install bundled AI", a failed
+    one too, so the next wizard run starts with first_run false and nothing
+    on disk.  The install it asks for must still fetch the model."""
+    wizard, record, config, _chosen, _shown = new_box
+    config.mark_first_run_complete()
+
+    ok, message = wizard.install_llama()
+
+    assert ok, message
+    assert [name for name, _folder in record['fetched']] == [
+        config.get_selected_model_preset().display_name], record
+
+
+def test_a_llama_server_already_on_the_box_still_gets_the_model(new_box):
+    """A binary found on the box (here another product's build, which the
+    lookup also returns) says nothing about a model; the install fetches it."""
+    wizard, record, config, _chosen, _shown = new_box
+    record['binary'] = str(_chosen.parent / '.trueflow' / 'llama.cpp' / 'llama-server')
+
+    ok, message = wizard.install_llama()
+
+    assert ok, message
+    assert [name for name, _folder in record['fetched']] == [
+        config.get_selected_model_preset().display_name], record
+
+
+def test_choosing_bundled_ai_over_a_running_server_installs_the_bundled_one(new_box):
+    """The person chose "Install bundled AI" over Ollama running here; the
+    wizard passes skip_endpoint_scan for that.  The install neither scans
+    for nor adopts the running server: it fetches the model and leaves the
+    config on local AI."""
+    wizard, record, config, _chosen, _shown = new_box
+    record['running'] = {'name': 'Ollama', 'base_url': 'http://127.0.0.1:11434/v1',
+                         'type': 'ollama'}
+
+    _ok, results = wizard.install_all(skip_tts=True, skip_endpoint_scan=True)
+
+    assert results['components']['llama']['success'] is True, results
+    assert [name for name, _folder in record['fetched']] == [
+        config.get_selected_model_preset().display_name], record
+    assert record['scans'] == 0, record
+    assert config.config.get('use_external_llm') is False, config.config
 
 
 def test_a_configured_choice_other_than_the_default_is_what_is_installed(new_box):
@@ -119,6 +157,23 @@ def test_a_configured_choice_other_than_the_default_is_what_is_installed(new_box
 
     assert ok, message
     assert [name for name, _folder in record['fetched']] == [li.MODEL_PRESETS[1].display_name]
+
+
+def test_bundled_ai_installed_last_time_fetches_nothing_again(new_box):
+    """Owner, 12 Dec: "if bundled ai was already installed in last
+    installation what will happen?"  The last install left llama.cpp and the
+    configured model on the box and marked setup finished; a second "Install
+    bundled AI" finds both, fetches nothing, and says the AI is available."""
+    wizard, record, config, chosen, _shown = new_box
+    config.mark_first_run_complete()
+    record['binary'] = str(chosen.parent / 'nunba' / 'llama.cpp' / 'llama-server')
+    record['on_disk'] = True
+
+    ok, message = wizard.install_llama()
+
+    assert ok, message
+    assert record['fetched'] == [], record
+    assert config.is_first_run() is False
 
 
 def test_a_failed_model_download_is_a_failed_install(new_box):
