@@ -24,15 +24,19 @@
  */
 
 import { firstChatTime, isChatMessage, mergeRestoredMessages, timeOf } from './mergeRestoredMessages';
+import { apiCache } from '../services/apiCache';
 
 // Setup/install cards (Demopage isGlobalSetupCard, chat/SetupProgressCard)
 // report system-wide state and ride along across agent switches; they are
 // never part of one agent's conversation.
 const SETUP_CARD_TYPES = ['setup_progress', 'llm_setup_card'];
 
-// /conversation answers the newest rows first and 100 of them unless asked;
-// the longest chat measured on 2026-11-04 (agent 54) had 290 rows.
-export const SERVER_HISTORY_LIMIT = 1000;
+// /conversation answers the newest rows first.  The newest 100 come first and
+// the older ones as the person scrolls up (restoreServerHistory `before`; owner
+// 2026-12-13: "load the last 100 messages chunk first folowed by the older on
+// scrolling up just like whatsapp teams").  It was 1000: measured 13 Dec, a
+// switch to Speech Therapy (1000 rows) drew 19,020 DOM nodes.
+export const SERVER_HISTORY_LIMIT = 100;
 
 export function isSetupCard(message) {
   return !!message && SETUP_CARD_TYPES.includes(message.type);
@@ -188,25 +192,47 @@ export function mergeServerHistory(local, serverHistory) {
   return older.length ? mergeRestoredMessages(base, older) : base;
 }
 
+// Every cached page of one agent's rows (any user, any `before`), by the key
+// services/apiCache builds: "<scope>:GET:/conversation:{...,"topic":"agent_<id>"}".
+const historyKeyOf = (promptId) =>
+  new RegExp(`:GET:/conversation:.*"topic":"agent_${String(promptId).replace(/[^\w-]/g, '\\$&')}"`);
+
 /**
- * Fetch the agent's server copy and merge it into the chat on screen, but
+ * Drop the cached rows of one agent, so its next read asks the server: the
+ * page has just saved a turn there (Demopage saveMessagesToStorage), or is
+ * opening the agent.  An open must reach the server: the history GET is how
+ * HARTOS learns the agent was opened and keeps or warms its face
+ * (routes/db_routes.py agent_opened, #195; rv_278 C1).
+ */
+export function forgetServerHistory(promptId) {
+  if (promptId) apiCache.invalidate(historyKeyOf(promptId));
+}
+
+/**
+ * Read the agent's server copy and merge it into the chat on screen, but
  * only while that agent is still the open one (isOpen), so a slow answer never
  * lands in another agent's chat.  Resolves to the number of messages the
- * server copy held (0 when it held none or could not be read).
+ * server copy held (0 when it held none), or null when it could not be read.
+ *
+ * readFn(params) answers the rows: services/socialApi chatApi.getConversation,
+ * through the page's one cache (services/axiosFactory + apiCache), so the 2-5
+ * loads of one agent switch (measured 13 Dec: handleButtonClick, the URL
+ * effect and the agents read each load it) share one request.
+ *
+ * `before` (a row's created_date, as the oldest server message's timestamp
+ * holds it): the page of rows older than that, for the person scrolling up.
  */
-export function restoreServerHistory({fetchFn, userId, promptId, isOpen, setMessages, limit = SERVER_HISTORY_LIMIT}) {
-  if (!promptId || typeof fetchFn !== 'function') return Promise.resolve(0);
-  const url =
-    `/conversation?user_id=${encodeURIComponent(userId || 'guest')}` +
-    `&topic=${encodeURIComponent(`agent_${promptId}`)}&limit=${limit}`;
+export function restoreServerHistory({readFn, userId, promptId, isOpen, setMessages, limit = SERVER_HISTORY_LIMIT, before = null}) {
+  if (!promptId || typeof readFn !== 'function') return Promise.resolve(0);
+  const params = {user_id: String(userId || 'guest'), topic: `agent_${promptId}`, limit,
+    ...(before ? {before} : {})};
   return Promise.resolve()
-    .then(() => fetchFn(url))
-    .then((res) => (res && res.ok ? res.json() : []))
+    .then(() => readFn(params))
     .then((rows) => {
       const history = historyFromServerRows(rows);
       if (history.length === 0 || !isOpen(promptId)) return 0;
       setMessages((prev) => mergeServerHistory(prev, history));
       return history.length;
     })
-    .catch(() => 0);
+    .catch(() => null);
 }

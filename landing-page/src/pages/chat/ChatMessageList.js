@@ -346,7 +346,11 @@ const ChatMessageList = ({
   ];
 
   return (
-    <div className="w-full px-3 py-4 space-y-6" role="log" aria-live="polite" aria-label="Chat messages">
+    // #268: a word too long for a line (a speech decode loop) wraps rather than running past the
+    // chat's edge, where the chat column (min-w-0) would cut it off.  break-words, not anywhere:
+    // anywhere also narrows table columns until short words split (rv_L1211 F2).
+    <div className="w-full px-3 py-4 space-y-6 break-words" role="log" aria-live="polite"
+      aria-label="Chat messages">
       {drawOrder.map(([message, index]) => {
         if (message.type === 'thinking_container') {
           if (!showThinkingTraces) return null;  // #508 — toggle OFF: hide collapsible

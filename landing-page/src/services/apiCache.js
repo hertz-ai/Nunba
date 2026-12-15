@@ -12,6 +12,14 @@
 // ── TTL Configuration (ms) ──────────────────────────────────────────────
 const DEFAULT_TTL = 60_000; // 1 minute
 
+// Refresh ahead, TTL only evicts (owner 2026-12-13: "proiactively refreshing stale
+// agents before TTL by design so that TTL is only for eviction ... tie them
+// togather").  An entry is served with no request until this fraction of its
+// TTL; from there to its TTL it is still served and a read renews it in the
+// background (axiosFactory), so a copy in use is replaced before it expires.
+// Past its TTL it is gone and the next read waits for the server.
+const REFRESH_AHEAD = 0.75;
+
 const TTL_RULES = [
   // ── Specific patterns FIRST (first-match-wins) ──
   {pattern: /\/feed\/agent-spotlight/, ttl: 600_000}, // 10min — spotlight is curated
@@ -32,6 +40,11 @@ const TTL_RULES = [
   {pattern: /\/auth\/me/, ttl: 300_000}, // 5min  — current user
   {pattern: /\/resonance/, ttl: 120_000}, // 2min  — resonance data
   {pattern: /\/achievements/, ttl: 300_000}, // 5min  — achievements
+  // The agent list and an agent's chat history, read on every agent switch (2-6
+  // times each per switch, measured 13 Dec).  A re-read that must see a new
+  // agent (#230) or a new turn drops its entry first (invalidate).
+  {pattern: /\/prompts/, ttl: 60_000}, // 1min  — agent list
+  {pattern: /\/conversation/, ttl: 60_000}, // 1min  — an agent's chat rows
 ];
 
 // ── Mutation → Invalidation Rules ───────────────────────────────────────
@@ -131,18 +144,19 @@ function getPublicTTL(url) {
 }
 
 /**
- * Check if a cache entry is still fresh.
+ * Check if a cache entry is still fresh: served with no request, until its
+ * refresh point (REFRESH_AHEAD of its TTL).
  */
 function isFresh(entry) {
-  return Date.now() - entry.timestamp < entry.ttl;
+  return Date.now() - entry.timestamp < entry.ttl * REFRESH_AHEAD;
 }
 
 /**
- * Check if a cache entry is stale but still usable for stale-while-revalidate.
- * We allow stale data up to 2x TTL.
+ * Check if a cache entry is past its refresh point but still served while it
+ * is renewed in the background.  Its TTL is where it is evicted (was 2x TTL).
  */
 function isUsable(entry) {
-  return Date.now() - entry.timestamp < entry.ttl * 2;
+  return Date.now() - entry.timestamp < entry.ttl;
 }
 
 /**
@@ -170,8 +184,9 @@ function set(key, data, url) {
 }
 
 /**
- * Get a cached response if fresh.
- * Returns { data, stale } or null.
+ * Get a cached response.
+ * Returns { data, stale } or null.  stale: past the refresh point, so the
+ * caller serves data AND renews the entry; null past the TTL (evicted).
  */
 function get(key) {
   const entry = _cache.get(key);
@@ -262,15 +277,41 @@ function invalidateOnMutation(url) {
 }
 
 /**
+ * Drop the user-scoped entries, and the reads in flight, whose key matches
+ * `pattern`, so the next read asks the server.  For a read that must see a
+ * change no mutation of a caching client announced: an agent built by a chat
+ * turn (#230), a turn the page just saved.  A dropped read in flight is never
+ * joined again, and its answer is not stored when it lands (the factory stores
+ * only for a read that still owns its slot, dedupFetch's owns()): it may hold what the
+ * server had before the change.
+ */
+function invalidate(pattern) {
+  for (const key of [..._cache.keys()]) {
+    if (pattern.test(key)) _cache.delete(key);
+  }
+  for (const key of [..._inFlight.keys()]) {
+    if (pattern.test(key)) _inFlight.delete(key);
+  }
+}
+
+/**
  * Deduplicate concurrent identical GET requests.
  * If a request for `key` is already in-flight, return the existing promise.
+ * `fn` gets `owns()`, true while this read still holds its slot: not dropped
+ * by invalidate, not replaced by a newer read of the key.  A function, not an
+ * object: axios copies plain-object options before the promise exists, so a
+ * slot object reached the response with promise null and nothing was ever
+ * stored (rv_278 N1); a function passes through as it is.
  */
 function dedupFetch(key, fn) {
   if (_inFlight.has(key)) {
     return _inFlight.get(key);
   }
-  const promise = fn().finally(() => {
-    _inFlight.delete(key);
+  let promise = null;
+  const owns = () => promise !== null && _inFlight.get(key) === promise;
+  promise = fn(owns).finally(() => {
+    // Only its own slot: invalidate may have dropped it and a newer read taken the key.
+    if (_inFlight.get(key) === promise) _inFlight.delete(key);
   });
   _inFlight.set(key, promise);
   return promise;
@@ -327,6 +368,7 @@ export const apiCache = {
   clearPublic,
   getPublicTTL,
   invalidateOnMutation,
+  invalidate,
   dedupFetch,
   clearAll,
   getStats,
