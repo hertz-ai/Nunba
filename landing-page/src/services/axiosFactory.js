@@ -82,11 +82,19 @@ export function createApiClient(
       const method = (config.method || 'get').toLowerCase();
       if (method !== 'get' || config.cache === false) return config;
 
+      // The background refresh started below: to the server, and its answer
+      // renews the entry (the response interceptor stores it under this key).
+      if (config._refresh) {
+        config._cacheKey = apiCache.buildKey(config);
+        return config;
+      }
+
       // ── Check public cache first ──────────────────────────────────
       const publicKey = apiCache.buildKey({...config, _publicScope: true});
       const publicCached = apiCache.getPublic(publicKey);
       if (publicCached !== null) {
         // Fresh public cache hit — serve to everyone without re-fetching
+        config._fromCache = true;
         config.adapter = () =>
           Promise.resolve({
             data: publicCached,
@@ -104,6 +112,7 @@ export function createApiClient(
 
       if (cached && !cached.stale) {
         // Fresh cache hit — skip network entirely
+        config._fromCache = true;
         config.adapter = () =>
           Promise.resolve({
             data: cached.data,
@@ -116,10 +125,36 @@ export function createApiClient(
       }
 
       if (cached && cached.stale) {
-        // Stale cache — return stale data now, revalidate in background
-        // Store stale data so response interceptor can return it
-        config._staleData = cached.data;
-        config._cacheKey = key;
+        // Past its refresh point, short of its TTL: served now, renewed in the
+        // background (owner 2026-12-13: "new data is persisted before TTL
+        // expiry").  Until then this branch waited for the server and kept the
+        // copy only for a failure.  One refresh per entry however many read
+        // it; a failed one leaves the copy to its TTL, with no banner.
+        apiCache
+          .dedupFetch(`refresh:${key}`, (owns) =>
+            instance.request({
+              method: 'get',
+              url: config.url,
+              params: config.params,
+              headers: config.headers,
+              timeout: config.timeout,
+              sendToken: config.sendToken,
+              silentError: true,
+              _refresh: true,
+              _owns: owns,
+            })
+          )
+          .catch(() => {});
+        config._fromCache = true;
+        config.adapter = () =>
+          Promise.resolve({
+            data: cached.data,
+            status: 200,
+            statusText: 'OK (cache, refreshing)',
+            headers: {},
+            config,
+          });
+        return config;
       }
 
       // Tag config for dedup + caching in response interceptor
@@ -139,7 +174,12 @@ export function createApiClient(
         const config = response.config || {};
         const method = (config.method || 'get').toLowerCase();
 
-        if (method === 'get' && config.cache !== false) {
+        // An answer the cache gave is not stored again: stored, it restarted the entry's clock
+        // on every read, so a list read often never reached its refresh point (13 Dec).  Nor is
+        // the answer of a read that invalidate dropped while it was out (dedupFetch's owns()): it
+        // may be what the server held before the change (rv_278 M2).
+        if (method === 'get' && config.cache !== false && !config._fromCache
+            && (!config._owns || config._owns())) {
           // Cache the GET response in user-scoped cache
           const key = config._cacheKey || apiCache.buildKey(config);
           const url = (config.baseURL || '') + (config.url || '');
@@ -227,10 +267,9 @@ export function createApiClient(
         }
       } catch (_) { /* never let a banner emit break the API call */ }
 
-      // On network error: return stale cached data if available
-      if (cache && error.config?._staleData !== undefined) {
-        return error.config._staleData;
-      }
+      // No stale copy answers a failed read any more (it did, up to 2x TTL): a copy is served
+      // to its TTL whatever the network does, and past it is gone (owner 2026-12-13: "TTL is
+      // only for eviction of old stale data").
 
       // keepStatus (opt-in per request): the rejection keeps the HTTP
       // status beside the server's JSON, and says it even when the body is
@@ -253,9 +292,11 @@ export function createApiClient(
     const originalRequest = instance.request.bind(instance);
     instance.request = function (config) {
       const method = (config.method || 'get').toLowerCase();
-      if (method === 'get' && config.cache !== false) {
+      // A background refresh never joins the read that started it (same key),
+      // whose answer is the cached copy.
+      if (method === 'get' && config.cache !== false && !config._refresh) {
         const key = apiCache.buildKey(config);
-        return apiCache.dedupFetch(key, () => originalRequest(config));
+        return apiCache.dedupFetch(key, (owns) => originalRequest({...config, _owns: owns}));
       }
       return originalRequest(config);
     };
@@ -265,7 +306,7 @@ export function createApiClient(
     instance.get = function (url, config = {}) {
       const fullConfig = {...config, url, method: 'get'};
       const key = apiCache.buildKey(fullConfig);
-      return apiCache.dedupFetch(key, () => originalGet(url, config));
+      return apiCache.dedupFetch(key, (owns) => originalGet(url, {...config, _owns: owns}));
     };
   }
 

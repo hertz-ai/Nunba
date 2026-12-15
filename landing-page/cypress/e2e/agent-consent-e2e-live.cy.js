@@ -25,7 +25,12 @@
  */
 
 const NUNBA_BASE = `${Cypress.env('apiUrl')}`;
-const TARGET_USER = '10202';
+// Never a real account: the ask this files is pushed to the target's phones.
+// 10202 was the owner's own account, so every CI run rang the owner's phone with a
+// "Cypress E2E test" consent card (#292, 14 Dec, run 49283864229).  A
+// non-numeric id has no central account, so the push is never relayed
+// (core/fcm_sync.hand_push_to_central); the routes answer the same.
+const TARGET_USER = 'cypress-e2e-no-real-account';
 
 describe('agent consent E2E (live Nunba)', () => {
   it('full round-trip: contact → consent prompt → accept → success', () => {

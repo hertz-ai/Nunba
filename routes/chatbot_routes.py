@@ -5436,8 +5436,11 @@ def register_routes(app):
         from pathlib import Path
 
         from flask import abort, send_file
-        # Security: only serve from known dirs, no path traversal
-        if '..' in filename or '/' in filename or '\\' in filename:
+        # Security: only serve from known dirs, no path traversal.  A ':' is refused too: on
+        # Windows 'D:x.wav' carries its own drive, so joining it onto the temp folder below read
+        # that drive's current folder (rv_282v, 13 Dec; this route is reachable off the home
+        # network through the device link).
+        if '..' in filename or '/' in filename or '\\' in filename or ':' in filename:
             abort(400)
         try:
             from core.spoken_media import find_spoken_media, media_type
