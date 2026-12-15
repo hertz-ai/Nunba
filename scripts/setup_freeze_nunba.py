@@ -947,6 +947,14 @@ _optional_packages = [
     # 'chardet.pipeline.binary'"; every page read fell to the plain reader).
     # Listed here, the whole package is copied, as ddgs is.
     "chardet",
+    # rich, the next miss behind chardet: crawl4ai imports rich.layout from
+    # a place the tracer did not follow, so the traced copy in lib/ had 74
+    # of rich's 100 modules and no layout, ahead of the full copy on the
+    # path (installed build #52, 2026-12-15 09:54 IST: "No module named
+    # 'rich.layout'"; every page read still fell to the plain reader).
+    # Listed here, the whole package is copied.  It is the build venv's
+    # rich (14.x, requirements-lock.txt); crawl4ai asks for rich>=13.9.4.
+    "rich",
     # Google auth (Hevolve_Database JWT + OAuth)
     "google.auth",
     "google.oauth2",

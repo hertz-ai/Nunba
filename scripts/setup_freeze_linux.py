@@ -439,6 +439,11 @@ _optional_packages = [
     # inside a compiled module: traced only, crawl4ai never imported
     # (Windows build #49, 14 Dec 2026; see setup_freeze_nunba.py _optional_packages).
     "chardet",
+    # rich: crawl4ai imports rich.layout from a place the tracer did not
+    # follow: traced only, the frozen copy had no layout and crawl4ai still
+    # never imported (Windows build #52, 15 Dec 2026; see
+    # setup_freeze_nunba.py _optional_packages).
+    "rich",
 ]
 for _pkg in _optional_packages:
     if _ilu.find_spec(_pkg):
