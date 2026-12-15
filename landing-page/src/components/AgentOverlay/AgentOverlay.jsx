@@ -1,6 +1,7 @@
 import { API_BASE_URL } from '../../config/apiBase';
 import {
-  CAMERA_CONSENT_TYPE, CONSENT_ANSWER_TYPES, FINGERPRINT_CAPTION, answerCoversAsk,
+  CAMERA_CONSENT_TYPE, CONSENT_ANSWER_TYPES, DONT_HAVE_LABEL, FINGERPRINT_CAPTION,
+  REPLY_MAX, REPLY_PLACEHOLDER, SEND_REPLY_LABEL, answerCoversAsk,
   askTitle, askerOf, asksForSecret, canDecline, consentAskText, declineLabel,
   declineNote, deviceFingerprint, grantLabel, isPerRequester, neverAskAgainLabel,
   secretName,
@@ -1757,6 +1758,11 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
   const [secret, setSecret] = useState('');
   // A channel's card for several values: what is typed in each, by name.
   const [typed, setTyped] = useState({});
+  // A credential ask may be answered without the value: "I don't have it",
+  // or the owner's own words to the asking agent (sendWords).  Only on an ask
+  // its note names (request_id), which is the ask the words answer.
+  const [reply, setReply] = useState('');
+  const canReply = asksForSecret(card.consentType) && Boolean(data?.request_id);
   // Every field holds something (spaces alone are nothing).
   const filled = !card.fields
     || card.fields.every((f) => String(typed[f.name] || '').trim());
@@ -1831,6 +1837,19 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
     await answer('decline', () => consentApi.decline({
       consent_type: card.consentType, scope: card.scope, agent_id: card.agentId,
       ...askId(), ...(never ? {never_ask_again: true} : {}),
+    }), false);
+  };
+  // The credential answered with the owner's words instead of the value
+  // (HARTOS consent_api decline_consent): "I don't have it" (dontHave), or
+  // what the owner typed.  A no for this request only; HARTOS says the words to the
+  // asking agent as the owner's chat turn.  The phone's card sends the same bodies.
+  const sendWords = async (dontHave) => {
+    const words = reply.trim();
+    if (busy || (!dontHave && !words)) return;
+    setBusy(dontHave ? 'dont_have' : 'reply');
+    await answer('decline', () => consentApi.decline({
+      request_id: data.request_id,
+      ...(dontHave ? {dont_have: true} : {reply: words}),
     }), false);
   };
   // Which ask the answer is for, when the card knows it (a phone's ask).
@@ -1918,6 +1937,31 @@ export function ConsentPromptOverlay({ data, onDismiss }) {
               InputLabelProps={{sx: {color: 'rgba(255,255,255,0.7)'}}}
               sx={{'& .MuiInputBase-root': {color: '#fff', background: 'rgba(255,255,255,0.05)'}}} />
           ))}
+        </Box>
+      )}
+      {canReply && (
+        // Answered without the value: the owner's words to the asking agent,
+        // or "I don't have it".  Not a password field: what is typed here is
+        // said to the agent and kept in the chat.
+        <Box sx={{mb: 1.5}}>
+          <TextField size="small" fullWidth multiline maxRows={3} autoComplete="off"
+            placeholder={REPLY_PLACEHOLDER} value={reply}
+            onChange={(e) => { setReply(e.target.value); setError(null); }}
+            inputProps={{'data-testid': 'liquid-consent-reply', maxLength: REPLY_MAX,
+              'aria-label': REPLY_PLACEHOLDER}}
+            sx={{'& .MuiInputBase-root': {color: '#fff', background: 'rgba(255,255,255,0.05)'}}} />
+          <Box sx={{display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end', mt: 1}}>
+            <button className="btn-feedback" onClick={() => sendWords(true)} disabled={Boolean(busy)}
+              aria-busy={busy === 'dont_have'}
+              style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #555', background: 'transparent', color: '#ccc', cursor: 'pointer'}}>
+              {DONT_HAVE_LABEL}
+            </button>
+            <button className="btn-feedback" onClick={() => sendWords(false)}
+              disabled={Boolean(busy) || !reply.trim()} aria-busy={busy === 'reply'}
+              style={{padding: '6px 14px', borderRadius: 8, border: '1px solid #555', background: 'transparent', color: '#ccc', cursor: 'pointer'}}>
+              {SEND_REPLY_LABEL}
+            </button>
+          </Box>
         </Box>
       )}
       {error && <AnswerError text={error} />}
@@ -2209,6 +2253,16 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       });
       if (pointers.length) setOverlays((prev) => prev.filter((o) => !pointers.includes(o)));
     }
+    // One put off (Later, here or elsewhere) is done too: it never comes back
+    // answered.  A consent answer never reaches dropAnswered, which ends the
+    // hold of an agent's question (rv_hook1212 on 923f9746, D1).
+    for (const [askId, held] of Array.from(laterRef.current)) {
+      if ((held.card.type || held.card._type) === 'consent.request'
+          && answerCoversAsk(answer, held.card)) {
+        clearTimeout(held.timer);
+        laterRef.current.delete(askId);
+      }
+    }
     setOverlays((prev) => {
       const gone = prev.filter((o) => o._type === 'consent.request'
         && answerCoversAsk(answer, o));
@@ -2450,8 +2504,12 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   const putOffHere = useCallback((later) => {
     const askId = later && later.ask_id;
     if (!askId) return;
+    // A waiting notice is keyed by its card's ask_id, else its msg_id
+    // (waitForChat): a consent ask's notice is found by the card it waits
+    // with (rv_hook1212 on 923f9746, D2).
     const its = (o) => o.ask_id === askId || o.request_id === askId
-      || o.msg_id === `waiting:${askId}`;
+      || o.msg_id === `waiting:${askId}`
+      || Boolean(o.waits && o.waits.request_id === askId);
     const shown = overlaysRef.current.filter(its);
     const waiting = pendingRef.current.find((c) => c.ask_id === askId || c.request_id === askId);
     const prior = laterRef.current.get(askId);
@@ -2617,7 +2675,7 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
                   background: 'rgba(108,99,255,0.2)', color: ACCENT, border: '1px solid rgba(108,99,255,0.3)' }} />
             )}
             {/* Close button (Dismiss): on an ask's card it dismisses the ask
-                everywhere; its Later puts it off on this surface only */}
+                everywhere; its Later puts it off everywhere too (putOff) */}
             <IconButton size="small" aria-label="Dismiss"
               onClick={() => { if (overlay.ask_id) dismissAsk(overlay.ask_id); dismiss(overlay._id); }}
               sx={{ position: 'absolute', top: 4, right: 4, color: 'rgba(255,255,255,0.4)', '&:hover': { color: '#fff' } }}>
