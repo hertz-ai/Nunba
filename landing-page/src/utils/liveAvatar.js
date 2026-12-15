@@ -197,6 +197,15 @@ export function startLiveAvatar({streamUrl, seconds}) {
           return;
         }
         if (v.paused && ahead > 0 && ahead >= need) {
+          if (!played && !allowPlay) {
+            // #68 (owner 11-30: every playback logged), #213: when a face starts is the one
+            // stage of the first voice no log measured (journey-validator, 12 Dec).  [TTS] is
+            // the tag the page forwards to the app log; once per start, not per refused play().
+            console.log(`[TTS] Face starts ${streamUrl}: ${Math.round(now - t0)} ms after `
+              + `attach, ${Math.round(now - firstData)} ms after its first data, ${ahead.toFixed(2)} s `
+              + `ahead, needed ${need.toFixed(2)} s at `
+              + `${r == null ? 'an unknown speed' : `${r.toFixed(2)}x`}`);
+          }
           allowPlay = true;
           v.play().then(() => { refused = 0; }).catch(() => {
             refused += 1;

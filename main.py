@@ -7054,7 +7054,7 @@ def start_background_services():
             if _can_preload:
                 import tempfile as _tf
 
-                from tts.tts_engine import _runs_on_cpu
+                from tts.tts_engine import _runs_on_cpu, _speaks_through_audio_cpp
                 from tts.verified_synth import _pick_test_phrase
                 _test_path = os.path.join(_tf.gettempdir(), '_nunba_tts_warmup.wav')
                 # One voice with a VRAM budget stays loaded: a switch to one
@@ -7070,16 +7070,20 @@ def start_background_services():
                 # #226; rv_voicewarm2 F2).  The engine's own selector and budget
                 # name a language's voice, as set_language and the switch do,
                 # with the switch's own test: a VRAM tool name that is not None
-                # (DviTTS-Nano's is '', and a switch to it unloads mms_tts).
+                # (DviTTS-Nano's is '', and a switch to it unloads mms_tts), and
+                # not a voice on audio.cpp, which a switch keeps the others
+                # beside (rv_daf4 F2).
                 _voice_of = {_lg: engine._select_backend_for_language(_lg)
                              for _lg in _warm_langs}
                 _may_load = {_v: _gpu_room or _runs_on_cpu(_v) for _v in _voice_of.values()}
                 _kept = next((_voice_of[_lg] for _lg in reversed(_warm_langs)
                               if engine._get_vram_tool_name(_voice_of[_lg]) is not None
+                              and not _speaks_through_audio_cpp(_voice_of[_lg])
                               and _may_load[_voice_of[_lg]]), None)
                 for _lang in _warm_langs:
                     _v = _voice_of[_lang]
                     if (_kept and _v != _kept and engine._get_vram_tool_name(_v) is not None
+                            and not _speaks_through_audio_cpp(_v)
                             and (not _may_load[_v]
                                  or engine.speech_cost_on_file(_v, _lang, any_device=True))):
                         logging.info(f"TTS warm-up: {_v} ({_lang}) not pre-loaded: one GPU "
