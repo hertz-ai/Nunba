@@ -76,6 +76,7 @@ function chatPage(open, chat) {
     setCurrentAgent: (v) => { p.open = typeof v === 'function' ? v(p.open) : v; },
     setTimeout: () => 0,
     loadMessagesFromStorage: () => [],
+    forgetServerHistory: () => {}, // an open reads the server, not the cache (rv_278 C1)
     withOpenChatAsks: (m) => m,
     mergeCarriedSetupCards: (m) => m,
     askStatesRef: {current: {}},
