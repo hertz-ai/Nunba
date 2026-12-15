@@ -21,10 +21,25 @@
  */
 import { mergeRestoredMessages } from '../mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../normalizeRestoredMessages';
-import { ASKED_WITHOUT_LOCAL_AI, holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, settleLlmSetupCards } from '../serverChatHistory';
+import { ASKED_WITHOUT_LOCAL_AI, forgetServerHistory, holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, SERVER_HISTORY_LIMIT, settleLlmSetupCards } from '../serverChatHistory';
+import { apiCache } from '../../services/apiCache';
+import { chatApi } from '../../services/socialApi';
 
+import axios from 'axios';
 import fs from 'fs';
 import path from 'path';
+
+// The page reads an agent's rows with chatApi.getConversation, through the page's one cache
+// (services/axiosFactory + apiCache); only the wire is stubbed (testSupport/axiosWire).
+jest.mock('axios', () =>
+  jest.requireActual('../../testSupport/axiosWire').wireAxios()
+);
+
+// Every test starts with no cached rows.
+beforeEach(() => {
+  apiCache.clearAll();
+  jest.clearAllMocks();
+});
 
 const PAGE = process.env.DEMOPAGE || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
 const SRC = fs.readFileSync(PAGE, 'utf8');
@@ -48,8 +63,9 @@ const CARD_RULE_CODE = cut(SRC, 'function isGlobalSetupCard(message) {', '\n}', 
 
 const quiet = {log: () => {}, warn: () => {}, error: () => {}};
 
-// The page as far as this code sees it: localStorage, fetch (POSTs recorded,
-// GETs answered with `rows`), the message state, and the open agent.
+// The page as far as this code sees it: localStorage, fetch (its POSTs recorded), the
+// rows GET at the wire (answered with `rows`, recorded as path and query), the message
+// state, and the open agent.
 function chatPage({rows = [], open = 54, userId = '10202'} = {}) {
   const store = new Map();
   const page = {state: [], posts: [], gets: [], rows, store};
@@ -64,22 +80,28 @@ function chatPage({rows = [], open = 54, userId = '10202'} = {}) {
     page.state = typeof update === 'function' ? update(page.state) : update;
   };
   page.fetch = (url, init) => {
-    if (init && init.method === 'POST') {
-      page.posts.push(JSON.parse(init.body));
-      return Promise.resolve({ok: true, json: () => Promise.resolve({})});
-    }
-    page.gets.push(url);
-    return Promise.resolve({ok: true, json: () => Promise.resolve(page.rows)});
+    page.posts.push(JSON.parse(init.body));
+    return Promise.resolve({ok: true, json: () => Promise.resolve({})});
   };
+  axios.get.mockImplementation((url) => {
+    const u = new URL(url);
+    page.gets.push(`${u.pathname}${u.search}`);
+    return Promise.resolve({status: 200, data: page.rows});
+  });
+  // page.forgotten: the agents whose cached rows a save dropped.
+  page.forgotten = [];
   const names = ['holdsAgentChat', 'restoreServerHistory', 'normalizeRestoredMessages', 'currentAgent',
     'currentAgentRef', 'effectiveUserId', 'localStorage', 'logger', 'console', 'fetch', 'setMessages',
-    'settleLlmSetupCards'];
+    'settleLlmSetupCards', 'chatApi', 'forgetServerHistory'];
   // eslint-disable-next-line no-new-func
   const handlers = new Function(...names,
     `${STORAGE_CODE}\nreturn {saveMessagesToStorage, readLocalMessages, loadMessagesFromStorage};`,
   )(holdsAgentChat, restoreServerHistory, normalizeRestoredMessages, page.currentAgentRef.current,
     page.currentAgentRef, userId, page.localStorage, quiet, quiet, page.fetch, page.setMessages,
-    settleLlmSetupCards);
+    settleLlmSetupCards, chatApi, (id) => {
+      page.forgotten.push(id);
+      forgetServerHistory(id);
+    });
   Object.assign(page, handlers);
   // eslint-disable-next-line no-new-func
   const restore = new Function('loadMessagesFromStorage', 'savedAgent', 'setMessages', 'mergeRestoredMessages',
@@ -131,7 +153,7 @@ describe('loadMessagesFromStorage and the agents-fetch restore, run', () => {
     page.storeChat(54, cards());
     page.agentsFetchRestore({prompt_id: 54});
     await page.settle();
-    expect(page.gets).toEqual(['/conversation?user_id=10202&topic=agent_54&limit=1000']);
+    expect(page.gets).toEqual([`/conversation?user_id=10202&topic=agent_54&limit=${SERVER_HISTORY_LIMIT}`]);
     expect(chatText(page.state)).toEqual(['next', 'Page 2.', 'next', 'Page 3.']);
     // The stored progress card comes back after the chat; a stored LLM setup card is stale and
     // is dropped (#45, owner 28 Nov: the live status check decides it again on every load).
@@ -202,5 +224,54 @@ describe('isGlobalSetupCard, run', () => {
     // Review of #45: carried, it was settled into the next agent's stored history.
     expect(isGlobalSetupCard({type: 'llm_setup_card',
                               setupCard: {model_type: 'llm', model_name: 'Qwen3.5-2B VL'}})).toBe(false);
+  });
+});
+
+// Owner 2026-12-13: "understand why we need redudant calls".  Measured that day: one agent
+// switch read /conversation 2-5 times.  A save that repeats the newest row is kept once by its
+// one writer, POST /conversation (tests/test_db_routes.py TestConversationSavedOnce).
+describe('one switch, one read, run', () => {
+  const chat = [msg('user', 'hi', '2026-12-13T06:00:00.000Z'), msg('assistant', 'Hello!', '2026-12-13T06:00:05.000Z')];
+  const august = [row(1, '2026-08-03T10:00:00+00:00', 'next', 'Page 2.')];
+
+  test('the three loads of one switch share one request', async () => {
+    const page = chatPage({rows: august});
+    page.storeChat(54, cards());
+    page.loadMessagesFromStorage(54); // handleButtonClick
+    page.loadMessagesFromStorage(54); // the URL effect
+    page.agentsFetchRestore({prompt_id: 54}); // the agents read
+    await page.settle();
+    expect(page.gets).toEqual([`/conversation?user_id=10202&topic=agent_54&limit=${SERVER_HISTORY_LIMIT}`]);
+    expect(chatText(page.state)).toEqual(['next', 'Page 2.']);
+  });
+
+  test('a switch back to an agent whose rows are cached still reads them once (rv_278 C1)', async () => {
+    // The read is how HARTOS learns the agent was opened (#195 face).  The switch drops the
+    // agent's cached rows first (forgetServerHistory in handleButtonClick and the URL effect);
+    // its loads then share one read.
+    const page = chatPage({rows: august});
+    page.storeChat(54, cards());
+    page.loadMessagesFromStorage(54); // the first open
+    await page.settle();
+    page.loadMessagesFromStorage(54); // a reload of the list: answered from the cache
+    await page.settle();
+    expect(page.gets).toHaveLength(1);
+    forgetServerHistory(54); // the switch back
+    page.loadMessagesFromStorage(54);
+    page.agentsFetchRestore({prompt_id: 54});
+    await page.settle();
+    expect(page.gets).toHaveLength(2);
+  });
+
+  test("a save drops that agent's cached rows, so its next open reads them again", async () => {
+    const page = chatPage({rows: august});
+    page.storeChat(54, cards());
+    page.loadMessagesFromStorage(54);
+    await page.settle();
+    page.saveMessagesToStorage(chat, 54);
+    expect(page.forgotten).toEqual([54]);
+    page.loadMessagesFromStorage(54);
+    await page.settle();
+    expect(page.gets).toHaveLength(2);
   });
 });

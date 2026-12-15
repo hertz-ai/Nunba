@@ -142,6 +142,27 @@ def test_expired_entry_is_dropped_on_hydrate(state_path):
     )
 
 
+def test_a_demotion_that_expires_while_running_is_lifted(state_path):
+    """The TTL holds in a running process too, not only at the next boot:
+    live 13 Dec 19:52, kokoro's 7-day demotion (6 Dec 18:25) was still in
+    force because the process had started before it expired."""
+    from tts.tts_engine import _TTS_STATE_SCHEMA, TTSEngine
+
+    now = time.time()
+    state_path.write_text(json.dumps({
+        'schema': _TTS_STATE_SCHEMA, 'updated_at': now,
+        'demoted': {'f5': {'first_demoted_at': now - 60, 'expires_at': now + 3600,
+                           'failures_at_demotion': 3}},
+    }))
+    eng = TTSEngine(auto_init=False)
+    assert eng._is_demoted('f5')
+    eng._demotion_meta['f5']['expires_at'] = time.time() - 1   # the week runs out
+    assert not eng._is_demoted('f5')
+    assert 'f5' not in eng._demoted_backends
+    assert eng._consecutive_failures.get('f5', 0) == 0
+    assert 'f5' not in json.loads(state_path.read_text())['demoted']
+
+
 # ────────────────────────────────────────────────────────────────────
 # 3. NFT — Schema mismatch wipes everything
 # ────────────────────────────────────────────────────────────────────
