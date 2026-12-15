@@ -4837,10 +4837,15 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
     2. If not configured: scan for endpoints (no downloads without consent)
     3. If endpoint found: auto-configure and use it
     4. If nothing found: return False (AI unavailable)
+    With force_install none of 1-4 runs: it installs llama.cpp and the
+    configured model, as below.
 
     Args:
         progress_callback: Optional callback for progress updates
-        force_install: If True, install llama.cpp (only use with explicit user consent)
+        force_install: The person's own "Install bundled AI" (only with their
+            consent).  Skips every check above, installs llama.cpp, clears a
+            saved AI server choice, and downloads the configured model
+            (MODEL_PRESETS[selected_model_index]) unless it is already on disk.
 
     Returns:
         True if AI is available, False otherwise
@@ -4849,10 +4854,12 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
 
     # force_install is the person's own "Install bundled AI" (the setup
     # wizard, desktop/ai_installer.install_llama): it goes straight to the
-    # install below.  None of the checks before it fetches the model, so each
-    # one answered "available" with no model on disk (rv_3053 F1): setup
-    # marked finished after an earlier failed install, a llama-server another
-    # product put on the box, or a running server the person passed over.
+    # install below.  None of the four checks before it fetches the model, so
+    # each one answered "available" with no model on disk (rv_3053 F1): setup
+    # marked finished after an earlier failed install, an AI server saved by
+    # an earlier setup (Ollama chosen then, bundled AI chosen now), a
+    # llama-server another product put on the box, or a running server the
+    # person passed over.
 
     # Check if already configured
     if not force_install and not config.is_first_run():

@@ -147,6 +147,28 @@ def test_choosing_bundled_ai_over_a_running_server_installs_the_bundled_one(new_
     assert config.config.get('use_external_llm') is False, config.config
 
 
+def test_an_ai_server_chosen_in_an_earlier_setup_still_gets_the_bundled_model(new_box):
+    """An earlier --setup-ai run saved Ollama as the AI to use (app.py's
+    use_existing branch writes these two keys and marks setup finished).
+    Now the person picks "Install bundled AI": the saved choice does not
+    answer for it.  The model is fetched and the config moves to local AI.
+    rv_9dfb N2: until 9dfb52a2 the saved choice answered "available" here."""
+    wizard, record, config, _chosen, _shown = new_box
+    config.config['external_llm_endpoint'] = {
+        'name': 'Ollama', 'base_url': 'http://127.0.0.1:11434',
+        'completions': 'http://127.0.0.1:11434/api/generate', 'type': 'ollama'}
+    config.config['use_external_llm'] = True
+    config.mark_first_run_complete()
+
+    ok, message = wizard.install_llama()
+
+    assert ok, message
+    assert [name for name, _folder in record['fetched']] == [
+        config.get_selected_model_preset().display_name], record
+    assert config.config.get('use_external_llm') is False, config.config
+    assert 'external_llm_endpoint' not in config.config, config.config
+
+
 def test_a_configured_choice_other_than_the_default_is_what_is_installed(new_box):
     """The setup reads the person's choice; it does not pick by the card or
     hard-code the 4B."""
