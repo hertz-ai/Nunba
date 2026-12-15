@@ -29,7 +29,7 @@ const CAP = 'max-h-[calc(100%-11rem)]';
 
 test('in landscape the idle clip and the face layer are capped to the room above 11rem', () => {
   // Every landscape placement in the main layout (one per <video>: the idle clip and the face).
-  const placements = MAIN.match(/'absolute bottom-44 right-5[^']*'/g) || [];
+  const placements = MAIN.match(/'absolute bottom-44[^']*'/g) || [];  // #268: the right gap is a style
   expect(placements).toHaveLength(2);
   placements.forEach((p) => expect(p).toContain(CAP));
 });

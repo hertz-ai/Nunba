@@ -253,6 +253,22 @@ BACKEND_VENV_PACKAGES = _build_backend_venv_packages_from_hartos()
 # default and synth subprocess hits the same version conflicts.
 # `is_venv_healthy(backend)` is non-creating: skips engines whose
 # venv hasn't been built yet (those wire later, at install time).
+def venv_engine_worker(engine: str):
+    """The HARTOS ToolWorker that runs ``engine`` (its registry spec's
+    tool_module.tool_worker_attr), or None.  Also asked by tts.audio_cpp,
+    which points the same worker at audio.cpp's server, from
+    _wire_existing_venv_workers below while this module is still loading
+    (so it is defined above it)."""
+    try:
+        spec = _hartos_engine_registry().get(engine)
+        if spec and spec.tool_module and spec.tool_worker_attr:
+            return getattr(importlib.import_module(spec.tool_module),
+                           spec.tool_worker_attr, None)
+    except Exception as exc:
+        logger.debug("no worker found for %s: %s", engine, exc)
+    return None
+
+
 def _wire_existing_venv_workers() -> None:
     registry = _hartos_engine_registry()
     if not registry or not BACKEND_VENV_PACKAGES:
@@ -277,6 +293,14 @@ def _wire_existing_venv_workers() -> None:
                 worker.python_exe = str(_python_exe_in(venv_path(backend)))
         except Exception as _e:
             logger.debug("boot wire skipped for %s: %s", backend, _e)
+    # A voice set up to speak through audio.cpp: its worker is pointed at the
+    # server here too, beside its python (tts.audio_cpp, owner 2026-12-11).
+    try:
+        from tts import audio_cpp
+        for engine in audio_cpp.GGUF:
+            audio_cpp.wire_worker(engine)
+    except Exception as _e:
+        logger.debug("audio.cpp boot wire skipped: %s", _e)
 
 
 _wire_existing_venv_workers()
@@ -2736,19 +2760,6 @@ def _clear_half_built_venv(engine: str, created_here: bool = False) -> None:
                        "install: %s", engine, exc)
 
 
-def _venv_engine_worker(engine: str):
-    """The HARTOS ToolWorker that runs ``engine`` (its registry spec's
-    tool_module.tool_worker_attr), or None."""
-    try:
-        spec = _hartos_engine_registry().get(engine)
-        if spec and spec.tool_module and spec.tool_worker_attr:
-            return getattr(importlib.import_module(spec.tool_module),
-                           spec.tool_worker_attr, None)
-    except Exception as exc:
-        logger.debug("no worker found for %s: %s", engine, exc)
-    return None
-
-
 def install_backend_full(backend: str,
                           progress_cb: Callable | None = None) -> tuple[bool, str]:
     """Full install: pip packages + model weights for a backend.
@@ -2808,7 +2819,7 @@ def install_backend_full(backend: str,
             # cannot move a folder whose DLLs a running worker holds (torch's,
             # when the setup swaps in the GPU build).  It starts again on its
             # next use.
-            _worker = _venv_engine_worker(engine)
+            _worker = venv_engine_worker(engine)
             if _worker is not None:
                 try:
                     getattr(_worker, 'stop', lambda: None)()
@@ -2831,7 +2842,7 @@ def install_backend_full(backend: str,
             # conflicts.  Use the spec already in BACKEND_VENV_PACKAGES
             # path: HARTOS owns tool_module + tool_worker_attr.
             try:
-                worker = _venv_engine_worker(engine)
+                worker = venv_engine_worker(engine)
                 if worker is not None:
                     worker.python_exe = str(venv_python)
                     getattr(worker, 'stop', lambda: None)()
@@ -2852,6 +2863,17 @@ def install_backend_full(backend: str,
         if progress_cb:
             progress_cb(f"Step 2/2: Downloading model weights for {display_name}...")
         model_ok, model_msg = _download_model_weights(backend, progress_cb)
+
+        # A voice that can speak through audio.cpp (tts.audio_cpp, owner
+        # 2026-12-11) gets its server and GGUF now, after its venv, whose
+        # eSpeak-ng it reads; the venv's own pipeline stays its fallback, so a
+        # failure here changes nothing above.
+        try:
+            from tts import audio_cpp
+            if engine in audio_cpp.GGUF:
+                audio_cpp.install(backend)
+        except Exception as _ae:
+            logger.warning("audio.cpp set-up of %s skipped: %s", backend, _ae)
 
         success = pkg_ok and model_ok
         status = f"{'Ready' if success else 'Partial'}: packages={pkg_msg}, models={model_msg}"

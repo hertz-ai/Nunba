@@ -68,7 +68,7 @@ const ASK = {
 
 const ALLOW_ALL = 'Allow ALL agents to control this computer';
 
-function mountOverlay() {
+function mountOverlay(props = {}) {
   // One handler per topic: the overlay subscribes to agent.ui.update for
   // cards and to the answer topics (consent.granted / consent.revoked).
   const handlers = {};
@@ -77,7 +77,7 @@ function mountOverlay() {
     handlers[topic] = cb;
     return () => {};
   });
-  render(<AgentOverlay navigate={jest.fn()} />);
+  render(<AgentOverlay navigate={jest.fn()} {...props} />);
   return (payload, topic = 'agent.ui.update') => act(() => {
     handlers[topic](payload);
   });
@@ -458,6 +458,79 @@ describe("AgentOverlay consent.request — Don't allow", () => {
 
     await screen.findByText('An agent asks to use your data.');
     expect(screen.queryByRole('button', {name: /Don't allow/})).toBeNull();
+  });
+});
+
+describe('AgentOverlay consent.request — put off on another surface, then answered', () => {
+  // Owner 2026-12-10: "Later means at all places".  Later pressed elsewhere
+  // reaches here as ask.later {ask_id: <row id>, until}; the card leaves and
+  // comes back at `until` unless the ask is answered meanwhile.  A consent
+  // ask is answered by consent.granted / consent.revoked (never ask.answered),
+  // so that answer must end the hold too (rv_hook1212 on 923f9746, D1), and
+  // the ask's waiting notice must leave with it (D2).
+  const ROW = {...ASK, request_id: 'row-1'};
+  const LATER = {type: 'ask.later', ask_id: 'row-1'};
+  const GRANTED = {type: 'consent.granted', consent_type: 'computer_control',
+    scope: '*', agent_id: ASK.agent_id};
+
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  test('with no answer meanwhile the card comes back at until', () => {
+    const send = mountOverlay();
+    send(ROW);
+    send({...LATER, until: Date.now() + 60000}, 'ask.later');
+    expect(screen.queryByText(ASK.reason)).toBeNull();
+    act(() => { jest.advanceTimersByTime(61000); });
+    expect(screen.queryByText(ASK.reason)).not.toBeNull();
+  });
+
+  test('answered anywhere meanwhile, the card does not come back', () => {
+    const send = mountOverlay();
+    send(ROW);
+    send({...LATER, until: Date.now() + 60000}, 'ask.later');
+    send(GRANTED, 'consent.granted');
+    act(() => { jest.advanceTimersByTime(61000); });
+    expect(screen.queryByText(ASK.reason)).toBeNull();
+  });
+
+  test('an answer for another agent leaves the hold, so the card comes back', () => {
+    const send = mountOverlay();
+    send(ROW);
+    send({...LATER, until: Date.now() + 60000}, 'ask.later');
+    send({...GRANTED, agent_id: 'someone-else'}, 'consent.granted');
+    act(() => { jest.advanceTimersByTime(61000); });
+    expect(screen.queryByText(ASK.reason)).not.toBeNull();
+  });
+
+  test("the main window's credential card answered meanwhile does not come back", () => {
+    // A secret ask keeps its own card in the main window (askHasSecret).
+    const CRED = {...ROW, consent_type: 'credential', scope: 'GMAIL_APP_PASSWORD',
+      msg_id: 'consent.request:row-2', request_id: 'row-2',
+      reason: 'The agent needs the mailbox password to send the report.'};
+    const send = mountOverlay({cardsInChat: true, onChatAsk: jest.fn(),
+      chatAsks: {promptId: ASK.agent_id, userId: 'u1'}});
+    send(CRED);
+    expect(screen.queryByText(CRED.reason)).not.toBeNull();
+    send({...LATER, ask_id: 'row-2', until: Date.now() + 60000}, 'ask.later');
+    expect(screen.queryByText(CRED.reason)).toBeNull();
+    send({...GRANTED, consent_type: 'credential', scope: 'GMAIL_APP_PASSWORD'},
+      'consent.granted');
+    act(() => { jest.advanceTimersByTime(61000); });
+    expect(screen.queryByText(CRED.reason)).toBeNull();
+  });
+
+  test("the ask's waiting notice leaves with it, and comes back at until", () => {
+    // Main window, another agent's chat in front: the ask waits for its own
+    // chat behind a notice (waitForChat), keyed by the card's msg_id.
+    const send = mountOverlay({cardsInChat: true, onChatAsk: jest.fn(),
+      chatAsks: {promptId: '999', userId: 'u1'}});
+    send(ROW);
+    expect(screen.queryByText(/needs your answer/)).not.toBeNull();
+    send({...LATER, until: Date.now() + 60000}, 'ask.later');
+    expect(screen.queryByText(/needs your answer/)).toBeNull();
+    act(() => { jest.advanceTimersByTime(61000); });
+    expect(screen.queryByText(/needs your answer/)).not.toBeNull();
   });
 });
 
