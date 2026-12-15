@@ -877,6 +877,17 @@ export default function NunbaChatProvider({children}) {
           });
 
           const data = res.data || res || {};
+          // `kept`: the message came while the agent was answering an
+          // earlier one.  It is kept and answered with that turn, so its own
+          // reply has no words by design: no bubble, no fallback line and no
+          // voice, and the running turn stays the one whose clips play
+          // (owner 2026-12-15: the app speaks no canned line).  This send
+          // stops waiting.
+          if (data.kept) {
+            setIsLoading(false);
+            setIsTyping(false);
+            return;
+          }
           const reply =
             data.text ||
             data.response ||

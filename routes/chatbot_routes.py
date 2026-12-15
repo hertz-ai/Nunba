@@ -2811,7 +2811,8 @@ def _chat_turn(data):
     client runs as before.  The turn itself is _run_chat_turn.
 
     At most ONE copy of a running turn waits for it; every later copy is
-    answered at once with the hold's kept line, and the run's reply then also
+    answered at once with nothing said (_a_copy_answered_at_once; owner
+    2026-12-15: no canned line), and the run's reply then also
     goes to the person as the agent's message (core.peer_link.crossbar_
     publish.publish_agent_message), since by then the page has given up on
     every earlier copy.  Measured 2026-11-26 12:14-12:17 IST: :5000 stopped
@@ -2886,13 +2887,21 @@ def _chat_turn(data):
 
 def _a_copy_answered_at_once(request_id):
     """The answer of a copy of a running turn that does not wait for it (the
-    one copy that may wait already does): the hold's kept line, as the person
-    reads it, so the page shows it and stops sending the turn again."""
-    from core.agent_tools import held_for_another_turn_reply, held_reply_as_the_person_reads_it
-    line = held_reply_as_the_person_reads_it(held_for_another_turn_reply(kept=True))
-    return jsonify({'text': line, 'response': line, 'request_id': request_id,
-                    'agent_type': 'local', 'source': 'langchain_local',
-                    'success': True})
+    one copy that may wait already does): nothing said, marked `kept`, the
+    shape HARTOS answers a message it kept with (_admit_chat_turn) and this
+    route passes on.  A success with no words, so the page shows and says
+    nothing and stops sending the turn again; the run's reply reaches the
+    person as the agent's message (_publish_the_runs_reply).
+
+    Owner 2026-12-15: the app speaks no canned line here.  Until then this
+    answered "This conversation is still answering an earlier message. I
+    have this message too and will answer it along with that one, or right
+    after it", shown and spoken on the live build."""
+    return jsonify({'text': '', 'response': '', 'kept': True,
+                    'reason': 'the same turn is still running; its reply comes '
+                              "as the agent's message",
+                    'request_id': request_id, 'agent_type': 'local',
+                    'source': 'langchain_local', 'success': True})
 
 
 def _publish_the_runs_reply(result, data, request_id):

@@ -51,6 +51,10 @@ const TEXT_ONLY = cut('      if (hasText && !hasAudio) {', '      if (hasAudio) 
 const WITH_AUDIO = cut('      if (hasAudio) {', '      if (parsed.page_image_url) {');
 const REPLY = `${cut('if (!cardConsumedText && !replyPushed && responseText) {',
   '} else if (!cardConsumedText && !replyPushed && !resultData.kept) {')}}`;
+// The whole of what handleSend does with a /chat answer's words: the reply
+// above, and the branch after it for an answer that has none.
+const CHAT_ANSWER = cut('if (!cardConsumedText && !replyPushed && responseText) {',
+  '            // Auto-save after each response');
 const MIRROR = cut('    return subscribeChatNew((row) => {', '\n  }, []);');
 // The page's other turns that end with a /chat reply: an autonomous creation
 // step (CREATE), the new agent's auto-executed task and a plan run of the
@@ -75,10 +79,14 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
   let animating = null;
   let duration = 0;
   const spoken = [];
+  // The turns whose own bubble the page marked failed.
+  const failed = [];
   const noop = () => {};
   const requestIdRef = {current: currentTurn};
   const scope = {
     repeatsShownMessage,
+    updateMessageStatus: (id, patch) => { if (patch.status === 'failed') failed.push(id); },
+    EMPTY_REPLY_REASON: 'no reply',
     setMessages: (v) => { messages = typeof v === 'function' ? v(messages) : v; },
     setAnimatingMessageIndex: (v) => { animating = typeof v === 'function' ? v(animating) : v; },
     setShouldScroll: noop, setLoading: noop,
@@ -127,6 +135,7 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
     get rows() { return messages; },
     get said() { return messages.filter((m) => m.type === 'assistant').map((m) => m.content); },
     get spoken() { return spoken; },
+    get failed() { return failed; },
     get duration() { return duration; },
     // The row index ChatMessageList types now, or null.
     get typing() { return duration > 0 ? animating : null; },
@@ -151,6 +160,14 @@ function page(initial = [], {speech = false, currentTurn = null} = {}) {
       run(REPLY,
         ['cardConsumedText', 'replyPushed', 'responseText', 'resultData', 'turnAgent', 'msgId'],
         [false, false, text, {text, source: 'langchain_local', served_by: 'local', node_tier: 'flat'},
+          {prompt_id: AGENT}, turnId]);
+    },
+    // The /chat answer `resultData` of the turn this page sent as `turnId`,
+    // whether or not it carries words.
+    chatReply(turnId, resultData) {
+      run(CHAT_ANSWER,
+        ['cardConsumedText', 'replyPushed', 'responseText', 'resultData', 'turnAgent', 'msgId'],
+        [false, false, resultData.text || resultData.response, resultData,
           {prompt_id: AGENT}, turnId]);
     },
     // A turn of another device, mirrored here by chat.new.
@@ -311,27 +328,41 @@ describe('one message, however many legs bring it (hartos-17 O2)', () => {
 });
 
 describe("a deferred turn's answer, pushed under the turn's own id (hartos-17 MUST; sub J #288 D1 (c))", () => {
-  // A message sent while the agent was busy is kept.  Its /chat reply is the
-  // kept line; the answer comes later, pushed under that message's own id
-  // with its own msg_id (crossbar_publish.publish_agent_message, no mark).
+  // A message sent while the agent was busy is kept.  Its /chat reply says
+  // nothing (no words, `kept: true`; owner 2026-12-15: the app speaks no
+  // canned line, it was "This conversation is still answering an earlier
+  // message. I have this message too ..." until then); the answer comes
+  // later, pushed under that message's own id with its own msg_id
+  // (crossbar_publish.publish_agent_message, no mark).
   const KEPT = 'msg_1795670743478_w2gp9o';
-  const KEPT_LINE = 'This conversation is still answering an earlier message. I have this message '
-    + 'too; my answer to it comes as a new message once that one is done.';
+  const KEPT_REPLY = {text: '', response: '', kept: true, success: true,
+    source: 'langchain_local', request_id: KEPT};
   const ANSWER = 'Arjun, look at the red ball!';
 
-  test('the kept line and the answer, in other words, both show', () => {
+  test('the kept reply shows no line and fails no bubble; the answer shows alone', () => {
     const desktop = page();
-    desktop.reply(KEPT, KEPT_LINE);
+    desktop.chatReply(KEPT, KEPT_REPLY);
+    expect(desktop.said).toEqual([]);
+    expect(desktop.failed).toEqual([]);
     desktop.pushText(KEPT, ANSWER, 'd1');
-    expect(desktop.said).toEqual([KEPT_LINE, ANSWER]);
+    expect(desktop.said).toEqual([ANSWER]);
   });
 
   test('a send of that turn, then the same words pushed as its answer, shows once', () => {
     const desktop = page();
-    desktop.reply(KEPT, KEPT_LINE);
+    desktop.chatReply(KEPT, KEPT_REPLY);
     desktop.pushText(`${KEPT}-intermediate-3`, ANSWER, 'd1');
     desktop.pushText(KEPT, ANSWER, 'd2');
-    expect(desktop.said).toEqual([KEPT_LINE, ANSWER]);
+    expect(desktop.said).toEqual([ANSWER]);
+    expect(desktop.failed).toEqual([]);
+  });
+
+  test('a reply with no words that is not kept is still marked failed', () => {
+    // ANTI-VACUITY: only the kept mark makes an empty reply a quiet one.
+    const desktop = page();
+    desktop.chatReply(KEPT, {text: '', success: true});
+    expect(desktop.said).toEqual([]);
+    expect(desktop.failed).toEqual([KEPT]);
   });
 });
 
