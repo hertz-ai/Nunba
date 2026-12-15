@@ -120,6 +120,7 @@ function demopageOpens({agentData, agentName, search}) {
     localStorage: {setItem: () => {}},
     setTimeout: () => 0,
     loadMessagesFromStorage: () => [],
+    forgetServerHistory: () => {}, // an open reads the server, not the cache (rv_278 C1)
     withOpenChatAsks: (m) => m,
     mergeCarriedSetupCards: (m) => m,
     askStatesRef: {current: {}},
@@ -270,6 +271,7 @@ function chatPage(open) {
     setAllAgents: () => {},
     setTimeout: () => 0,
     loadMessagesFromStorage: () => [],
+    forgetServerHistory: () => {}, // an open reads the server, not the cache (rv_278 C1)
     withOpenChatAsks: (m) => m,
     mergeCarriedSetupCards: (m) => m,
     askStatesRef: {current: {}},
@@ -278,7 +280,8 @@ function chatPage(open) {
     agentKey, // handleButtonClick compares agents by key (#176 F2)
     decryptedUserId: null,
     isGuestMode: true,
-    chatApi: {syncAgents: () => Promise.resolve()},
+    // forgetPrompts: the end of a build drops the cached agent list (#230, 13 Dec).
+    chatApi: {syncAgents: () => Promise.resolve(), forgetPrompts: () => {}},
     // Demopage's live talking face (utils/liveAvatar): switching agents ends the last
     // agent's live reply with its chat (handleButtonClick, d7f66e18).
     stopLiveAvatar: jest.fn(),
