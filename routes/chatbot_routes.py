@@ -2897,11 +2897,20 @@ def _a_copy_answered_at_once(request_id):
     answered "This conversation is still answering an earlier message. I
     have this message too and will answer it along with that one, or right
     after it", shown and spoken on the live build."""
-    return jsonify({'text': '', 'response': '', 'kept': True,
-                    'reason': 'the same turn is still running; its reply comes '
-                              "as the agent's message",
+    return _kept_reply(request_id, 'the same turn is still running; its reply '
+                                   "comes as the agent's message")
+
+
+def _kept_reply(request_id, reason, **fields):
+    """This route's answer to a message that is kept for a turn still
+    running: no words under either reply key, marked `kept`, a success.  The
+    one place the shape is written (review rv_a14d F7), for HARTOS's kept
+    reply passed on (``reason`` is HARTOS's, ``fields`` names the agent) and
+    for a copy of a running turn (_a_copy_answered_at_once).  The pages, the
+    embed and the phone paths read `kept` and show and say nothing."""
+    return jsonify({'text': '', 'response': '', 'kept': True, 'reason': reason,
                     'request_id': request_id, 'agent_type': 'local',
-                    'source': 'langchain_local', 'success': True})
+                    'source': 'langchain_local', 'success': True, **fields})
 
 
 def _publish_the_runs_reply(result, data, request_id):
@@ -3798,16 +3807,8 @@ def _run_chat_turn(data):
                 if result.get('kept'):
                     logger.info(f'final kept for the running turn '
                                 f'(request_id={request_id}), no reply yet')
-                    return jsonify({
-                        'text': '',
-                        'agent_id': agent_id,
-                        'agent_type': 'local',
-                        'source': 'langchain_local',
-                        'success': True,
-                        'kept': True,
-                        'reason': result.get('reason') or '',
-                        'request_id': request_id,
-                    })
+                    return _kept_reply(request_id, result.get('reason') or '',
+                                       agent_id=agent_id)
 
                 response_text = result.get('text') or result.get('response')
                 # The `media` HARTOS's /chat reply carries (a Reel Studio
