@@ -949,22 +949,29 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const [showNotification, setShowNotification] = useState(false);
 
-  // ── Proactive Servicing & Speech Consent (Privacy by Design) ──
+  // ── Voice on or quiet (the chip) ──
+  // Voice is on unless the person chose quiet (owner, 15 Dec 2026: "default is
+  // speaker on and not off").  Nothing stored reads as 'granted', the same
+  // answer utils/ttsGuards.initialTtsEnabled gives the speaker, so the chip
+  // and the speaker agree at start.  Until 15 Dec nothing stored read as null
+  // ("not yet asked"), which showed ProactiveConciergeCard; with stored
+  // settings lost (C: at 0 bytes, 12 Dec) that left the page muted at every
+  // launch.  The card's code is left as it was; nothing sets null now.
   const [speechConsent, setSpeechConsent] = useState(() => {
     try {
       const stored = localStorage.getItem('nunba_speech_consent');
       if (stored) return stored; // 'granted' | 'text_only'
       const legacyTts = localStorage.getItem('tts_enabled');
       if (legacyTts === 'false') return 'text_only';
-      return null; // Not yet asked -> show ProactiveConciergeCard on arrival
+      return 'granted';
     } catch (e) {
-      return null;
+      return 'granted';
     }
   });
 
-  // Speech needs the consent ('granted') AND the speaker toggle's saved choice
-  // (utils/ttsGuards.initialTtsEnabled), so switching the speaker off survives
-  // a reload.
+  // The speaker is on unless the person said off: quiet mode, or the speaker
+  // icon switched off (utils/ttsGuards.initialTtsEnabled), so an "off"
+  // survives a reload and a lost record does not mute the page.
   const [ttsEnabled, setTtsEnabled] = useState(() =>
     initialTtsEnabled((key) => localStorage.getItem(key)));
   // playPushedTts is a []-deps callback, so it reads the toggle through this
