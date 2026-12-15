@@ -147,8 +147,10 @@ describe('OtpAuthModal: nothing moves on until the desktop has the new token', (
     await waitFor(() => expect(answer).toBeDefined());
     const sent = posts.flatMap((fn) => fn.mock.calls);
     expect(sent[0][0]).toBe('/api/storage/set');
+    // sign_in: only a sign-in changes the desktop's login (6f7c787b, 13 Dec).
     expect(sent[0][1]).toEqual({
       user_id: '42', access_token: 'kong-bearer-xyz', email: 'someone@example.com',
+      sign_in: true,
     });
     expect(localStorage.getItem('access_token')).toBeNull();
     expect(mockNavigate).not.toHaveBeenCalled();

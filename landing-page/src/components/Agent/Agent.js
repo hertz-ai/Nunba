@@ -34,6 +34,10 @@ const _particles = Array.from({ length: 40 }, () => ({
     o: 0.08 + Math.random() * 0.18,
 }));
 
+// Hero fade-out length: the #hero-section opacity transition and the moment its
+// infinite animations stop (they kept running at opacity 0 behind the chat).
+const HERO_FADE_MS = 2000;
+
 // Shared style fragments
 const hartGreetingStyle = (mobile) => ({
     color: `rgba(108,99,255,${mobile ? 0.6 : 0.55})`,
@@ -304,6 +308,15 @@ const AgentPage = () => {
         return () => clearTimeout(t);
     }, [demoReady]);
 
+    // The hero stays on screen until its fade-out ends; only then do its
+    // infinite animations (particleFloat, heroFloat) stop.
+    const [heroOnScreen, setHeroOnScreen] = useState(true);
+    useEffect(() => {
+        if (heroVisible) { setHeroOnScreen(true); return undefined; }
+        const t = setTimeout(() => setHeroOnScreen(false), HERO_FADE_MS);
+        return () => clearTimeout(t);
+    }, [heroVisible]);
+
     // ── HART ONBOARDING GATE ──
     if (!hartSealed) {
         return <LightYourHART userId={effectiveUserId} onComplete={handleHartComplete} />;
@@ -509,6 +522,7 @@ const AgentPage = () => {
         : 'audio';
     const showHeroAvatar = _mediaMode === 'video';
     const heroProps = { heroName, heroDesc, heroImg, hartName, heroEntrance };
+    const heroAnimating = heroVisible || heroOnScreen;
 
     return (
         <div className="relative h-screen">
@@ -516,7 +530,7 @@ const AgentPage = () => {
             <section id="hero-section" className="absolute inset-0 text-white overflow-hidden" style={{
                 background: 'black',
                 opacity: heroVisible ? 1 : 0, filter: heroVisible ? 'blur(0px)' : 'blur(6px)',
-                transition: 'opacity 2s ease-in-out, filter 1.8s ease-in-out',
+                transition: `opacity ${HERO_FADE_MS}ms ease-in-out, filter 1.8s ease-in-out`,
                 zIndex: heroVisible ? 30 : 5, pointerEvents: heroVisible ? 'auto' : 'none',
                 transform: heroEntrance ? 'scale(1)' : 'scale(0.95)',
             }}>
@@ -527,7 +541,7 @@ const AgentPage = () => {
                         width: p.s, height: p.s, borderRadius: '50%',
                         background: i % 5 === 0 ? '#FF6B6B' : '#6C63FF',
                         opacity: heroEntrance ? p.o : 0, transition: `opacity 1.5s ease ${i * 0.03}s`,
-                        animation: heroEntrance ? `particleFloat ${p.d}s ease-in-out ${p.dl}s infinite` : 'none',
+                        animation: heroEntrance && heroAnimating ? `particleFloat ${p.d}s ease-in-out ${p.dl}s infinite` : 'none',
                         pointerEvents: 'none', zIndex: 0,
                     }} />
                 ))}
@@ -537,7 +551,7 @@ const AgentPage = () => {
                     <div className="h-[35vh] flex items-center justify-center relative">
                         {showHeroAvatar && (
                             <img src={heroImg} alt="hero" className="absolute top-0 object-cover rounded-lg"
-                                style={{ width: getVideoWidthforMobile(), animation: 'heroFloat 4s ease-in-out infinite' }} />
+                                style={{ width: getVideoWidthforMobile(), animation: heroAnimating ? 'heroFloat 4s ease-in-out infinite' : 'none' }} />
                         )}
                     </div>
                     <div className="h-[50vh] flex flex-col items-center justify-center text-center px-6">
@@ -555,7 +569,7 @@ const AgentPage = () => {
                         </div>
                         {showHeroAvatar && (
                             <img src={heroImg} alt="hero" className="absolute bottom-20 md:bottom-32 lg:bottom-44 right-5 object-cover rounded-lg"
-                                style={{ width: getVideoWidthforMobile(), animation: 'heroFloat 4s ease-in-out infinite' }} />
+                                style={{ width: getVideoWidthforMobile(), animation: heroAnimating ? 'heroFloat 4s ease-in-out infinite' : 'none' }} />
                         )}
                     </div>
                 </div>
