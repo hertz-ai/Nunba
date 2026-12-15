@@ -451,12 +451,17 @@ FALLS_BEHIND = {'per_call_s': 0.5, 'per_char_s': 0.064, 'audio_per_char_s': 0.06
 def _through_audio_cpp(rig, monkeypatch, *backends, build=None):
     """audio.cpp's server, GGUF and eSpeak set up for ``backends`` only;
     ``build``: the AUDIOCPP_BACKEND its install record names."""
+    from integrations.service_tools import kokoro_tool
     from tts import audio_cpp
     names = {'AUDIOCPP_SERVER': 'audiocpp_server.exe'}
     if build:
         names['AUDIOCPP_BACKEND'] = build
     monkeypatch.setattr(audio_cpp, 'runtime',
                         lambda b: dict(names) if b in backends else None)
+    # Its worker's environment, as audio_cpp.wire_worker names it: HARTOS
+    # places the worker by it (kokoro_tool.kokoro_placement).
+    monkeypatch.setattr(kokoro_tool._tool, 'env',
+                        dict(names) if rig.mod.BACKEND_KOKORO in backends else {})
 
 
 def _measured(rig, monkeypatch, eng, backend, row):
@@ -581,21 +586,79 @@ def test_a_running_worker_keeps_its_place_whatever_the_room_now(rig, monkeypatch
     """rv_bea1 A2: HARTOS places the worker when it starts and keeps it there,
     so a Kokoro already speaking on the CPU (placed on a full card, or fallen
     back from a failed GPU start) stays behind playback when the card frees
-    up; ordered first, it was #233 for the rest of the session."""
-    import types
-    from tts import package_installer
+    up; ordered first, it was #233 for the rest of the session.  The worker is
+    HARTOS's own (kokoro_tool._tool), asked through its placement rule."""
+    from integrations.service_tools import kokoro_tool
     mod = rig.mod
     _english_engines_installed(rig, monkeypatch)
     _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cuda')
     rig.vram.free = 4.0
-    worker = types.SimpleNamespace(run_mode=run_mode, is_alive=lambda: alive)
-    monkeypatch.setattr(package_installer, 'venv_engine_worker',
-                        lambda engine: worker if engine == 'kokoro' else None)
+    monkeypatch.setattr(kokoro_tool._tool, 'run_mode', run_mode)
+    monkeypatch.setattr(kokoro_tool._tool, 'is_alive', lambda: alive)
     eng = rig.start(mod.BACKEND_PIPER, 'en')
     _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
     ladder = mod._get_lang_preference('en')
     ahead = ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER)
     assert ahead == (expected == 'kokoro'), ladder
+
+
+# ── The order asks HARTOS where a voice runs (conf_1215 F-PLACE) ─────────
+# The registry spec names the function (tool_placement on its tool_module);
+# the order carries no engine name and no copy of the rule.
+
+def _spec_with(monkeypatch, engine, **fields):
+    import dataclasses
+    from integrations.channels.media.tts_router import ENGINE_REGISTRY
+    monkeypatch.setitem(ENGINE_REGISTRY, engine,
+                        dataclasses.replace(ENGINE_REGISTRY[engine], **fields))
+
+
+@pytest.mark.parametrize('place, expected', [('gpu', 'kokoro'), ('cpu', 'piper'), (None, 'piper')])
+def test_the_order_takes_the_placement_the_voices_spec_names(rig, monkeypatch, place, expected):
+    from integrations.service_tools import kokoro_tool
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cuda')
+    rig.vram.free = 4.0
+    monkeypatch.setattr(kokoro_tool, 'kokoro_placement', lambda: place)
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    ladder = mod._get_lang_preference('en')
+    ahead = ladder.index(mod.BACKEND_KOKORO) < ladder.index(mod.BACKEND_PIPER)
+    assert ahead == (expected == 'kokoro'), ladder
+
+
+def test_a_voice_whose_spec_names_no_placement_has_no_gpu_room(rig, monkeypatch):
+    """A GPU build with room, but the spec names no placement: the order does
+    not derive one, so its CPU speed places it (after Piper)."""
+    mod = rig.mod
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_KOKORO, build='cuda')
+    _spec_with(monkeypatch, 'kokoro', tool_placement=None)
+    rig.vram.free = 4.0
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_KOKORO, FALLS_BEHIND)
+    ladder = mod._get_lang_preference('en')
+    assert ladder.index(mod.BACKEND_KOKORO) > ladder.index(mod.BACKEND_PIPER), ladder
+
+
+def test_any_voice_on_audio_cpp_is_placed_by_its_own_spec(rig, monkeypatch):
+    """The order names no engine: melotts set up on audio.cpp, whose spec
+    names a placement that answers 'gpu', goes ahead of Piper whatever its
+    CPU speed, as Kokoro does."""
+    mod = rig.mod
+    where = types.ModuleType('placement_under_test')
+    where.place = lambda: 'gpu'
+    monkeypatch.setitem(sys.modules, 'placement_under_test', where)
+    _english_engines_installed(rig, monkeypatch)
+    _through_audio_cpp(rig, monkeypatch, mod.BACKEND_MELOTTS, build='cuda')
+    _spec_with(monkeypatch, 'melotts', tool_module='placement_under_test',
+               tool_placement='place')
+    rig.vram.free = 4.0
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    _measured(rig, monkeypatch, eng, mod.BACKEND_MELOTTS, FALLS_BEHIND)
+    ladder = mod._get_lang_preference('en')
+    assert ladder.index(mod.BACKEND_MELOTTS) < ladder.index(mod.BACKEND_PIPER), ladder
 
 
 def test_a_measure_on_the_gpu_does_not_place_a_voice_through_audio_cpp(rig, monkeypatch):
