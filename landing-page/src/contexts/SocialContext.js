@@ -4,6 +4,7 @@ import useAuthSession, {
   setAccessToken,
   silentGuestRefresh,
 } from '../hooks/useAuthSession';
+import {restoreDesktopLogin} from '../hooks/useStorageSync';
 import {useReferral} from '../hooks/useReferral';
 import {apiCache} from '../services/apiCache';
 import realtimeService from '../services/realtimeService';
@@ -293,7 +294,7 @@ export function SocialProvider({children}) {
 
   // Listen for token expiry events dispatched by socialApi 401 interceptor
   useEffect(() => {
-    const handleExpiry = () => {
+    const handleExpiry = (ev) => {
       // For guests, preserve identity — only clear the token, not the session.
       // The user's name and local mind persist regardless of JWT state.
       // Not when a cloud account's keys are here: guest_mode and a guest id
@@ -316,14 +317,25 @@ export function SocialProvider({children}) {
           return;
         }
       }
-      setCurrentUser(null);
-      setResonance(null);
-      setOnboardingProgress(null);
-      setUnreadCount(0);
+      const signOut = () => {
+        setCurrentUser(null);
+        setResonance(null);
+        setOnboardingProgress(null);
+        setUnreadCount(0);
+      };
+      // A login the desktop refused, while the desktop holds another login
+      // of this window's account, gives way to that one and the window
+      // stays signed in (owner 13 Dec; useStorageSync.restoreDesktopLogin).
+      const refused = ev?.detail?.token;
+      if (!refused) {
+        signOut();
+        return;
+      }
+      restoreDesktopLogin(refused).then((restored) => (restored ? fetchProfile() : signOut()));
     };
     window.addEventListener('auth:expired', handleExpiry);
     return () => window.removeEventListener('auth:expired', handleExpiry);
-  }, []);
+  }, [fetchProfile]);
 
   // Derived auth state
   const isAuthenticated = !!currentUser && !currentUser._pending;

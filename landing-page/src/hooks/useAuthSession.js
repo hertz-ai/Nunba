@@ -418,11 +418,16 @@ export async function setAuthFromOtp(payload) {
     phone_number,
   } = payload;
 
-  const record = {user_id: String(user_id), access_token: String(access_token)};
+  // sign_in: only a sign-in changes the desktop's login (app.py set_storage);
+  // the page's other posts that carry a login never replace it (13 Dec).
+  const record = {user_id: String(user_id), access_token: String(access_token), sign_in: true};
   if (email_address && !['undefined', 'null'].includes(String(email_address))) {
     record.email = String(email_address);
   }
-  await postDesktopSignInRecord(record);
+  // A desktop slower than the 3 s bound is asked once more: the page's later
+  // posts carry no sign-in mark, so they no longer repair a missed one
+  // (review rv_login1213 M2).
+  if (!(await postDesktopSignInRecord(record))) await postDesktopSignInRecord(record);
 
   localStorage.setItem('access_token', String(access_token));
   if (expires_in != null) {
@@ -583,9 +588,12 @@ export function setAccessToken(token) {
  * side), SocialContext upgrades to the full clearAuth() flow.
  */
 export function clearAccessTokenForExpiry() {
+  // The refused login rides on the event, so useStorageSync can tell the
+  // desktop's own login apart from it (13 Dec: a tab's older login).
+  const refused = localStorage.getItem('access_token') || '';
   localStorage.removeItem('access_token');
   try {
-    window.dispatchEvent(new Event('auth:expired'));
+    window.dispatchEvent(new CustomEvent('auth:expired', {detail: {token: refused}}));
   } catch (_e) { /* same-origin */ }
   return readAuthSession();
 }
