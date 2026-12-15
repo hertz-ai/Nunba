@@ -523,6 +523,7 @@ describe('SocialContext - a cloud account is never shown as the guest', () => {
     expect(localStorage.getItem('refresh_token')).toBe('ENC:refresh-1');
   }
   let plainPosts;
+  let plainGets;
   const allPosts = () => [
     ...mockAxiosInstance.post.mock.calls,
     ...plainPosts.mock.calls,
@@ -543,6 +544,11 @@ describe('SocialContext - a cloud account is never shown as the guest', () => {
     plainPosts = jest
       .spyOn(axios, 'post')
       .mockImplementation(() => Promise.resolve({data: {}}));
+    // The refused-login handler asks the desktop for its login
+    // (useStorageSync.restoreDesktopLogin, 13 Dec): no login on file here.
+    plainGets = jest
+      .spyOn(axios, 'get')
+      .mockImplementation(() => Promise.resolve({data: {success: false}}));
   });
 
   afterEach(() => {
@@ -550,6 +556,7 @@ describe('SocialContext - a cloud account is never shown as the guest', () => {
       Promise.resolve({data: {}})
     );
     plainPosts.mockRestore();
+    plainGets.mockRestore();
   });
 
   it('M3: signed in, then a 401: pending, no current user, no mint, nothing posted for the account', async () => {
