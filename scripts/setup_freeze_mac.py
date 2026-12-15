@@ -357,6 +357,11 @@ _optional_packages = [
     # which the tracer cannot follow: traced only, the frozen copy had no
     # engine and every search failed (Windows build 75, 16 Nov 2026).
     "ddgs",
+    # chardet 7 is mypyc-compiled: its compiled orchestrator imports
+    # chardet.pipeline.binary and .bom, which the tracer cannot see from
+    # inside a compiled module: traced only, crawl4ai never imported
+    # (Windows build #49, 14 Dec 2026).
+    "chardet",
     # app.py's native_camera_start/native_mic_start (WKWebView TCC fallback,
     # own process identity for camera/mic) — unlike Windows/Linux, macOS
     # doesn't exclude cv2 (no PIL.ImageGrab fallback available) and
