@@ -311,6 +311,18 @@ export function canDecline(consentType) {
     || Boolean(CONSENT_ASKS[consentType] && CONSENT_ASKS[consentType].declinable);
 }
 
+// A credential card answered without the value: "I don't have it", or the
+// owner's own words to the asking agent.  HARTOS consent_api decline_consent
+// takes {request_id, dont_have: true} or {request_id, reply}: a no for this
+// request only, and the words go to the agent as the owner's chat turn.  The phone's
+// card has the same choices (Hevolve_React_Native strings consent_dont_have,
+// consent_send_reply, consent_reply_hint).
+export const DONT_HAVE_LABEL = "I don't have it";
+export const SEND_REPLY_LABEL = 'Send reply';
+export const REPLY_PLACEHOLDER = 'Or write to the agent instead';
+// The longest reply HARTOS takes (ai_key_vault.OWNER_REPLY_MAX).
+export const REPLY_MAX = 1000;
+
 // The card's choice that turns the type off for the asking agent: the
 // owner's words (2026-12-08).  It sends never_ask_again, the standing no
 // that Admin's Off writes too.

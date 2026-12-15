@@ -77,6 +77,8 @@ function runSave(store, messages, promptId, name, extra = {}) {
     settleLlmSetupCards,
     effectiveUserId: 10202,
     fetch: (url, opts) => { posts.push({url, body: JSON.parse(opts.body)}); return Promise.resolve(); },
+    // The page's history-cache drop after a save (13 Dec).
+    forgetServerHistory: () => {},
     logger: {log: () => {}, warn: () => {}},
     console: {error: (...a) => errors.push(a), warn: () => {}},
     ...extra,
