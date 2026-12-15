@@ -283,7 +283,7 @@ ON_CPU = {'piper', 'mms_tts'}
 # (CPU only) has vram_key '', and _switch_backend's "not None" test still
 # unloads the other voices for it (build #39, 9 Dec 17:18:28 "Unloaded
 # mms_tts" on the switch to dvitts_nano).  Piper has no registry key: None.
-BUDGETS = {'mms_tts': 'tts_mms_tts', 'cosyvoice3': 'tts_cosyvoice3',
+BUDGETS = {'mms_tts': 'tts_mms_tts', 'cosyvoice3': 'tts_cosyvoice3', 'kokoro': 'tts_kokoro',
            'dvitts_nano': ''}
 
 
@@ -310,7 +310,8 @@ def boot(monkeypatch):
     code = _warmup_source()
 
     def run(*, preferred='en', spoken=(), free_gb=1.4, llm_port=8082, busy=False,
-            engine=None, voices=None, on_cpu=None, reopened=(), measured=()):
+            engine=None, voices=None, on_cpu=None, reopened=(), measured=(),
+            on_audio_cpp=()):
         """``reopened``: the conversation rows on file, (created_date, topic,
         response); the page reopens the agent with the newest.  ``measured``:
         the (voice, language) pairs setup has measured (tts_state.json)."""
@@ -331,7 +332,8 @@ def boot(monkeypatch):
             _module('tts.tts_engine',
                     TTSEngine=types.SimpleNamespace(_import_check_cache={}),
                     get_tts_engine=lambda: engine,
-                    _runs_on_cpu=lambda backend: backend in cpu)
+                    _runs_on_cpu=lambda backend: backend in cpu,
+                    _speaks_through_audio_cpp=lambda backend: backend in on_audio_cpp)
         else:
             # A real TTSEngine (the `speech` fixture's): its synthesize, its
             # state file and the real _runs_on_cpu.
@@ -511,6 +513,24 @@ def test_build_39s_boot_warms_one_gpu_voice_not_one_per_budgeted_language(boot, 
     skipped = [r.getMessage() for r in caplog.records
                if 'not pre-loaded: one GPU voice' in r.getMessage()]
     assert len(skipped) == 1 and 'mms_tts (ta)' in skipped[0], skipped
+
+
+def test_kokoro_on_audio_cpp_is_not_the_gpu_voice_kept_and_skips_no_other(boot, caplog):
+    """rv_daf4 F2: a switch to kokoro on audio.cpp keeps the Tamil GPU voice
+    loaded beside it (_switch_backend), so the warm-up neither keeps kokoro as
+    "the one GPU voice" nor skips Tamil for it: both are warmed, with the
+    switch's own test (a VRAM tool name, and not a voice on audio.cpp)."""
+    caplog.set_level(logging.INFO)
+    # 3.5 GB free: room for a GPU voice to load at boot (_warmup_tts: 3.0 GB).
+    engine, _ = boot(preferred='en', spoken=['ta', 'en'], free_gb=3.5,
+                     voices={'en': 'kokoro', 'ta': 'mms_tts'}, on_cpu={'piper'},
+                     on_audio_cpp={'kokoro'},
+                     measured={('kokoro', 'en'), ('mms_tts', 'ta')})
+    _no_warmup_failure(caplog)
+    said = [(lang, voice) for lang, voice, _t in engine.said]
+    assert ('ta', 'mms_tts') in said and ('en', 'kokoro') in said, said
+    assert not [r for r in caplog.records
+                if 'not pre-loaded: one GPU voice' in r.getMessage()]
 
 
 def test_the_agent_the_page_reopens_has_its_voice_warmed_and_kept(boot):

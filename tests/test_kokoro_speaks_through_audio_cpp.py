@@ -11,8 +11,18 @@ DviTTS's model is fetched), and points the HARTOS kokoro worker at them; the
 voice stays the one 'kokoro' backend, with its venv as the fallback.
 
 What is pinned here:
-  * the release asset is the Windows CPU build of audio.cpp's own releases,
-    the only one approved; no GPU build is picked, and no other OS gets one;
+  * the release asset is picked as llama.cpp's is (owner 2026-12-14 approved
+    the GPU builds: "not bespoke, shd work in a brand new installation of
+    nunba in different machine"): NVIDIA the lowest CUDA build its card needs
+    and its driver runs, with that build's cudart, else Vulkan; AMD/Intel
+    Vulkan; Linux Vulkan, never the Colab CUDA build; Apple silicon Metal, an
+    Intel Mac the CPU build; no GPU the CPU build; a build the install drive
+    cannot hold gives way to the next;
+  * what was installed is recorded beside it and named to the worker
+    (AUDIOCPP_BACKEND); a CPU install on a machine with a GPU fetches the GPU
+    build, into a staging folder swapped in only when whole; a failed fetch is
+    tried again at the next start, and a machine with no GPU build to take is
+    not looked at again until its GPU facts change;
   * what is set up is found (server, GGUF, eSpeak-ng from the voice's venv),
     and the worker is pointed at it once, a running one stopped to take it,
     at the app's start (package_installer's worker wiring) and after a fetch;
@@ -67,9 +77,12 @@ GGUF_FILE = 'Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf'
 @pytest.fixture(autouse=True)
 def _nothing_found_yet(monkeypatch, tmp_path):
     """Nothing found before the test, and audio.cpp's folder is this test's
-    own (the run's private home is shared by every test in it)."""
+    own (the run's private home is shared by every test in it).  The machine
+    has no GPU unless a test says so: no test asks the real nvidia-smi."""
     monkeypatch.setattr(audio_cpp, '_FOUND', {})
     monkeypatch.setattr(audio_cpp, 'home_dir', lambda: tmp_path / 'home')
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'gpu_facts',
+                        lambda self: ('none', None, None), raising=False)
 
 
 def _installer(os_name='windows', gpu='cuda'):
@@ -80,23 +93,127 @@ def _installer(os_name='windows', gpu='cuda'):
 
 
 # ── The release asset ─────────────────────────────────────────────────
+# Owner 2026-12-14: the GPU builds are approved, "not bespoke, shd work in a
+# brand new installation of nunba in different machine".  The pick is
+# LlamaInstaller's policy for audio.cpp's names: NVIDIA takes the lowest CUDA
+# build its card needs and its driver runs (with that build's cudart), else
+# Vulkan; AMD/Intel take Vulkan; Linux takes Vulkan (never the Colab CUDA
+# build); Apple silicon takes Metal and an Intel Mac the CPU build; no GPU,
+# the CPU build.  A build the install drive cannot hold (its archives, kept
+# while they unpack to about twice their size) gives way to the next one.
 
-@pytest.mark.parametrize('gpu', ['cuda', 'vulkan', 'none'])
-def test_windows_gets_the_cpu_build_whatever_the_gpu(gpu):
-    assets = {n: {} for n in V098_WINDOWS}
-    assert _installer('windows', gpu)._select_release_assets(assets, V098) == (
-        ['audio-v0.9.8-bin-windows-x64-cpu.zip'], 'cpu')
+MB = 1024 * 1024
+# The other platforms' assets and the archives' sizes, as v0.9.8 lists them.
+V098_OTHERS = [
+    'audio-v0.9.8-cudart-windows-x64-cuda13.3.zip',
+    'audio-v0.9.8-bin-ubuntu-x64-vulkan.tar.gz', 'audio-v0.9.8-bin-ubuntu-x64-cuda12.8-colab.tar.gz',
+    'audio-v0.9.8-bin-macos-x64-cpu.tar.gz',
+]
+SIZES = {
+    'audio-v0.9.8-bin-windows-x64-cpu.zip': 37 * MB,
+    'audio-v0.9.8-bin-windows-x64-vulkan.zip': 87 * MB,
+    'audio-v0.9.8-bin-windows-x64-cuda12.4.zip': 454 * MB,
+    'audio-v0.9.8-bin-windows-x64-cuda13.3.zip': 274 * MB,
+    'audio-v0.9.8-cudart-windows-x64-cuda12.4.zip': 579 * MB,
+    'audio-v0.9.8-cudart-windows-x64-cuda13.3.zip': 548 * MB,
+}
 
 
-@pytest.mark.parametrize('os_name', ['linux', 'darwin'])
-def test_no_other_os_gets_a_build(os_name):
-    assets = {n: {} for n in V098_WINDOWS}
-    assert _installer(os_name)._select_release_assets(assets, V098) == ([], 'cpu')
+def _assets(names=None):
+    names = V098_WINDOWS + V098_OTHERS if names is None else names
+    return {n: {'size': SIZES.get(n, 40 * MB)} for n in names}
+
+
+def _card(inst, cc=(8, 6), driver_cuda=(13, 0), free_gb=100.0):
+    """The NVIDIA facts the pick reads: the card's compute capability, the
+    newest CUDA its driver runs (nvidia-smi's "CUDA Version"), and the free
+    space on the drive audio.cpp installs to."""
+    inst._cuda_compute_capability = lambda: cc
+    inst._driver_cuda_version = lambda: driver_cuda
+    inst._free_bytes = lambda: int(free_gb * 1024 ** 3)
+    return inst
+
+
+CUDA124 = ['audio-v0.9.8-bin-windows-x64-cuda12.4.zip', 'audio-v0.9.8-cudart-windows-x64-cuda12.4.zip']
+CUDA133 = ['audio-v0.9.8-bin-windows-x64-cuda13.3.zip', 'audio-v0.9.8-cudart-windows-x64-cuda13.3.zip']
+VULKAN = ['audio-v0.9.8-bin-windows-x64-vulkan.zip']
+CPU = ['audio-v0.9.8-bin-windows-x64-cpu.zip']
+
+
+def test_nvidia_gets_the_lowest_cuda_build_its_card_and_driver_take_with_its_cudart():
+    """An RTX 3070 (compute capability 8.6) under a driver that runs CUDA 13:
+    the lowest CUDA build, 12.4, as llama.cpp's pick, with its cudart."""
+    inst = _card(_installer('windows', 'cuda'), cc=(8, 6), driver_cuda=(13, 0))
+    assert inst._select_release_assets(_assets(), V098) == (CUDA124, 'cuda')
+
+
+def test_a_card_that_needs_a_newer_cuda_gets_the_build_that_has_it():
+    """An RTX 50 card (compute capability 12.0) needs CUDA 12.8 or newer, so
+    12.4 cannot run it: it gets 13.3, which its driver (CUDA 13.4) runs."""
+    inst = _card(_installer('windows', 'cuda'), cc=(12, 0), driver_cuda=(13, 4))
+    assert inst._select_release_assets(_assets(), V098) == (CUDA133, 'cuda')
+
+
+def test_a_driver_too_old_for_every_cuda_build_gets_vulkan():
+    inst = _card(_installer('windows', 'cuda'), cc=(8, 6), driver_cuda=(12, 2))
+    assert inst._select_release_assets(_assets(), V098) == (VULKAN, 'vulkan')
+
+
+def test_a_cuda_build_without_its_cudart_is_not_picked():
+    names = [n for n in V098_WINDOWS + V098_OTHERS if 'cudart' not in n]
+    inst = _card(_installer('windows', 'cuda'))
+    assert inst._select_release_assets(_assets(names), V098) == (VULKAN, 'vulkan')
+
+
+def test_too_little_disk_for_the_cuda_pair_takes_vulkan():
+    """The 12.4 pair is 1 GB of archives that unpack to 2 GB; 2 GB free on
+    the install drive holds the 87 MB Vulkan build, not the pair."""
+    inst = _card(_installer('windows', 'cuda'), free_gb=2.0)
+    assert inst._select_release_assets(_assets(), V098) == (VULKAN, 'vulkan')
+
+
+def test_too_little_disk_for_any_gpu_build_keeps_the_cpu_build():
+    inst = _card(_installer('windows', 'cuda'), free_gb=0.2)
+    assert inst._select_release_assets(_assets(), V098) == (CPU, 'cpu')
+
+
+@pytest.mark.parametrize('gpu, expected', [('vulkan', (VULKAN, 'vulkan')),
+                                           ('none', (CPU, 'cpu')),
+                                           ('cpu', (CPU, 'cpu'))])
+def test_amd_or_intel_gets_vulkan_and_no_gpu_gets_the_cpu_build(gpu, expected):
+    inst = _card(_installer('windows', gpu))
+    assert inst._select_release_assets(_assets(), V098) == expected
+
+
+@pytest.mark.parametrize('gpu', ['cuda', 'vulkan'])
+def test_linux_gets_vulkan_for_any_gpu_and_never_the_colab_cuda_build(gpu):
+    inst = _card(_installer('linux', gpu))
+    assert inst._select_release_assets(_assets(), V098) == (
+        ['audio-v0.9.8-bin-ubuntu-x64-vulkan.tar.gz'], 'vulkan')
+
+
+def test_linux_without_a_gpu_gets_the_cpu_build():
+    inst = _card(_installer('linux', 'none'))
+    assert inst._select_release_assets(_assets(), V098) == (
+        ['audio-v0.9.8-bin-ubuntu-x64-cpu.tar.gz'], 'cpu')
+
+
+@pytest.mark.parametrize('machine, expected', [
+    ('arm64', (['audio-v0.9.8-bin-macos-arm64-metal.tar.gz'], 'metal')),
+    ('x86_64', (['audio-v0.9.8-bin-macos-x64-cpu.tar.gz'], 'cpu'))])
+def test_apple_silicon_gets_metal_and_an_intel_mac_the_cpu_build(machine, expected, monkeypatch):
+    """Not llama.cpp's x64-to-arm64 fallback: Rosetta 2 runs x64 code on an
+    arm64 Mac, never arm64 code on an Intel one."""
+    import platform
+    monkeypatch.setattr(platform, 'machine', lambda: machine)
+    inst = _card(_installer('darwin', 'metal'))
+    assert inst._select_release_assets(_assets(), V098) == expected
 
 
 def test_a_release_without_the_cpu_build_gives_none():
-    assets = {n: {} for n in V098_WINDOWS if not n.endswith('-x64-cpu.zip')}
-    assert _installer()._select_release_assets(assets, V098) == ([], 'cpu')
+    names = [n for n in V098_WINDOWS if not n.endswith('-x64-cpu.zip')]
+    inst = _card(_installer('windows', 'none'))
+    assert inst._select_release_assets(_assets(names), V098) == ([], 'cpu')
 
 
 def test_the_download_reads_audio_cpps_releases_and_installs_beside_llama_cpp(monkeypatch):
@@ -122,7 +239,9 @@ def test_the_download_reads_audio_cpps_releases_and_installs_beside_llama_cpp(mo
     import urllib.request
     monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
     monkeypatch.setattr(LlamaInstaller, 'download_file_with_progress', download)
-    inst = _installer()
+    # A machine with no GPU: this test pins where the download lands, not the
+    # pick (the pick's own tests are above).
+    inst = _installer('windows', 'none')
     assert inst.find_server() is None
     assert inst.try_download_prebuilt()
     assert asked == ['https://api.github.com/repos/0xShug0/audio.cpp/releases?per_page=20',
@@ -225,6 +344,9 @@ def test_what_is_set_up_is_found_with_the_venvs_espeak(box):
         'AUDIOCPP_MODEL': str(box.gguf),
         'AUDIOCPP_ESPEAK_LIBRARY': str(loader / 'espeak-ng.dll'),
         'AUDIOCPP_ESPEAK_DATA': str(loader / 'espeak-ng-data'),
+        # An install with no record is the CPU build every install was
+        # before the GPU builds were approved (owner 14 Dec).
+        'AUDIOCPP_BACKEND': 'cpu',
     }
     assert audio_cpp.installed_stamp(BACKEND_KOKORO)
 
@@ -284,9 +406,11 @@ def test_install_fetches_the_server_and_the_gguf_then_points_the_worker(
     box.lay(server=False, model=False)
     fetched = []
 
-    def server(self):
+    def server(self):   # lays the server where it was asked to, as the real fetch does
         fetched.append('server')
-        box.lay(espeak=False, model=False)
+        exe = self.install_dir / 'build' / 'bin' / 'Release' / 'audiocpp_server.exe'
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b'MZ')
         return True
 
     monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'try_download_prebuilt', server)
@@ -305,6 +429,170 @@ def test_install_fetches_only_what_is_missing(box, worker, real_install, monkeyp
     box.storage.fetched.clear()
     assert audio_cpp.install(BACKEND_KOKORO)
     assert box.storage.fetched == []
+
+
+# ── What was installed, and a CPU install moving to the GPU build ─────
+# Owner 2026-12-14.  The install writes what it picked into the audio.cpp
+# folder (never read back from the files: the Vulkan build is one static exe,
+# like the CPU one).  A CPU install on a machine with a GPU fetches the GPU
+# build into a staging folder and swaps it in only when it is whole; a fetch
+# that fails is tried again at the next start, and a machine with no GPU build
+# to take is not looked at again until its GPU facts change.
+
+def _record(accel, **extra):
+    folder = _installer().install_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / audio_cpp.INSTALL_RECORD).write_text(json.dumps(dict(accel=accel, **extra)))
+
+
+@pytest.fixture
+def gpu_box(box, monkeypatch):
+    """An RTX 3070 (compute capability 8.6) whose driver runs CUDA 13.0."""
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'gpu_facts',
+                        lambda self: ('cuda', (8, 6), (13, 0)), raising=False)
+    return box
+
+
+def _fetch(monkeypatch, ok=True, seen=None):
+    """try_download_prebuilt lays the CUDA server where it was asked to (the
+    staging folder, for an upgrade) and says what it picked."""
+    def fetch(self):
+        if seen is not None:
+            seen.append(self.install_dir)
+        if not ok:
+            return False
+        exe = self.install_dir / 'build' / 'bin' / 'Release' / 'audiocpp_server.exe'
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b'MZ-cuda')
+        self.picked = (V098, 'cuda')
+        return True
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'try_download_prebuilt', fetch)
+
+
+def _server_bytes():
+    from pathlib import Path
+    return Path(audio_cpp.AudioCppInstaller().find_server()).read_bytes()
+
+
+def test_runtime_names_the_installed_backend_and_still_caches(box, monkeypatch):
+    box.lay()
+    _record('cuda')
+    looks = []
+    real = audio_cpp.AudioCppInstaller.find_server
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'find_server',
+                        lambda self: looks.append(1) or real(self))
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cuda'
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cuda'
+    assert looks == [1]   # the second answer is the cached one
+
+
+def test_a_fresh_install_records_the_build_it_picked(gpu_box, worker, real_install, monkeypatch):
+    gpu_box.lay(server=False)
+    _fetch(monkeypatch)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cuda'
+    assert worker.tool.env['AUDIOCPP_BACKEND'] == 'cuda'
+
+
+def test_a_cpu_install_on_a_gpu_machine_is_upgraded_once(gpu_box, worker, real_install, monkeypatch):
+    gpu_box.lay()   # this desktop: the CPU build of 13 Dec, no record
+    seen = []
+    _fetch(monkeypatch, seen=seen)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert _server_bytes() == b'MZ-cuda'
+    assert len(seen) == 1 and seen[0] != _installer().install_dir   # fetched beside, swapped in
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cuda'
+    assert worker.tool.env['AUDIOCPP_BACKEND'] == 'cuda'
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert len(seen) == 1   # once
+
+
+def test_a_failed_gpu_fetch_is_tried_again_at_the_next_start(
+        gpu_box, worker, real_install, monkeypatch):
+    """rv_2848 F5: one network drop kept the CPU build until the next driver
+    update.  As llama.cpp's CPU-to-GPU upgrade: tried again next time, while
+    the CPU server speaks."""
+    gpu_box.lay()
+    seen = []
+    _fetch(monkeypatch, ok=False, seen=seen)
+    assert audio_cpp.install(BACKEND_KOKORO)   # the CPU server still speaks
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cpu'
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert len(seen) == 2
+    _fetch(monkeypatch, seen=seen)               # the network is back
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert _server_bytes() == b'MZ-cuda'
+
+
+def test_a_machine_with_no_gpu_build_to_take_is_not_looked_at_again_until_its_gpu_changes(
+        gpu_box, worker, real_install, monkeypatch):
+    """The pick itself says no GPU build fits (card, driver or disk): that
+    answer holds until the machine's GPU facts change."""
+    gpu_box.lay()
+    seen = []
+
+    def cpu_only(self):
+        seen.append(self.install_dir)
+        self.picked = (V098, 'cpu')
+        return False
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'try_download_prebuilt', cpu_only)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert len(seen) == 1 and _server_bytes() == b'MZ'
+    # A new driver is a new answer to "which build can run here".
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'gpu_facts',
+                        lambda self: ('cuda', (8, 6), (13, 1)), raising=False)
+    audio_cpp.install(BACKEND_KOKORO)
+    assert len(seen) == 2
+
+
+def test_the_drivers_cuda_is_read_from_hartos_not_from_another_nvidia_smi_run(monkeypatch):
+    """rv_2848 F1: vram_manager.driver_cuda_level reads it once per driver."""
+    import importlib
+    vm_mod = importlib.import_module('integrations.service_tools.vram_manager')   # the module, not the package's instance
+    inst = audio_cpp.AudioCppInstaller()
+    monkeypatch.setattr(inst, '_nvidia_smi', lambda *a: pytest.fail('nvidia-smi run again'))
+    monkeypatch.setattr(vm_mod, 'driver_cuda_level', lambda: '13.1')
+    assert inst._driver_cuda_version() == (13, 1)
+    monkeypatch.setattr(vm_mod, 'driver_cuda_level', lambda: None)
+    assert inst._driver_cuda_version() is None
+
+
+def test_free_disk_is_core_platform_paths_reading(monkeypatch):
+    """rv_2848 F2: the one free-disk reading at a path."""
+    import core.platform_paths as pp
+    inst = audio_cpp.AudioCppInstaller()
+    asked = []
+    monkeypatch.setattr(pp, 'free_bytes', lambda path: asked.append(str(path)) or 123)
+    assert inst._free_bytes() == 123 and asked == [str(inst.install_dir)]
+
+    def gone(path):
+        raise OSError('no drive')
+    monkeypatch.setattr(pp, 'free_bytes', gone)
+    assert inst._free_bytes() is None
+
+
+def test_an_upgrade_that_fails_midway_keeps_the_working_server(gpu_box, worker, real_install, monkeypatch):
+    gpu_box.lay()
+
+    def half(self):   # the server archive unpacked, its cudart did not
+        exe = self.install_dir / 'build' / 'bin' / 'Release' / 'audiocpp_server.exe'
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b'MZ-cuda')
+        return False
+
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'try_download_prebuilt', half)
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert _server_bytes() == b'MZ'
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cpu'
+
+
+def test_a_machine_without_a_gpu_never_looks_for_a_gpu_build(box, worker, real_install, monkeypatch):
+    box.lay()
+    monkeypatch.setattr(audio_cpp.AudioCppInstaller, 'try_download_prebuilt',
+                        lambda self: pytest.fail('no GPU: nothing to fetch'))
+    assert audio_cpp.install(BACKEND_KOKORO)
+    assert audio_cpp.runtime(BACKEND_KOKORO)['AUDIOCPP_BACKEND'] == 'cpu'
 
 
 # ── At the start of the engine that speaks ────────────────────────────
@@ -347,8 +635,9 @@ def start(tmp_path, monkeypatch):
         TTSEngine._auto_install_pending.discard(BACKEND_KOKORO)
 
 
-def _set_up(monkeypatch, start, *, runtime, espeak=True, fetched_ok=True):
+def _set_up(monkeypatch, start, *, runtime, espeak=True, fetched_ok=True, wants_gpu=False):
     monkeypatch.setattr(audio_cpp, 'runtime', lambda b: runtime if b == BACKEND_KOKORO else None)
+    monkeypatch.setattr(audio_cpp, 'wants_gpu_build', lambda b: wants_gpu, raising=False)
     monkeypatch.setattr(audio_cpp, 'wire_worker', lambda b: bool(runtime))
     monkeypatch.setattr(audio_cpp, 'can_set_up', lambda b: espeak and b == BACKEND_KOKORO)
     monkeypatch.setattr(audio_cpp, 'install',
@@ -363,6 +652,17 @@ def test_a_voice_already_set_up_gets_nothing_here(start, monkeypatch, demoted):
     start.go(demoted=demoted)
     assert start.installs == [] and start.checks == []
     assert start.rechecks == [1]
+
+
+def test_a_cpu_install_on_a_gpu_machine_is_upgraded_at_the_start_and_checked(start, monkeypatch):
+    """Owner 14 Dec (GPU builds approved): a voice already set up on the CPU
+    build, on a machine that should take a GPU build, goes through install
+    at the start (which fetches the GPU build) and gets the one check, which
+    records what a line costs it on its new device."""
+    _set_up(monkeypatch, start, runtime={'AUDIOCPP_SERVER': 'x'}, wants_gpu=True)
+    start.go()
+    assert start.installs == [BACKEND_KOKORO]
+    assert start.checks == [BACKEND_KOKORO]
 
 
 def test_a_voice_fetched_at_the_start_gets_one_check(start, monkeypatch):
