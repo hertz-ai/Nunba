@@ -353,15 +353,21 @@ def conversation():
     }
     Returns: { conv_id: int }
 
-    GET params: ?user_id=X&topic=Y&request_id=Z
+    GET params: ?user_id=X&topic=Y&request_id=Z&limit=N&before=D&before_id=I
     (for this desktop's owner, user_id also covers the device's anonymous
-    ids: _history_user_ids)
+    ids: _history_user_ids).  ``before`` (a created_date) asks for the rows
+    strictly older than it, newest first, the same LIMIT: the page loads the
+    newest 100 first and the older ones as the person scrolls up (owner
+    2026-12-13: "load the last 100 messages chunk first folowed by the older
+    on scrolling up").  ``before_id`` (a conv_id) breaks a tie on that date.
     """
     if request.method == 'GET':
         user_id = request.args.get('user_id', '')
         topic = request.args.get('topic', '')
         request_id = request.args.get('request_id', '')
         limit = int(request.args.get('limit', 100))
+        before = request.args.get('before', '')
+        before_id = request.args.get('before_id', '')
 
         # #195 (owner 12-08: "when the video agent is loaded it shd be auto loaded"): the desktop
         # page loads an agent's history when that agent is opened (serverChatHistory
@@ -371,8 +377,9 @@ def conversation():
         # reopens the last agent at startup, so a face agent left open loads the face at app
         # start.  A lookup of one request's rows is not an open.  agent_opened's only failure here
         # is its thread not starting (RuntimeError); anything else propagates (owner 12-08).
+        # A page of older rows (``before``, the person scrolling up) is not an open either (rv_278 C1).
         opened = re.fullmatch(r'agent_(\d{1,20})', topic)
-        if opened and not request_id:
+        if opened and not request_id and not before:
             try:
                 from integrations.service_tools.avatarforcing_tool import agent_opened
             except ImportError:
@@ -398,7 +405,14 @@ def conversation():
             if request_id:
                 query += " AND request_id = ?"
                 params.append(request_id)
-            query += " ORDER BY created_date DESC LIMIT ?"
+            if before and before_id.isdigit():
+                query += " AND (created_date < ? OR (created_date = ? AND conv_id < ?))"
+                params.extend([before, before, int(before_id)])
+            elif before:
+                query += " AND created_date < ?"
+                params.append(before)
+            # conv_id breaks a tie on created_date, so a page boundary is the same on every read.
+            query += " ORDER BY created_date DESC, conv_id DESC LIMIT ?"
             params.append(limit)
             rows = conn.execute(query, params).fetchall()
             return jsonify([dict(r) for r in rows])
@@ -410,6 +424,22 @@ def conversation():
 
     conn = _get_db()
     try:
+        # One writer, one rule: a save that repeats the newest row of this user's topic (same
+        # request, response and request_id) adds none; that row's conv_id answers.  The page
+        # saves the chat it leaves on every agent switch, two or three times a switch (measured
+        # 13 Dec), and after every reload.  Reads already skip such a row (serverChatHistory
+        # historyFromServerRows), so the history rebuilt from the rows is the same (rv_278 M5).
+        topic = data.get('topic', '')
+        if topic:
+            newest = conn.execute(
+                "SELECT conv_id, request, response, request_id FROM conversations"
+                " WHERE user_id = ? AND topic = ? ORDER BY created_date DESC, conv_id DESC LIMIT 1",
+                (data.get('user_id', 0), topic)).fetchone()
+            if newest is not None and (
+                    (newest['request'] or '') == (data.get('request') or '')
+                    and (newest['response'] or '') == (data.get('response') or '')
+                    and (newest['request_id'] or '') == (data.get('request_id') or '')):
+                return jsonify({"conv_id": str(newest['conv_id'])})
         now = datetime.now(UTC).isoformat()
         cursor = conn.execute(
             """INSERT INTO conversations
