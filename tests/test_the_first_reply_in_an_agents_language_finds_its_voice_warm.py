@@ -262,6 +262,12 @@ class _BootEngine:
         # A voice with a VRAM budget: a switch to one unloads the others.
         return BUDGETS.get(backend)
 
+    def _books_gpu_room(self, backend):
+        # TTSEngine._books_gpu_room on this test's voices: a VRAM tool name,
+        # and not a voice the boot fixture puts on audio.cpp.
+        return (self._get_vram_tool_name(backend) is not None
+                and not sys.modules['tts.tts_engine']._speaks_through_audio_cpp(backend))
+
     @property
     def backend(self):
         return self._voices[self.lang]
@@ -530,6 +536,23 @@ def test_kokoro_on_audio_cpp_is_not_the_gpu_voice_kept_and_skips_no_other(boot, 
     assert ('ta', 'mms_tts') in said and ('en', 'kokoro') in said, said
     assert not [r for r in caplog.records
                 if 'not pre-loaded: one GPU voice' in r.getMessage()]
+
+
+def test_english_on_audio_cpp_does_not_name_the_reopened_agents_voice(boot):
+    """conf_1215 F-265: the reopened agent's language was counted from the
+    words a voice with a VRAM tool name says, so English on kokoro through
+    audio.cpp (which unloads nothing) outvoted the greeting's Tamil word and
+    the boot ended on English: mms_tts, the one GPU voice kept, was not the
+    active voice set_language pins (rv_voicewarm2 F1's 300 s stop).  It is
+    the switch's own test now, the one the warm-up's kept voice reads."""
+    engine, _ = boot(preferred='en', spoken=['en', 'ta'], free_gb=3.5,
+                     voices={'en': 'kokoro', 'ta': 'mms_tts'}, on_cpu={'piper'},
+                     on_audio_cpp={'kokoro'},
+                     measured={('kokoro', 'en'), ('mms_tts', 'ta')},
+                     reopened=[('2026-12-09T23:25:52+00:00', 'agent_355', MIXED_GREETING)])
+    assert engine.set_to[-1] == 'ta' and engine.backend == 'mms_tts', engine.set_to
+    said = [(lang, voice) for lang, voice, _t in engine.said]
+    assert ('en', 'kokoro') in said, said
 
 
 def test_the_agent_the_page_reopens_has_its_voice_warmed_and_kept(boot):

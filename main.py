@@ -6994,8 +6994,10 @@ def start_background_services():
             # (localStorage active_agent_id); here it is the agent with the
             # newest conversation row (build #39: agent 365 both), and its
             # newest reply's script names the language, as the engine picks a
-            # voice by script.  Only words a voice with a VRAM budget says
-            # count (the switch rule below): a CPU voice is warmed anyway, and
+            # voice by script.  Only words a voice that books GPU room says
+            # count (TTSEngine._books_gpu_room, the switch's own test: English
+            # on audio.cpp outvoted a Tamil word, conf_1215 F-265): a CPU
+            # voice is warmed anyway, and
             # ending the boot on English (Piper) left the GPU voice unkept,
             # stopped 300 s later (rv_voicewarm2 F1; the demo greeting has more
             # Latin letters than Tamil).  Nothing on file: the language spoken
@@ -7019,8 +7021,8 @@ def start_background_services():
                     if _seg.get('type') != 'speech' or not _lg:
                         continue
                     if _lg not in _unloads_others:
-                        _unloads_others[_lg] = engine._get_vram_tool_name(
-                            engine._select_backend_for_language(_lg)) is not None
+                        _unloads_others[_lg] = engine._books_gpu_room(
+                            engine._select_backend_for_language(_lg))
                     if _unloads_others[_lg]:
                         _chars[_lg] = _chars.get(_lg, 0) + len(_seg.get('text') or '')
                 if _chars:
@@ -7032,7 +7034,7 @@ def start_background_services():
             if _can_preload:
                 import tempfile as _tf
 
-                from tts.tts_engine import _runs_on_cpu, _speaks_through_audio_cpp
+                from tts.tts_engine import _runs_on_cpu
                 from tts.verified_synth import _pick_test_phrase
                 _test_path = os.path.join(_tf.gettempdir(), '_nunba_tts_warmup.wav')
                 # One voice with a VRAM budget stays loaded: a switch to one
@@ -7047,21 +7049,19 @@ def start_background_services():
                 # measure (setup's only caller after setup; owner goals #134,
                 # #226; rv_voicewarm2 F2).  The engine's own selector and budget
                 # name a language's voice, as set_language and the switch do,
-                # with the switch's own test: a VRAM tool name that is not None
-                # (DviTTS-Nano's is '', and a switch to it unloads mms_tts), and
-                # not a voice on audio.cpp, which a switch keeps the others
-                # beside (rv_daf4 F2).
+                # with the switch's own test, TTSEngine._books_gpu_room: a VRAM
+                # tool name that is not None (DviTTS-Nano's is '', and a switch
+                # to it unloads mms_tts), and not a voice on audio.cpp, which a
+                # switch keeps the others beside (rv_daf4 F2).
                 _voice_of = {_lg: engine._select_backend_for_language(_lg)
                              for _lg in _warm_langs}
                 _may_load = {_v: _gpu_room or _runs_on_cpu(_v) for _v in _voice_of.values()}
                 _kept = next((_voice_of[_lg] for _lg in reversed(_warm_langs)
-                              if engine._get_vram_tool_name(_voice_of[_lg]) is not None
-                              and not _speaks_through_audio_cpp(_voice_of[_lg])
+                              if engine._books_gpu_room(_voice_of[_lg])
                               and _may_load[_voice_of[_lg]]), None)
                 for _lang in _warm_langs:
                     _v = _voice_of[_lang]
-                    if (_kept and _v != _kept and engine._get_vram_tool_name(_v) is not None
-                            and not _speaks_through_audio_cpp(_v)
+                    if (_kept and _v != _kept and engine._books_gpu_room(_v)
                             and (not _may_load[_v]
                                  or engine.speech_cost_on_file(_v, _lang, any_device=True))):
                         logging.info(f"TTS warm-up: {_v} ({_lang}) not pre-loaded: one GPU "

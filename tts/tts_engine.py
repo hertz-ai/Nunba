@@ -2168,6 +2168,17 @@ class TTSEngine:
         return spec.vram_key if spec else None
 
     @classmethod
+    def _books_gpu_room(cls, backend: str) -> bool:
+        """Whether a switch to ``backend`` books GPU room here, and so unloads
+        the other voices that do (_switch_backend): it has a VRAM tool name
+        (not None: DviTTS-Nano's is '', and a switch to it still unloads
+        mms_tts) and it does not speak through audio.cpp, whose server HARTOS
+        places and books (kokoro_tool.kokoro_placement; rv_daf4 F1-F3).  The
+        one test set_language, _switch_backend and main.py's warm-up ask
+        (conf_1215 F-265: it was written out at each of them)."""
+        return cls._get_vram_tool_name(backend) is not None and not _speaks_through_audio_cpp(backend)
+
+    @classmethod
     def _get_lifecycle_name(cls, backend: str) -> str | None:
         """Nunba backend constant → the name HARTOS's ModelLifecycleManager
         tracks its model under, which the J214 pin must use: the catalog
@@ -4228,8 +4239,8 @@ class TTSEngine:
         new_backend = self._select_backend_for_language(language)
         # #242: a voice still loading is let go when the language chosen needs
         # another GPU voice, as _switch_backend lets go the voices it unloads for
-        # one (its pin yields to no pressure), with _switch_backend's own test:
-        # a VRAM tool name, and not a voice on audio.cpp (rv_daf4 F1).  For Piper
+        # one (its pin yields to no pressure), with _switch_backend's own test,
+        # _books_gpu_room (rv_daf4 F1).  For Piper
         # and a voice on audio.cpp it stays kept: the load still ends and the
         # voice stays up, as for a Tamil reply's English words.  The voice
         # chosen is pinned even when it is the active one already.
@@ -4237,8 +4248,7 @@ class TTSEngine:
         self._pin_active_tts_backend(
             new_backend,
             unloaded=[loading] if (loading and loading != new_backend and
-                                   self._get_vram_tool_name(new_backend) is not None
-                                   and not _speaks_through_audio_cpp(new_backend)) else ())
+                                   self._books_gpu_room(new_backend)) else ())
         if new_backend != self._active_backend:
             if new_backend in self._backends:
                 # Already loaded — switch immediately
@@ -4356,15 +4366,13 @@ class TTSEngine:
         wherever HARTOS places a GPU build), unloads nothing and books nothing
         here, so switching back costs no reload."""
         active = self._active_backend
-        needs_gpu = (self._get_vram_tool_name(new_backend) is not None
-                     and not _speaks_through_audio_cpp(new_backend))
+        needs_gpu = self._books_gpu_room(new_backend)
         # A copy: a synth thread can add a fallback engine to _backends
         # while this switch runs on its own thread (review of 3ebaee4f).
         # An idle voice on audio.cpp holds no room this engine booked (rv_daf4
         # F3): it stays, as Piper does; the active voice still goes.
         to_unload = [b for b in list(self._backends) if needs_gpu and b != new_backend
-                     and (b == active or (self._get_vram_tool_name(b) is not None
-                                          and not _speaks_through_audio_cpp(b)))]
+                     and (b == active or self._books_gpu_room(b))]
         for old in to_unload:
             old_inst = self._backends.pop(old, None)
             if old_inst:
