@@ -188,11 +188,12 @@ def test_tamil_english_hindi_lets_the_tamil_voice_go_when_hindi_unloads_it(node)
     assert not node.survives()
 
 
-@pytest.mark.parametrize('english, kept', [
-    ('chatterbox_turbo', False),   # another GPU voice: the loading one is let go
-    ('piper', True),               # Piper: kept, as for a Tamil reply's English words
-])
-def test_a_tamil_voice_left_while_it_loads(node, monkeypatch, english, kept):
+@pytest.mark.parametrize('english, kept, on_audio_cpp', [
+    ('chatterbox_turbo', False, False),   # another GPU voice: the loading one is let go
+    ('piper', True, False),               # Piper: kept, as for a Tamil reply's English words
+    ('kokoro', True, True),               # kokoro on audio.cpp: kept, as for Piper (rv_daf4 F1)
+], ids=['gpu-voice', 'piper', 'kokoro-on-audio-cpp'])
+def test_a_tamil_voice_left_while_it_loads(node, monkeypatch, english, kept, on_audio_cpp):
     """Review of #242 (rv n242 item 4, rv n242b): Tamil, then English before
     the Tamil voice's background load ends.  A pin no pressure ends would hold
     ~1 GB of VRAM until restart, so the loading voice is let go when English
@@ -204,7 +205,11 @@ def test_a_tamil_voice_left_while_it_loads(node, monkeypatch, english, kept):
     picks = {'en': english, 'ta': mod.BACKEND_MMS_TTS}
     monkeypatch.setattr(mod.TTSEngine, '_select_backend_for_language',
                         lambda self, language='en': picks[mod._normalize_lang(language)])
-    assert (eng._get_vram_tool_name(english) is None) is kept
+    monkeypatch.setattr(mod, '_speaks_through_audio_cpp',
+                        lambda backend: on_audio_cpp and backend == english)
+    # _switch_backend's own test (a VRAM tool name, and not a voice on audio.cpp).
+    assert (eng._get_vram_tool_name(english) is None
+            or mod._speaks_through_audio_cpp(english)) is kept
     del eng._backends[mod.BACKEND_MMS_TTS]   # not loaded: set_language loads it in the background
     loading = threading.Event()
     real_switch = eng._switch_backend
