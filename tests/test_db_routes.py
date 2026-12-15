@@ -722,3 +722,148 @@ class TestRegisterDbRoutes:
         for moved in ("/db/layout", "/db/layouts", "/db/pdf_file", "/db/pdf_files",
                       "/add_batch_layouts"):
             assert moved not in rules
+
+
+# ============================================================
+# GET /conversation?before=: the older pages of an agent's chat
+# ============================================================
+
+class TestConversationBefore:
+    """The page reads an agent's newest 100 rows first and the older ones as the
+    person scrolls up (owner 2026-12-13: "load the last 100 messages chunk first
+    folowed by the older on scrolling up just like whatsapp teams").  ``before``
+    is the oldest created_date the page holds; ``before_id`` its conv_id."""
+
+    TOPIC = "agent_54"
+
+    def _rows(self, client, db_mod, dates, user_id=70):
+        """One row per date, request 'q<i>', created_date as given."""
+        ids = []
+        for i, _ in enumerate(dates):
+            resp = client.post("/conversation", json={
+                "user_id": user_id, "topic": self.TOPIC, "request": f"q{i}", "response": f"a{i}"})
+            ids.append(resp.get_json()["conv_id"])
+        conn = db_mod._get_db()
+        try:
+            for conv_id, date in zip(ids, dates):
+                conn.execute("UPDATE conversations SET created_date = ? WHERE conv_id = ?",
+                             (date, conv_id))
+            conn.commit()
+        finally:
+            conn.close()
+        return ids
+
+    @staticmethod
+    def _dates(n):
+        return [f"2026-12-13T06:{i:02d}:00+00:00" for i in range(n)]
+
+    def test_before_gives_the_rows_strictly_older_newest_first(self, client, db_mod):
+        self._rows(client, db_mod, self._dates(6))
+        rows = client.get(f"/conversation?user_id=70&topic={self.TOPIC}&limit=2"
+                          f"&before=2026-12-13T06:04:00%2B00:00").get_json()
+        assert [r["request"] for r in rows] == ["q3", "q2"]
+
+    def test_pages_walk_the_whole_chat_once(self, client, db_mod):
+        self._rows(client, db_mod, self._dates(7))
+        seen = []
+        rows = client.get(f"/conversation?user_id=70&topic={self.TOPIC}&limit=3").get_json()
+        while rows:
+            seen.extend(r["request"] for r in rows)
+            oldest = rows[-1]["created_date"].replace("+", "%2B")
+            rows = client.get(f"/conversation?user_id=70&topic={self.TOPIC}&limit=3"
+                              f"&before={oldest}").get_json()
+        assert seen == ["q6", "q5", "q4", "q3", "q2", "q1", "q0"]
+
+    def test_before_id_keeps_a_row_saved_in_the_same_instant(self, client, db_mod):
+        # Windows' clock can give two saves one created_date; a cut on the date alone loses one.
+        same = "2026-12-13T06:00:00+00:00"
+        ids = self._rows(client, db_mod, [same, same, same])
+        rows = client.get(f"/conversation?user_id=70&topic={self.TOPIC}&limit=1").get_json()
+        # The save answers conv_id as text, the read as a number.
+        assert [str(r["conv_id"]) for r in rows] == [str(ids[2])]
+        older = client.get(f"/conversation?user_id=70&topic={self.TOPIC}&limit=5"
+                           f"&before=2026-12-13T06:00:00%2B00:00&before_id={ids[2]}").get_json()
+        assert [str(r["conv_id"]) for r in older] == [str(ids[1]), str(ids[0])]
+
+    def test_without_before_the_newest_rows_come_as_before(self, client, db_mod):
+        self._rows(client, db_mod, self._dates(4))
+        rows = client.get(f"/conversation?user_id=70&topic={self.TOPIC}&limit=2").get_json()
+        assert [r["request"] for r in rows] == ["q3", "q2"]
+
+    def test_before_older_than_every_row_gives_none(self, client, db_mod):
+        self._rows(client, db_mod, self._dates(3))
+        rows = client.get(f"/conversation?user_id=70&topic={self.TOPIC}"
+                          f"&before=2026-12-13T05:00:00%2B00:00").get_json()
+        assert rows == []
+
+
+class TestConversationOpenSignal:
+    """An agent's history GET tells HARTOS's face the agent was opened (#195).  A page of
+    older rows, read as the person scrolls up, is not an open (rv_278 C1): each page would
+    have warmed the face again."""
+
+    @pytest.fixture
+    def opened(self, monkeypatch, db_app):
+        seen = []
+        monkeypatch.setattr('integrations.service_tools.avatarforcing_tool.agent_opened',
+                            lambda prompt_id: seen.append(prompt_id))
+        return seen
+
+    def test_the_first_page_of_an_agents_rows_is_an_open(self, client, opened):
+        client.get("/conversation?user_id=70&topic=agent_54&limit=100")
+        assert opened == ["54"]
+
+    def test_a_page_before_a_date_is_not_an_open(self, client, opened):
+        client.get("/conversation?user_id=70&topic=agent_54&limit=100"
+                   "&before=2026-12-13T06:00:00%2B00:00")
+        assert opened == []
+
+
+class TestConversationSavedOnce:
+    """POST /conversation, the one writer of the rows, keeps one row for a save that repeats
+    the newest row of the user's topic (rv_278 M5).  Measured 13 Dec: each agent switch
+    saved the chat it left two or three times, each save one more copy of the same row."""
+
+    @staticmethod
+    def _save(client, request_text, response_text, topic="agent_54", user_id=70, **extra):
+        return client.post("/conversation", json={
+            "user_id": user_id, "topic": topic, "request": request_text,
+            "response": response_text, **extra}).get_json()["conv_id"]
+
+    @staticmethod
+    def _rows(client, topic="agent_54", user_id=70):
+        return client.get(f"/conversation?user_id={user_id}&topic={topic}").get_json()
+
+    def test_the_same_pair_twice_is_one_row(self, client):
+        first = self._save(client, "hi", "Hello!")
+        again = self._save(client, "hi", "Hello!")
+        assert again == first
+        assert [(r["request"], r["response"]) for r in self._rows(client)] == [("hi", "Hello!")]
+
+    def test_a_different_pair_is_a_new_row(self, client):
+        first = self._save(client, "hi", "Hello!")
+        second = self._save(client, "Hello!", "next")
+        assert second != first
+        assert len(self._rows(client)) == 2
+
+    def test_only_the_newest_row_is_compared(self, client):
+        # hi/Hello!, then another turn, then hi/Hello! again: a real third turn, kept.
+        self._save(client, "hi", "Hello!")
+        self._save(client, "Hello!", "next")
+        self._save(client, "hi", "Hello!")
+        assert len(self._rows(client)) == 3
+
+    def test_the_same_pair_for_another_agent_or_user_is_its_own_row(self, client):
+        self._save(client, "hi", "Hello!")
+        self._save(client, "hi", "Hello!", topic="agent_99")
+        self._save(client, "hi", "Hello!", user_id=71)
+        assert len(self._rows(client)) == 1
+        assert len(self._rows(client, topic="agent_99")) == 1
+        assert len(self._rows(client, user_id=71)) == 1
+
+    def test_a_turn_with_its_own_request_id_is_kept(self, client):
+        # HARTOS saves each answered turn with its request id; a lookup by that id needs its row.
+        self._save(client, "hi", "Hello!", request_id="req-1")
+        self._save(client, "hi", "Hello!", request_id="req-2")
+        assert len(self._rows(client)) == 2
+        assert len(client.get("/conversation?request_id=req-2").get_json()) == 1
