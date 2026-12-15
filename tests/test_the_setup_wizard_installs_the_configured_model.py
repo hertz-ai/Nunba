@@ -152,7 +152,8 @@ def test_an_ai_server_chosen_in_an_earlier_setup_still_gets_the_bundled_model(ne
     use_existing branch writes these two keys and marks setup finished).
     Now the person picks "Install bundled AI": the saved choice does not
     answer for it.  The model is fetched and the config moves to local AI.
-    rv_9dfb N2: until 9dfb52a2 the saved choice answered "available" here."""
+    force_install skips the finished-setup check, so the saved server is
+    the next check that could answer; this pins its guard (rv_9dfb N2)."""
     wizard, record, config, _chosen, _shown = new_box
     config.config['external_llm_endpoint'] = {
         'name': 'Ollama', 'base_url': 'http://127.0.0.1:11434',
