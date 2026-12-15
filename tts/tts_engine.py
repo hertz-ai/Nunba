@@ -607,7 +607,10 @@ def _speech_costs_read(raw: dict) -> dict:
                     continue
                 kept.setdefault(str(backend), {}).setdefault(str(lang), {})[str(device)] = {
                     **{k: float(v) for k, v in zip(figures, values)},
-                    'at': row.get('at') if isinstance(row.get('at'), (int, float)) else None}
+                    'at': row.get('at') if isinstance(row.get('at'), (int, float)) else None,
+                    # The install it was measured on, as a demotion keeps it in
+                    # 'probed_on' (_speech_cost_measured_here).
+                    'on': row.get('on') if isinstance(row.get('on'), str) else None}
     return kept
 
 
@@ -907,7 +910,7 @@ def _falls_behind_playback(backend: str) -> bool:
         rows = [(devices or {}).get('cpu')
                 for devices in (engine._speech_cost.get(backend) or {}).values()]
     return any(row['per_call_s'] + row['per_char_s'] * n > row['audio_per_char_s'] * n
-               for row in rows if row)
+               for row in rows if _speech_cost_measured_here(backend, row))
 
 
 def _registry_key_to_catalog_id(registry_key: str) -> str:
@@ -1852,6 +1855,21 @@ def _audio_cpp_set_up_since(seen: str | None, now_on_disk: str) -> bool:
     that ``seen`` (one recorded earlier, or None) does not."""
     _, _, audio = now_on_disk.partition('|audiocpp:')
     return bool(audio) and f'|audiocpp:{audio}' not in (seen or '')
+
+
+def _speech_cost_measured_here(backend: str, row) -> bool:
+    """``row`` (a speech_cost row, record_speech_cost) was measured on what is
+    installed for ``backend`` now.  A voice set up since to speak through
+    audio.cpp, or given another audio.cpp build, runs on another runtime than
+    the one measured, by the rule a demotion earned on the old runtime follows
+    (_audio_cpp_set_up_since): its old figures are not its speed.  #305: the
+    5 Dec kokoro/en/cpu row of the Python pipeline (real time) stood as the
+    speed of audio.cpp's CPU build, 1.95x slower than real time on a loaded
+    CPU, so the handshake never measured again and Kokoro kept its place."""
+    if not row:
+        return False
+    now_on_disk = _install_fingerprint(backend, TTSEngine._get_required_package(backend))
+    return not _audio_cpp_set_up_since(row.get('on'), now_on_disk)
 
 
 def _venv_install_fingerprint(backend: str, required_pkg: str | None) -> str:
@@ -3745,7 +3763,8 @@ class TTSEngine:
             return False
         import time as _time
         row = {'per_call_s': float(per_call_s), 'per_char_s': float(per_char_s),
-               'audio_per_char_s': float(audio_per_char_s), 'at': _time.time()}
+               'audio_per_char_s': float(audio_per_char_s), 'at': _time.time(),
+               'on': _install_fingerprint(backend, self._get_required_package(backend))}
         with self._state_lock:
             self._speech_cost.setdefault(backend, {}).setdefault(
                 _normalize_lang(language), {})[device] = row
@@ -3764,7 +3783,11 @@ class TTSEngine:
         with self._state_lock:
             devices = ((self._speech_cost.get(backend) or {})
                        .get(_normalize_lang(language)) or {})
-            row = devices.get(device) if device else next(iter(devices.values()), None)
+            rows = [devices.get(device)] if device else list(devices.values())
+        # Only a row measured on what is installed now is the voice's speed
+        # (#305); with none, the voice is unmeasured and the handshake
+        # measures it again (measure_voice_if_unmeasured).
+        row = next((r for r in rows if _speech_cost_measured_here(backend, r)), None)
         return dict(row) if row else None
 
     def speech_cost(self, text) -> dict | None:

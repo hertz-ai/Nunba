@@ -687,3 +687,105 @@ def test_a_running_kokoro_through_audio_cpp_speaks_its_line_on_a_full_gpu(rig, m
     rig.vram.free = NO_ROOM_GB
     assert _speak(rig, eng, entry, EN, 'en') == rig.out
     assert rig.log.spoken == [(mod.BACKEND_KOKORO, EN, 'en')]
+
+
+# #305 (installed #52, 15 Dec): Nunba's kokoro/en/cpu speech cost was measured
+# on 5 Dec by the old Python pipeline (per_char 0.0346 s for 0.0622 s of audio:
+# real time).  Kokoro now speaks through audio.cpp, whose CPU build is 1.95x
+# slower than real time on a loaded CPU (kokoro_tool.py), yet the old row stood
+# as its speed: the handshake never measured again (a row was on file) and the
+# ladder kept Kokoro first.  A cost belongs to the install it was measured on,
+# by the rule a demotion already follows (_install_fingerprint +
+# _audio_cpp_set_up_since): a row from before an audio.cpp set-up is not its
+# speed, so the voice is unmeasured and the existing handshake measures it.
+
+import tts.tts_engine as _te  # noqa: E402
+
+# conftest hides every install (_install_fingerprint gives ''); these tests
+# need the real one, over a venv tree of their own (as
+# tests/test_a_repaired_voice_comes_back.py gives it back).
+_REAL_FINGERPRINT = _te._install_fingerprint
+
+
+def _set_up_audio_cpp(rig, monkeypatch, tmp_path, backend):
+    """audio.cpp set up for ``backend`` with a server and GGUF on disk, so
+    audio_cpp.installed_stamp gives it a stamp, and the real install
+    fingerprint over an empty venv tree of this test's own."""
+    import core.venv_paths as venv_paths
+    from tts import audio_cpp
+    venvs = tmp_path / 'venvs'
+    venvs.mkdir(exist_ok=True)
+    monkeypatch.setenv('NUNBA_VENV_ROOT_OVERRIDE', str(venvs))
+    # The cached venv root is found again under the override, and the
+    # cache this test found is put back after it.
+    monkeypatch.setattr(venv_paths, '_VENV_ROOT_CACHE', None)
+    monkeypatch.setattr(rig.mod, '_install_fingerprint', _REAL_FINGERPRINT)
+    srv, gguf = tmp_path / 'audiocpp_server.exe', tmp_path / 'kokoro.gguf'
+    srv.write_bytes(b'x')
+    gguf.write_bytes(b'x')
+    env = {'AUDIOCPP_SERVER': str(srv), 'AUDIOCPP_MODEL': str(gguf)}
+    monkeypatch.setattr(audio_cpp, 'runtime', lambda b: dict(env) if b == backend else None)
+
+
+def test_a_cpu_cost_from_before_the_audio_cpp_set_up_is_not_its_speed(rig, monkeypatch, tmp_path):
+    mod = rig.mod
+    _set_up_audio_cpp(rig, monkeypatch, tmp_path, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_KOKORO, 'en')
+    monkeypatch.setattr(mod, '_engine', eng)
+    # The 5 Dec row: written before rows carried 'on'.
+    eng._speech_cost = {mod.BACKEND_KOKORO: {'en': {'cpu': dict(KEEPS_UP)}}}
+    assert eng.speech_cost_on_file(mod.BACKEND_KOKORO, 'en', any_device=True) is None
+    # The old row says nothing about falling behind either way.
+    eng._speech_cost = {mod.BACKEND_KOKORO: {'en': {'cpu': dict(FALLS_BEHIND)}}}
+    assert not mod._falls_behind_playback(mod.BACKEND_KOKORO)
+
+
+def test_a_cost_measured_on_the_audio_cpp_set_up_is_its_speed(rig, monkeypatch, tmp_path):
+    mod = rig.mod
+    _set_up_audio_cpp(rig, monkeypatch, tmp_path, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_KOKORO, 'en')
+    monkeypatch.setattr(mod, '_engine', eng)
+    monkeypatch.setattr(eng, 'speaks_on', lambda b: 'cpu')
+    monkeypatch.setattr(eng, '_save_persisted_demotions', lambda: None)
+    f = FALLS_BEHIND
+    assert eng.record_speech_cost(mod.BACKEND_KOKORO, 'en', f['per_call_s'],
+                                  f['per_char_s'], f['audio_per_char_s'])
+    row = eng.speech_cost_on_file(mod.BACKEND_KOKORO, 'en')
+    assert row is not None and row['per_call_s'] == f['per_call_s']
+    assert mod._falls_behind_playback(mod.BACKEND_KOKORO)
+
+
+def test_a_new_audio_cpp_build_makes_the_voice_unmeasured_again(rig, monkeypatch, tmp_path):
+    """A build swapped in place (CPU -> CUDA at first start of #52) keeps the
+    server's path but not its stamp: the cost measured on the old build goes."""
+    import os
+    mod = rig.mod
+    _set_up_audio_cpp(rig, monkeypatch, tmp_path, mod.BACKEND_KOKORO)
+    eng = rig.start(mod.BACKEND_KOKORO, 'en')
+    monkeypatch.setattr(mod, '_engine', eng)
+    monkeypatch.setattr(eng, 'speaks_on', lambda b: 'cpu')
+    monkeypatch.setattr(eng, '_save_persisted_demotions', lambda: None)
+    f = KEEPS_UP
+    eng.record_speech_cost(mod.BACKEND_KOKORO, 'en', f['per_call_s'], f['per_char_s'],
+                           f['audio_per_char_s'])
+    srv = tmp_path / 'audiocpp_server.exe'
+    st = os.stat(srv)
+    os.utime(srv, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))
+    assert eng.speech_cost_on_file(mod.BACKEND_KOKORO, 'en') is None
+
+
+def test_the_saved_cost_keeps_the_install_it_was_measured_on():
+    from tts import tts_engine as te
+    raw = {'kokoro': {'en': {'cpu': dict(KEEPS_UP, on='|audiocpp:1:2')}}}
+    assert te._speech_costs_read(raw)['kokoro']['en']['cpu']['on'] == '|audiocpp:1:2'
+
+
+def test_a_voice_never_on_audio_cpp_keeps_its_old_cost(rig, monkeypatch):
+    """No audio.cpp set-up: nothing about the install moved, and a row from
+    before the field existed is still the voice's speed."""
+    mod = rig.mod
+    eng = rig.start(mod.BACKEND_PIPER, 'en')
+    monkeypatch.setattr(mod, '_engine', eng)
+    eng._speech_cost = {mod.BACKEND_PIPER: {'en': {'cpu': dict(FALLS_BEHIND)}}}
+    assert eng.speech_cost_on_file(mod.BACKEND_PIPER, 'en', any_device=True) is not None
+    assert mod._falls_behind_playback(mod.BACKEND_PIPER)
