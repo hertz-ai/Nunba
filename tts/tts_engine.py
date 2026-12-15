@@ -1177,6 +1177,7 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     gpu_room = frozenset()
     if on_gpu_build:
         from integrations.service_tools.vram_manager import vram_manager
+
         from tts.package_installer import registry_engine_id, venv_engine_worker
 
         def _runs_on_gpu(be: str) -> bool:

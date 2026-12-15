@@ -583,6 +583,7 @@ def test_a_running_worker_keeps_its_place_whatever_the_room_now(rig, monkeypatch
     back from a failed GPU start) stays behind playback when the card frees
     up; ordered first, it was #233 for the rest of the session."""
     import types
+
     from tts import package_installer
     mod = rig.mod
     _english_engines_installed(rig, monkeypatch)
