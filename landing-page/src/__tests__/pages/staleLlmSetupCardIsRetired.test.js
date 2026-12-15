@@ -60,6 +60,8 @@ function fakePage(stored = {}) {
     interruptedText: (e) => e,
     effectiveUserId: 10202,
     fetch: (url, opts) => { page.posts.push({url, body: JSON.parse(opts.body)}); return Promise.resolve(); },
+    // The page's history-cache drop after a save (13 Dec).
+    forgetServerHistory: () => {},
     logger: {log: () => {}},
     console: {error: () => {}},
     setMessages: (v) => { page.messages = typeof v === 'function' ? v(page.messages) : v; },

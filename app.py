@@ -6149,6 +6149,36 @@ def start_flask():
                     _replaced = ('user_id' in user_data and _account_on_file
                                  and str(user_data['user_id']) != _on_file)
 
+                    # Only a sign-in changes the login of the account signed
+                    # in here (owner 13 Dec: "how to protect it when the
+                    # existing one is valid and not logged out by user
+                    # explicitly or user has not switched explicitly to
+                    # another account").  The sign-in steps mark their post
+                    # (useAuthSession.setAuthFromOtp, NewSignup); any other
+                    # post that carries another login than the one on file
+                    # is a page's copy of an older sign-in (live 13 Dec
+                    # 11:19:27: a localhost tab's mirror rebound the users
+                    # row to an older login of the same account and the
+                    # desktop window's login became unknown).  That login is
+                    # not taken; the rest of the post is, and a post naming
+                    # another account is then refused whole below (#360).
+                    # A guest or an empty record has no account to keep: a
+                    # first sign-in, a guest's renewed token and the
+                    # hevolve.ai sign-in over a guest go through as before
+                    # (review rv_login1213 C2, M3), and so do the login on
+                    # file posted again and a sign-out ('').
+                    _login_on_file = stored.get('access_token') or ''
+                    if (_account_on_file and 'access_token' in user_data
+                            and _login_on_file
+                            and user_data['access_token'] != _login_on_file
+                            and data.get('sign_in') is not True):
+                        logger.info(
+                            "user_data.json kept: a post that is no sign-in "
+                            f"carried another login than {_on_file}'s; the "
+                            "login on file stays")
+                        user_data.pop('access_token')
+                        set_keys.remove('access_token')
+
                     # A web page from another site (the hevolve.ai page's
                     # sign-in post) signs in only a desktop with no account:
                     # over a signed-in one it changes nothing, with or

@@ -137,6 +137,8 @@ function page() {
         syncAgents: () => Promise.resolve(),
       },
       fetch: (url, init) => { out.conversationCopies.push(JSON.parse(init.body)); return Promise.resolve({}); },
+      // The page's history-cache drop after a save (13 Dec).
+      forgetServerHistory: () => {},
       navigate: () => {},
       handleDataReceived: () => {},
       pushNotification: () => {},
@@ -236,6 +238,7 @@ describe('every save names the agent it saves', () => {
       settleLlmSetupCards,
       effectiveUserId: 'user-1',
       fetch: () => Promise.resolve({}),
+      forgetServerHistory: () => {},
       console: {error: () => {}},
     };
     const names = Object.keys(scope);

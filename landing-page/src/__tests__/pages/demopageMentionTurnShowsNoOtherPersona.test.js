@@ -107,6 +107,8 @@ function page() {
         syncAgents: () => Promise.resolve(),
       },
       fetch: () => Promise.resolve({}),
+      // The page's history-cache drop after a save (13 Dec).
+      forgetServerHistory: () => {},
       navigate: () => {},
       handleDataReceived: () => {},
       pushNotification: () => {},

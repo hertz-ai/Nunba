@@ -298,6 +298,7 @@ function chatPage(open) {
       setMessages: () => { p.messageSets += 1; },
       setTimeout: () => 0,
       loadMessagesFromStorage: () => [],
+      forgetServerHistory: () => {}, // an open reads the server, not the cache (rv_278 C1)
       withOpenChatAsks: (m) => m,
       mergeCarriedSetupCards: (m) => m,
       askStatesRef: {current: {}},

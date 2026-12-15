@@ -1,3 +1,4 @@
+import {readAuthSession} from './useAuthSession';
 import {encrypt} from '../utils/encryption';
 
 import axios from 'axios';
@@ -89,6 +90,39 @@ async function fetchStorageKey(key) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The desktop's own login for this window's account, after the desktop
+ * refused the window's (owner 13 Dec: "it lost its login in nunba desktop
+ * and localhost").  The desktop keeps one login per account and changes it
+ * only on a sign-in or a sign-out (app.py set_storage), so a window still
+ * holding an older login of the same account (a localhost tab, the desktop
+ * page after another window signed in) goes on with the desktop's instead
+ * of being signed out.  Called from the one refused-login handler
+ * (SocialContext handleExpiry) with the refused login
+ * (clearAccessTokenForExpiry names it).  Only the same account: a window
+ * signed in as another account, or holding none, is signed out as before
+ * (review rv_login1213 C1).  Resolves true when the window took the
+ * desktop's login.
+ */
+export async function restoreDesktopLogin(refused) {
+  const account = readAuthSession().identity?.user_id;
+  if (!refused || !account) return false;
+  const [onFile, desktopAccount] = await Promise.all([
+    fetchStorageKey('access_token'), fetchStorageKey('user_id'),
+  ]);
+  if (!onFile || onFile === refused || String(desktopAccount) !== String(account)
+      || localStorage.getItem('access_token')) return false;
+  localStorage.setItem('access_token', String(onFile));
+  try {
+    // Names the account: the "Session expired" banner closes
+    // (ApiErrorBanner) and the session is read again (useAuthSession).
+    window.dispatchEvent(new CustomEvent('nunba:auth_changed', {
+      detail: {source: 'storage_restore', user_id: String(account)},
+    }));
+  } catch (_e) { /* same-origin, never throws */ }
+  return true;
 }
 
 function setIfTruthy(key, value) {
