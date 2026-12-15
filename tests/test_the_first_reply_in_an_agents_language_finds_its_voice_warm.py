@@ -52,6 +52,8 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
+from tts import tts_engine as _tts_engine  # noqa: E402  (the real rule, _books_gpu_room)
+
 TAMIL = 'அர்ஜுன், இங்கே பாரு!'
 HINDI = 'अर्जुन, यहाँ देखो!'
 TELUGU = 'అర్జున్, ఇక్కడ చూడు!'
@@ -262,11 +264,10 @@ class _BootEngine:
         # A voice with a VRAM budget: a switch to one unloads the others.
         return BUDGETS.get(backend)
 
-    def _books_gpu_room(self, backend):
-        # TTSEngine._books_gpu_room on this test's voices: a VRAM tool name,
-        # and not a voice the boot fixture puts on audio.cpp.
-        return (self._get_vram_tool_name(backend) is not None
-                and not sys.modules['tts.tts_engine']._speaks_through_audio_cpp(backend))
+    # The engine's own rule, run on this double's budgets and on the voices the
+    # boot fixture puts on audio.cpp (rv_9796 F1: a copy here hid any change
+    # to it from every boot test).
+    _books_gpu_room = classmethod(_tts_engine.TTSEngine._books_gpu_room.__func__)
 
     @property
     def backend(self):
@@ -332,14 +333,16 @@ def boot(monkeypatch):
         _module('core.user_lang', get_preferred_lang=lambda: preferred)
         # Never the person's own nunba_db.
         _module('routes.db_routes', _get_db=lambda: _conversations(reopened))
+        # The voices on audio.cpp, as the real _books_gpu_room reads them.
+        monkeypatch.setattr(_tts_engine, '_speaks_through_audio_cpp',
+                            lambda backend: backend in on_audio_cpp)
         if engine is None:
             engine = _BootEngine(spoken, voices or VOICES, measured)
             cpu = ON_CPU if on_cpu is None else on_cpu
             _module('tts.tts_engine',
                     TTSEngine=types.SimpleNamespace(_import_check_cache={}),
                     get_tts_engine=lambda: engine,
-                    _runs_on_cpu=lambda backend: backend in cpu,
-                    _speaks_through_audio_cpp=lambda backend: backend in on_audio_cpp)
+                    _runs_on_cpu=lambda backend: backend in cpu)
         else:
             # A real TTSEngine (the `speech` fixture's): its synthesize, its
             # state file and the real _runs_on_cpu.
@@ -542,9 +545,11 @@ def test_english_on_audio_cpp_does_not_name_the_reopened_agents_voice(boot):
     """conf_1215 F-265: the reopened agent's language was counted from the
     words a voice with a VRAM tool name says, so English on kokoro through
     audio.cpp (which unloads nothing) outvoted the greeting's Tamil word and
-    the boot ended on English: mms_tts, the one GPU voice kept, was not the
-    active voice set_language pins (rv_voicewarm2 F1's 300 s stop).  It is
-    the switch's own test now, the one the warm-up's kept voice reads."""
+    the boot ended on English: the active voice was kokoro, not mms_tts, the
+    one GPU voice the warm-up keeps.  (mms_tts stayed pinned and loaded: a
+    switch to a voice on audio.cpp unpins nothing, rv_9796 F2.)  It is the
+    switch's own test now, the one the warm-up's kept voice reads, so the
+    boot ends on the reopened agent's Tamil voice."""
     engine, _ = boot(preferred='en', spoken=['en', 'ta'], free_gb=3.5,
                      voices={'en': 'kokoro', 'ta': 'mms_tts'}, on_cpu={'piper'},
                      on_audio_cpp={'kokoro'},

@@ -207,9 +207,8 @@ def test_a_tamil_voice_left_while_it_loads(node, monkeypatch, english, kept, on_
                         lambda self, language='en': picks[mod._normalize_lang(language)])
     monkeypatch.setattr(mod, '_speaks_through_audio_cpp',
                         lambda backend: on_audio_cpp and backend == english)
-    # _switch_backend's own test (a VRAM tool name, and not a voice on audio.cpp).
-    assert (eng._get_vram_tool_name(english) is None
-            or mod._speaks_through_audio_cpp(english)) is kept
+    # _switch_backend's own test, the engine's one rule (rv_9796 F1).
+    assert (not eng._books_gpu_room(english)) is kept
     del eng._backends[mod.BACKEND_MMS_TTS]   # not loaded: set_language loads it in the background
     loading = threading.Event()
     real_switch = eng._switch_backend
