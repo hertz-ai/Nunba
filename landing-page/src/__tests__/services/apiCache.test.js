@@ -99,50 +99,146 @@ describe('apiCache.get / set', () => {
   });
 });
 
-// ── TTL expiry ────────────────────────────────────────────────────────────
+// ── TTL expiry: refresh ahead, TTL only evicts ────────────────────────────
+// Owner 2026-12-13: "proiactively refreshing stale agents before TTL by design so that
+// TTL is only for eviction of old stale data".  Fresh until 0.75 of the TTL, then served
+// and renewed (stale: true) until the TTL, then evicted.  It was fresh to 1x, stale to 2x.
 describe('TTL expiry', () => {
-  it('returns stale data between 1x and 2x TTL (stale-while-revalidate)', () => {
-    // Set timestamp, then advance past TTL but within 2x TTL
+  it('returns stale data between the refresh point (0.75x) and the TTL, to be renewed', () => {
     const baseTime = 1000000;
     let currentTime = baseTime;
     jest.spyOn(Date, 'now').mockImplementation(() => currentTime);
 
     apiCache.set('ttl-test', {val: 'stale'}, '/posts'); // /posts = 60s TTL
 
-    // Advance to 90s (> 60s TTL, < 120s = 2x TTL)
-    currentTime = baseTime + 90_000;
+    // 50s: past the 45s refresh point, short of the 60s TTL
+    currentTime = baseTime + 50_000;
     const result = apiCache.get('ttl-test');
     expect(result).not.toBeNull();
     expect(result.stale).toBe(true);
     expect(result.data).toEqual({val: 'stale'});
   });
 
-  it('evicts data after 2x TTL', () => {
+  it('evicts data at its TTL (no longer kept to 2x)', () => {
     const baseTime = 1000000;
     let currentTime = baseTime;
     jest.spyOn(Date, 'now').mockImplementation(() => currentTime);
 
     apiCache.set('ttl-evict', {val: 'old'}, '/posts');
 
-    // Advance past 2x TTL (> 120s)
-    currentTime = baseTime + 130_000;
-    const result = apiCache.get('ttl-evict');
-    expect(result).toBeNull();
+    currentTime = baseTime + 60_000;
+    expect(apiCache.get('ttl-evict')).toBeNull();
+    // and it is gone, not merely hidden
+    currentTime = baseTime;
+    expect(apiCache.get('ttl-evict')).toBeNull();
   });
 
-  it('returns fresh data within TTL', () => {
+  it('returns fresh data before the refresh point', () => {
     const baseTime = 1000000;
     let currentTime = baseTime;
     jest.spyOn(Date, 'now').mockImplementation(() => currentTime);
 
     apiCache.set('ttl-fresh', {val: 'fresh'}, '/posts');
 
-    // Advance to 30s (< 60s TTL)
-    currentTime = baseTime + 30_000;
+    // 44s (< 45s = 0.75 x 60s)
+    currentTime = baseTime + 44_000;
     const result = apiCache.get('ttl-fresh');
     expect(result).not.toBeNull();
     expect(result.stale).toBe(false);
     expect(result.data).toEqual({val: 'fresh'});
+  });
+
+  it('a renewed entry is fresh again from its renewal', () => {
+    const baseTime = 1000000;
+    let currentTime = baseTime;
+    jest.spyOn(Date, 'now').mockImplementation(() => currentTime);
+
+    apiCache.set('ttl-renew', {val: 1}, '/posts');
+    currentTime = baseTime + 50_000; // refresh window
+    expect(apiCache.get('ttl-renew').stale).toBe(true);
+    apiCache.set('ttl-renew', {val: 2}, '/posts'); // the background refresh answered
+    currentTime = baseTime + 90_000; // past the first TTL, 40s after the renewal
+    expect(apiCache.get('ttl-renew')).toEqual({data: {val: 2}, stale: false});
+  });
+});
+
+// ── The agent list and the chat history: their TTLs and their drop ──────
+describe('/prompts and /conversation', () => {
+  it('each has a 60s TTL rule', () => {
+    expect(apiCache.getTTL('http://localhost:5000/prompts')).toBe(60_000);
+    expect(apiCache.getTTL('/conversation?user_id=1&topic=agent_54&limit=100')).toBe(60_000);
+  });
+
+  it('invalidate drops the matching entries and keeps the rest', () => {
+    const prompts = apiCache.buildKey({url: '/prompts', params: {user_id: '10202'}});
+    const feed = apiCache.buildKey({url: '/feed'});
+    apiCache.set(prompts, {prompts: []}, '/prompts');
+    apiCache.set(feed, {feed: []}, '/feed');
+    apiCache.invalidate(/:GET:\/prompts:/);
+    expect(apiCache.get(prompts)).toBeNull();
+    expect(apiCache.get(feed)).not.toBeNull();
+  });
+
+  it('invalidate drops a read in flight, so the next read asks the server again', async () => {
+    let calls = 0;
+    const read = () => {
+      calls++;
+      return new Promise((resolve) => setTimeout(() => resolve(calls), 0));
+    };
+    const key = apiCache.buildKey({url: '/prompts', params: {user_id: '1'}});
+    const first = apiCache.dedupFetch(key, read);
+    apiCache.invalidate(/:GET:\/prompts:/);
+    const second = apiCache.dedupFetch(key, read);
+    expect(second).not.toBe(first);
+    await Promise.all([first, second]);
+    expect(calls).toBe(2);
+    // Both settled: the slot is free again.
+    const third = apiCache.dedupFetch(key, read);
+    await third;
+    expect(calls).toBe(3);
+  });
+
+  it('a read owns its slot until invalidate drops it (rv_278 M2: its answer is then not stored)', async () => {
+    let release;
+    let ownsOld;
+    const key = 'anon:GET:/prompts:{}';
+    const read = apiCache.dedupFetch(key, (owns) => {
+      ownsOld = owns;
+      return new Promise((resolve) => { release = resolve; });
+    });
+    expect(ownsOld()).toBe(true);
+    apiCache.invalidate(/:GET:\/prompts:/);
+    expect(ownsOld()).toBe(false);
+    // A newer read of the key does not give the old read its slot back.
+    let ownsNewer;
+    const newer = apiCache.dedupFetch(key, (owns) => { ownsNewer = owns; return Promise.resolve('n'); });
+    expect(ownsOld()).toBe(false);
+    expect(ownsNewer()).toBe(true);
+    release('old');
+    await Promise.all([read, newer]);
+    expect(ownsNewer()).toBe(false); // settled: nobody holds it
+  });
+
+  it('owns is a function, so it survives axios copying the request options (rv_278 N1)', () => {
+    let ownsOf;
+    apiCache.dedupFetch('anon:GET:/x:{}', (owns) => { ownsOf = owns; return Promise.resolve(1); });
+    // What axios mergeConfig does to an unknown plain-object option: a copy.
+    const copied = {...{_owns: ownsOf}};
+    expect(typeof copied._owns).toBe('function');
+    expect(copied._owns).toBe(ownsOf);
+  });
+
+  it("a dropped read's settling leaves the newer read in flight joinable", async () => {
+    let release;
+    const slow = () => new Promise((resolve) => { release = resolve; });
+    const key = 'anon:GET:/prompts:{}';
+    const old = apiCache.dedupFetch(key, () => Promise.resolve('old'));
+    apiCache.invalidate(/:GET:\/prompts:/);
+    const newer = apiCache.dedupFetch(key, slow);
+    await old;
+    expect(apiCache.dedupFetch(key, () => Promise.resolve('third'))).toBe(newer);
+    release('newer');
+    await newer;
   });
 });
 

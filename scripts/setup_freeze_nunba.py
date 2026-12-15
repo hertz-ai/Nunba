@@ -938,6 +938,15 @@ _optional_packages = [
     "cryptography",
     # Crash reporting
     "sentry_sdk",
+    # chardet 7 is mypyc-compiled: its orchestrator .pyd imports
+    # chardet.pipeline.binary and .bom, plain modules cx_Freeze cannot see
+    # from inside a .pyd, so the traced copy in lib/ had 13 of the 15
+    # pipeline modules.  lib/ is first on the path, so that partial copy won
+    # over the full one beside it and crawl4ai never imported (installed
+    # build #49, 2026-12-14 09:13 IST: "No module named
+    # 'chardet.pipeline.binary'"; every page read fell to the plain reader).
+    # Listed here, the whole package is copied, as ddgs is.
+    "chardet",
     # Google auth (Hevolve_Database JWT + OAuth)
     "google.auth",
     "google.oauth2",
