@@ -8,6 +8,7 @@
  * pairs and empty ('', '') rows from the card-only saves.
  */
 import {
+  forgetServerHistory,
   holdsAgentChat,
   isSetupCard,
   historyFromServerRows,
@@ -15,6 +16,10 @@ import {
   restoreServerHistory,
   SERVER_HISTORY_LIMIT,
 } from '../serverChatHistory';
+import { apiCache } from '../../services/apiCache';
+
+// restoreServerHistory reads through the page's one cache: every test starts with none.
+beforeEach(() => apiCache.clearAll());
 
 const setupCards = () => [
   ...Array.from({length: 21}, (_, i) => ({
@@ -230,30 +235,29 @@ describe('mergeServerHistory', () => {
 });
 
 describe('restoreServerHistory', () => {
-  const okResponse = (rows) => Promise.resolve({ok: true, json: () => Promise.resolve(rows)});
-
-  const run = ({rows = [row(1, '2026-10-03T13:14:12+00:00', 'hi', 'Hello!')], open = true, fetchFn} = {}) => {
+  const run = ({rows = [row(1, '2026-10-03T13:14:12+00:00', 'hi', 'Hello!')], open = true, readFn} = {}) => {
     let list = setupCards();
-    const urls = [];
+    const asked = [];
     const setMessages = jest.fn((update) => {
       list = typeof update === 'function' ? update(list) : update;
     });
     const promise = restoreServerHistory({
-      fetchFn: fetchFn || ((url) => {
-        urls.push(url);
-        return okResponse(rows);
+      readFn: readFn || ((params) => {
+        asked.push(params);
+        return Promise.resolve(rows);
       }),
       userId: '10202',
       promptId: 54,
       isOpen: () => open,
       setMessages,
     });
-    return promise.then((count) => ({count, urls, setMessages, list: () => list}));
+    return promise.then((count) => ({count, asked, setMessages, list: () => list}));
   };
 
-  test('asks /conversation for this user and agent, and puts the chat back', async () => {
-    const {count, urls, list} = await run();
-    expect(urls).toEqual([`/conversation?user_id=10202&topic=agent_54&limit=${SERVER_HISTORY_LIMIT}`]);
+  test("asks for this user's and agent's newest 100 rows, and puts the chat back", async () => {
+    const {count, asked, list} = await run();
+    expect(SERVER_HISTORY_LIMIT).toBe(100);
+    expect(asked).toEqual([{user_id: '10202', topic: 'agent_54', limit: SERVER_HISTORY_LIMIT}]);
     expect(count).toBe(2);
     expect(list().slice(0, 2).map((m) => m.content)).toEqual(['hi', 'Hello!']);
   });
@@ -263,20 +267,56 @@ describe('restoreServerHistory', () => {
     expect(setMessages).not.toHaveBeenCalled();
   });
 
-  test('a refused or failed request leaves the list alone', async () => {
-    const refused = await run({fetchFn: () => Promise.resolve({ok: false, json: () => Promise.resolve([])})});
-    expect(refused.setMessages).not.toHaveBeenCalled();
-    const failed = await run({fetchFn: () => Promise.reject(new Error('offline'))});
+  test('a failed read leaves the list alone and says it could not read (null, not 0)', async () => {
+    // null lets the page ask again on the next scroll up (rv_278 m4); 0 means no older row.
+    const failed = await run({readFn: () => Promise.reject(new Error('offline'))});
     expect(failed.setMessages).not.toHaveBeenCalled();
-    expect(failed.count).toBe(0);
+    expect(failed.count).toBeNull();
+    const none = await run({rows: []});
+    expect(none.count).toBe(0);
   });
 
   test('no agent id, no request', async () => {
-    const fetchFn = jest.fn();
-    await expect(restoreServerHistory({fetchFn, userId: '10202', promptId: undefined, isOpen: () => true, setMessages: jest.fn()})).resolves.toBe(0);
-    expect(fetchFn).not.toHaveBeenCalled();
+    const readFn = jest.fn();
+    await expect(restoreServerHistory({readFn, userId: '10202', promptId: undefined, isOpen: () => true, setMessages: jest.fn()})).resolves.toBe(0);
+    expect(readFn).not.toHaveBeenCalled();
+  });
+
+  // Owner 2026-12-13: "load the last 100 messages chunk first folowed by the older on scrolling
+  // up just like whatsapp teams".
+  test('`before` asks for the rows older than the oldest one held, and puts them in front', async () => {
+    const asked = [];
+    let list = [{type: 'user', content: 'hi', timestamp: '2026-10-03T13:14:12+00:00'}];
+    const added = await restoreServerHistory({
+      readFn: (params) => {
+        asked.push(params);
+        return Promise.resolve([row(0, '2026-10-02T09:00:00+00:00', 'older q', 'older a')]);
+      },
+      userId: '10202', promptId: 54, isOpen: () => true,
+      before: '2026-10-03T13:14:12+00:00',
+      setMessages: (update) => { list = update(list); },
+    });
+    expect(asked).toEqual([{user_id: '10202', topic: 'agent_54', limit: SERVER_HISTORY_LIMIT,
+      before: '2026-10-03T13:14:12+00:00'}]);
+    expect(added).toBe(2);
+    expect(list.map((m) => m.content)).toEqual(['older q', 'older a', 'hi']);
   });
 });
 
 // Demopage's own save, load and agents-fetch restore are RUN against these
-// rules in utils/__tests__/demopageChatHistoryHandlers.test.js.
+// rules in utils/__tests__/demopageChatHistoryHandlers.test.js.  The rows' cache
+// (one read per switch, forgetServerHistory) is the client's: chatApiPromptsCache.test.js.
+
+describe('forgetServerHistory', () => {
+  test("drops every cached page of that agent's rows and only those", () => {
+    const key = (topic, extra = {}) => apiCache.buildKey({url: '/conversation',
+      params: {user_id: '10202', topic, limit: 100, ...extra}});
+    apiCache.set(key('agent_54'), [], '/conversation');
+    apiCache.set(key('agent_54', {before: '2026-10-03T13:14:12+00:00'}), [], '/conversation');
+    apiCache.set(key('agent_541'), [], '/conversation');
+    forgetServerHistory(54);
+    expect(apiCache.get(key('agent_54'))).toBeNull();
+    expect(apiCache.get(key('agent_54', {before: '2026-10-03T13:14:12+00:00'}))).toBeNull();
+    expect(apiCache.get(key('agent_541'))).not.toBeNull();
+  });
+});

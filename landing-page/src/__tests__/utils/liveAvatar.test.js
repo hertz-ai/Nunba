@@ -319,6 +319,56 @@ describe('the live player', () => {
     expect(deletes).toEqual([]); // the whole stream arrived: nothing to stop on the server
   });
 
+  // #68 (owner 11-30: every playback logged) and #213: when a face starts is the one stage of the
+  // first voice that no log measured (journey-validator, 12 Dec).  Its first play says how long it
+  // waited and what the buffer rule asked for.  [TTS] is the tag the page forwards to the app log
+  // (Demopage's console bridge); a play() the browser refuses, and a resume after a pause, do not
+  // say it again (rv_213B: a refused play() logged it on every 100 ms tick).
+  it("logs a face's start once, with how long it waited (#213, #68)", async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const gate = new Promise(() => {}); // the stream stays open
+      let i = 0;
+      fetchWith(() => ({
+        ok: true,
+        body: {
+          getReader: () => ({
+            read: () => {
+              i += 1;
+              if (i === 1) return Promise.resolve({done: false, value: new Uint8Array(30)});
+              return gate;
+            },
+          }),
+        },
+      }));
+      let calls = 0;
+      const play = jest.fn(function play() {
+        calls += 1;
+        if (calls === 1) return Promise.reject(new Error('NotAllowedError')); // refused once
+        this.paused = false;
+        this.dispatchEvent(new Event('play'));
+        return Promise.resolve();
+      });
+      const {v} = start({}, 3, {play});
+      await flush(10);
+      jest.advanceTimersByTime(250); // the whole 3 s reply is buffered: refused, then plays
+      await flush(5);
+      const lines = () => log.mock.calls.map((c) => c.join(' '))
+        .filter((s) => s.includes('[TTS] Face starts'));
+      expect(v.play).toHaveBeenCalledTimes(2);
+      v.dispatchEvent(new Event('playing'));
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toContain(STREAM);
+      expect(lines()[0]).toMatch(/ms after its first data/);
+      v.pause(); // paused (e.g. a stall), then resumed by the rule
+      jest.advanceTimersByTime(100);
+      expect(v.play).toHaveBeenCalledTimes(3);
+      expect(lines()).toHaveLength(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   // A face waits for its next sentence while its stream stays open: a 12.4 s gap between
   // sentences was measured on 12-03.  Only the stream's close ends it (rv_mic F6).
   it('a face paused at its buffer end waits while its stream is still open', async () => {
