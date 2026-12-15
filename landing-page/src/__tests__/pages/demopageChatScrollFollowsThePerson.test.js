@@ -362,3 +362,49 @@ describe('opening an agent lands on its latest message (#200)', () => {
     expect(page.scroll).not.toHaveBeenCalled();
   });
 });
+
+// rv_278 M3: rows put in front (the server's older history, a page loaded as the reader scrolls
+// up) leave the last row the same: no move of the end.  chatEnd counted rows, so a prepend read
+// as a new row, and a reader at the top under their own unanswered message was pulled down.
+describe('older rows put in front are no move of the end (rv_278 M3)', () => {
+  const own = {type: 'user', content: 'still waiting', timestamp: '2026-12-13T06:00:00Z'};
+  const reply = {type: 'assistant', content: 'earlier reply', timestamp: '2026-12-13T05:59:00Z'};
+  const older = [{type: 'user', content: 'old q', timestamp: '2026-12-01T00:00:00Z'},
+    {type: 'assistant', content: 'old a', timestamp: '2026-12-01T00:00:05Z'}];
+  const follows = (before, now, wasAtEnd) => helpers.followsNewMessages({
+    lastType: now[now.length - 1].type, shouldScroll: false, wasAtEnd,
+    endBefore: helpers.chatEnd(before), endNow: helpers.chatEnd(now)});
+
+  test('a reader scrolled up to the top is not moved, even under their own last message', () => {
+    expect(follows([reply, own], [...older, reply, own], false)).toBe(false);
+  });
+
+  test('a reader at the end stays at the end', () => {
+    expect(follows([reply, own], [...older, reply, own], true)).toBe(true);
+  });
+
+  test("the person's own new message still follows from anywhere", () => {
+    expect(follows([reply], [reply, own], false)).toBe(true);
+  });
+
+  test('a new reply still follows a reader at the end, and not one scrolled up', () => {
+    const next = {type: 'assistant', content: 'answer', timestamp: '2026-12-13T06:00:09Z'};
+    expect(follows([reply, own], [reply, own, next], true)).toBe(true);
+    expect(follows([reply, own], [reply, own, next], false)).toBe(false);
+  });
+
+  test("the page's own effects: older rows put in front while scrolled up do not scroll", () => {
+    const probe = {};
+    const scroll = jest.fn();
+    const view = render(<Page messages={[reply, own]} tick={0} scrollToBottom={scroll} probe={probe} />);
+    act(() => { jest.advanceTimersByTime(60); });
+    scroll.mockClear();
+    const box = view.getByTestId('box');
+    sized(box);
+    box.scrollTop = 0; // the reader scrolls up to the top
+    act(() => { box.dispatchEvent(new Event('scroll')); });
+    view.rerender(<Page messages={[...older, reply, own]} tick={0} scrollToBottom={scroll} probe={probe} />);
+    act(() => { jest.advanceTimersByTime(60); });
+    expect(scroll).not.toHaveBeenCalled();
+  });
+});
