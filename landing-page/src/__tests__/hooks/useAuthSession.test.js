@@ -480,8 +480,10 @@ describe('writers — Phase 4 centralised mutation surface', () => {
       expect(axios.post).toHaveBeenCalledTimes(1);
       const [url, body, config] = axios.post.mock.calls[0];
       expect(url).toBe('/api/storage/set');
+      // sign_in: only a sign-in changes the desktop's login (13 Dec).
       expect(body).toEqual({
         user_id: '10202', access_token: 'kong-new', email: 'Sales@hertzai.com',
+        sign_in: true,
       });
       expect(config).toEqual({timeout: 3000});
       // Not the shared client: its 401 handler would delete the tab's token.
@@ -490,7 +492,9 @@ describe('writers — Phase 4 centralised mutation surface', () => {
 
     test('an email the verify answer did not carry is not posted as text', async () => {
       await setAuthFromOtp({access_token: 'kong-new', user_id: 10202, email_address: 'undefined'});
-      expect(axios.post.mock.calls[0][1]).toEqual({user_id: '10202', access_token: 'kong-new'});
+      expect(axios.post.mock.calls[0][1]).toEqual({
+        user_id: '10202', access_token: 'kong-new', sign_in: true,
+      });
     });
 
     test.each([
@@ -505,6 +509,19 @@ describe('writers — Phase 4 centralised mutation surface', () => {
       });
       expect(localStorage.getItem('access_token')).toBe('kong-new');
       expect(next.status).toBe('cloud');
+    });
+
+    test('a sign-in post the desktop did not answer in time is sent once more', async () => {
+      // Only a sign-in changes the desktop's login (app.py set_storage,
+      // 13 Dec): the page's later posts no longer repair a missed one.
+      axios.post.mockClear();
+      axios.post.mockImplementationOnce(() => Promise.reject(
+        Object.assign(new Error('timeout of 3000ms exceeded'), {code: 'ECONNABORTED'})));
+      await setAuthFromOtp({access_token: 'kong-new', user_id: 10202});
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect(axios.post.mock.calls[1][1]).toEqual({
+        user_id: '10202', access_token: 'kong-new', sign_in: true,
+      });
     });
 
     test('in a guest tab a refused post still leaves the new account signed in, with no guest token', async () => {
@@ -851,6 +868,9 @@ describe('writers — Phase 4 centralised mutation surface', () => {
         // Legacy event fires (NOT nunba:auth_changed — SocialContext
         // silent-recovery listener at line 272 keys off 'auth:expired')
         expect(handler).toHaveBeenCalledTimes(1);
+        // ...naming the refused login, so useStorageSync can tell the
+        // desktop's own login apart from it (13 Dec).
+        expect(handler.mock.calls[0][0].detail).toEqual({token: 'expired-tok'});
       } finally {
         window.removeEventListener('auth:expired', handler);
       }
