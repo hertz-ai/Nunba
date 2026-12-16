@@ -14,9 +14,12 @@ process:
   - an audit hook, on every event through which Python starts a program
     (subprocess.Popen, _winapi.CreateProcess, os.system, os.startfile,
     os.spawn*, os.posix_spawn, os.exec*), refuses every start of llama-server,
-    every pip install into the person's home (--target, -t, --prefix or
-    --root inside it, or --user), and, unless NUNBA_TEST_INSTALLED_APP=1,
-    every start of the installed Nunba and every stop of Nunba by name;
+    every start of a real HARTOS model worker (a voice, whisper, speaker
+    turns: `python -m integrations.service_tools.gpu_worker <tool>`; the
+    stand-in _test_echo_worker still starts), every pip install into the
+    person's home (--target, -t, --prefix or --root inside it, or --user),
+    and, unless NUNBA_TEST_INSTALLED_APP=1, every start of the installed Nunba
+    and every stop of Nunba by name;
   - the app's own switches are set so that importing main boots no model
     (HEVOLVE_EAGER_LLM=0, NUNBA_DISABLE_LLAMA_AUTOSTART=1, HEVOLVE_DRAFT_FIRST=0);
   - NUNBA_TEST_HOME names a private folder that llama.llama_installer.home_dir
@@ -33,13 +36,15 @@ llama-server holding 4 GB of video memory and rewrote the owner's
 ~/.nunba/llama_config.json.  tests/test_a_test_run_starts_no_model_server.py
 pins each part.
 
-What this covers: every llama-server start made by THIS process, every start
+What this covers: every llama-server start made by THIS process, every
+model worker this process starts through HARTOS's dispatcher, every start
 of the installed Nunba and every stop of Nunba by name made by this process,
 every pip install this process starts into the person's home, and the home
 lookups of llama/ (config, status files, log, binary and model search).  What
 it does not: other modules that write ~/.nunba, a pip install with no
 destination flag (it goes to the interpreter's own site, which may be a voice
-venv under the person's Documents), and a start made by a child process (a
+venv under the person's Documents), a worker module run with -m on its own
+rather than through the dispatcher, and a start made by a child process (a
 child inherits the variables, so it finds no managed binary and does not boot
 a model on its own, but it has no hook).
 
@@ -183,6 +188,31 @@ def _starts_a_model_server(command, shell=False) -> bool:
     none; anything else that names it is taken to start it."""
     return any(_LLAMA_SERVER.search(text) and not _only_names(first)
                for first, _words_, text in _commands(command, shell))
+
+
+# The one module every HARTOS ToolWorker starts its model through
+# (gpu_worker.ToolWorker._DISPATCHER): `python -u -m <it> <tool> [variant]`.
+_WORKER_DISPATCHER = 'integrations.service_tools.gpu_worker'
+# A tool whose module name starts so is a stand-in that loads no model
+# (HARTOS integrations/service_tools/_test_echo_worker.py).
+_STAND_IN_TOOL = '_test_'
+
+
+def _starts_a_model_worker(command, shell=False) -> bool:
+    """Does this command line start a real HARTOS model worker: a voice,
+    whisper, speaker turns?  The stand-in _test_echo_worker is not one, nor is
+    a run that only names the dispatcher (pytest on its tests, grep).  A
+    python anywhere before `-m` counts: `exec python3 -m ...`, `nice python`."""
+    for _first, words, _text_ in _commands(command, shell):
+        for at, word in enumerate(words[:-1]):
+            if word != '-m' or words[at + 1] != _WORKER_DISPATCHER:
+                continue
+            if not any(_PYTHON.fullmatch(_program(w)) for w in words[:at]):
+                continue
+            tool = words[at + 2] if at + 2 < len(words) else ''
+            if not tool.rsplit('.', 1)[-1].startswith(_STAND_IN_TOOL):
+                return True
+    return False
 
 
 # The one switch a test file sets to work on the INSTALLED app on purpose
@@ -332,6 +362,13 @@ def _refuse_what_a_test_run_must_not_start(event, args):
             f'a test run does not start a real model server ({shown!r}, '
             f'{event}).  To check a start, replace subprocess.Popen in the '
             'test with a double (unittest.mock.patch) and read its calls.')
+    if any(_starts_a_model_worker(line, shell) for line, shell in lines):
+        raise ModelServerStartRefused(
+            f'a test run does not start a real model worker ({shown!r}, '
+            f'{event}): it loads a model and, missing a package, pip-installs '
+            "it.  Fake the voice (tts.tts_engine.synthesize_text, or the "
+            "engine's _speak_with_active_engine) or the tool in the test, or "
+            'start the stand-in integrations.service_tools._test_echo_worker.')
     if any(_installs_into_the_home(line, shell) for line, shell in lines):
         raise InstallIntoTheHomeRefused(
             f"a test run does not pip-install into the person's home ({shown!r}, "

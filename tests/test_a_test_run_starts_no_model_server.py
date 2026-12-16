@@ -20,7 +20,8 @@ tests/hermetic_run.install() sets, for the whole process (tests/conftest.py
 calls it at import; a runner that loads no conftest.py calls it itself):
   - an audit hook, on every event through which Python starts a program,
     that refuses every start of llama-server, whichever class, shell or
-    launcher it goes through, every pip install into the person's home, and
+    launcher it goes through, every real HARTOS model worker (a voice,
+    whisper), every pip install into the person's home, and
     (unless NUNBA_TEST_INSTALLED_APP=1) every start of the installed Nunba and
     every stop of Nunba by name;
   - the app's own switches that keep main from booting a model;
@@ -1096,3 +1097,67 @@ def test_the_home_is_the_one_the_run_started_in(tmp_path, monkeypatch, handed_to
                           str(tmp_path / '.nunba' / 'site-packages'), 'x']) is None
     assert isinstance(_try_to_start(INSTALLS_INTO_THE_HOME[0]), OSError)
     assert len(handed_to_the_os) == 1
+
+
+# ---------------------------------------------------------------------------
+# No real voice or model worker
+# ---------------------------------------------------------------------------
+# Every HARTOS ToolWorker (the TTS voices, whisper, speaker turns) starts its
+# model as `python -u -m integrations.service_tools.gpu_worker <tool> [variant]`
+# (gpu_worker.ToolWorker._get_or_start -> GPUWorker._spawn).  CI runs
+# 49779256400, 49783954113 and 49786034495 (macOS): /chat's background TTS
+# thread `nunba-tts`, the kids-tts-quick thread and three routing tests walked
+# tts_engine's fallback ladder into real cosyvoice, mms_tts and chatterbox
+# workers; their self-heal is what pip-installed torch into the runner's home.
+# A thread left behind by a test cannot be patched by that test.
+
+_DISPATCHER = 'integrations.service_tools.gpu_worker'
+_VENV_PYTHON = os.path.join(os.path.expanduser('~'), 'Documents', 'Nunba', 'data', 'venvs',
+                            'f5', 'Scripts', 'python.exe')
+
+MODEL_WORKER_STARTS = [
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.cosyvoice_tool'],
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.chatterbox_tool', 'ml'],
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.whisper_tool'],
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.audio.speaker_turns'],
+    [_VENV_PYTHON, '-u', '-m', _DISPATCHER, 'integrations.service_tools.f5_tts_tool'],
+    [sys.executable, '-u', '-m', _DISPATCHER],
+    ['sh', '-c', f'exec python3 -u -m {_DISPATCHER} integrations.service_tools.mms_tts_tool'],
+]
+
+
+@pytest.mark.parametrize('command', MODEL_WORKER_STARTS, ids=lambda c: repr(c)[-60:])
+def test_a_real_model_worker_never_reaches_the_operating_system(command, handed_to_the_os):
+    refusal = _try_to_start(command)
+
+    assert handed_to_the_os == [], (
+        'a test process handed a real model worker start to the operating system')
+    assert isinstance(refusal, OSError), refusal
+    assert '_test_echo_worker' in str(refusal), (
+        'the refusal must name the stand-in a test may start')
+
+
+def test_the_stand_in_worker_and_runs_that_only_name_the_dispatcher_start_as_before(
+        handed_to_the_os):
+    for command in (
+            [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools._test_echo_worker'],
+            [sys.executable, '-m', 'pytest', 'tests/unit/test_gpu_worker.py'],
+            [sys.executable, '-c', f'import {_DISPATCHER}'],
+            ['grep', _DISPATCHER, 'gui_app.log']):
+        assert _try_to_start(command) is None, command
+    assert len(handed_to_the_os) == 4
+
+
+def test_a_voice_worker_start_fails_as_a_failed_start(handed_to_the_os):
+    """GPUWorker.start, as the ladder reaches it: the refusal is the OSError a
+    Popen that fails raises, which ToolWorker's cold start passes on and the
+    ladder counts as that voice's failure; nothing reaches the system."""
+    from integrations.service_tools.gpu_worker import GPUWorker
+
+    worker = GPUWorker(name='mms_tts', module=_DISPATCHER,
+                       args=['integrations.service_tools.mms_tts_tool'],
+                       python_exe=sys.executable, startup_timeout=5)
+    with pytest.raises(OSError):
+        worker.start()
+    assert handed_to_the_os == []
+    assert not worker.is_alive()
