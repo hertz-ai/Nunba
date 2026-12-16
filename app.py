@@ -6110,8 +6110,8 @@ def start_flask():
                     # the user wants to"; the person switches from this
                     # desktop's own page).  Live 12-08 22:14:45 on #37, its
                     # post switched 10202 to 10077 and stranded 10202's
-                    # login.  Any site can read this answer, so it names no
-                    # account.
+                    # login.  The hevolve.ai page reads this answer, so it
+                    # names no account.
                     if _account_on_file and _from_another_site():
                         logger.info(
                             "user_data.json kept: a sign-in post from another "

@@ -26,6 +26,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# The child builds the whole desktop: 17 to 39 s measured, and pytest.ini's
+# 60 s ends the run without naming a test.  Its own limit below comes first.
+pytestmark = pytest.mark.timeout(300)
+
 OURS = ['http://localhost:5000', 'http://127.0.0.1:5000', 'http://localhost:3000',
         'https://hevolve.ai']
 STRANGERS = ['https://example.com', 'null',
@@ -99,12 +103,17 @@ FULL_APP = ['full app: GET /status', 'full app: OPTIONS /chat']
 @pytest.fixture(scope='module')
 def desktop(tmp_path_factory):
     """{what was asked: {the page that asked: the answer}}"""
-    answers = tmp_path_factory.mktemp('desktop') / 'answers.json'
+    home = tmp_path_factory.mktemp('desktop')
+    answers = home / 'answers.json'
+    # The child imports no pytest, so HARTOS does not take it for a test run
+    # (core.platform_paths.under_test) and would work in the person's own
+    # folders: their keys, ids, database and server.log.
+    private = {name: str(home) for name in ('HOME', 'USERPROFILE', 'NUNBA_DATA_DIR')}
     done = subprocess.run(
         [sys.executable, '-c', _BUILD_THE_DESKTOP_AND_ASK, str(ROOT), str(answers),
          json.dumps(OURS + STRANGERS + [NO_PAGE])],
-        cwd=ROOT, env={**os.environ, 'NUNBA_SKIP_SINGLE_INSTANCE': '1'},
-        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=420)
+        cwd=ROOT, env={**os.environ, **private, 'NUNBA_SKIP_SINGLE_INSTANCE': '1'},
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=240)
     assert answers.is_file(), (done.stdout + done.stderr)[-4000:]
     return json.loads(answers.read_text(encoding='utf-8'))
 
