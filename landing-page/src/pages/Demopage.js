@@ -1469,6 +1469,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             `(carrying ${carriedSetup.length} setup card(s))`
           );
           setMessages(carriedSetup);
+          // The last agent's picture closes with its chat, as a pick from the list closes it: the
+          // page stays mounted across a switch the URL makes (#19, rv_fe8a M1).
+          setUploadedImage(null);
 
           setCurrentAgent(matchedAgent);
           const _switchToId = matchedAgent.prompt_id || matchedAgent.id;
@@ -2409,6 +2412,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             "Let's create a new agent! Tell me about the agent you want to build \u2014 its name, purpose, and what it should be able to do.",
         },
       ]);
+      setUploadedImage(null); // the last agent's picture closes with its chat (#19, rv_fe8a M1)
       setCurrentAgent(newAgent);
       if (newPromptId && /^\d+$/.test(String(newPromptId))) {
         localStorage.setItem('active_agent_id', String(newPromptId));

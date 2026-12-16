@@ -117,6 +117,7 @@ function demopageOpens({agentData, agentName, search}) {
     isGlobalSetupCard: () => false,
     setMessages: () => {},
     setCurrentAgent: (a) => { current = a; },
+    setUploadedImage: () => {}, // the last agent's picture closes with its chat (#19)
     localStorage: {setItem: () => {}},
     setTimeout: () => 0,
     loadMessagesFromStorage: () => [],

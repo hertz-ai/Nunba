@@ -23,6 +23,7 @@ import {render, screen, cleanup} from '@testing-library/react';
 
 import * as chatBubble from '../../constants/chatBubble';
 import {agentKey} from '../../utils/agentMediaMode';
+import {matchAgentBySlug, agentPath} from '../../utils/agentSlug';
 import PdfViewer from '../../pages/chat/PdfViewer';
 
 jest.mock('react-pdf', () => ({Document: () => null, Page: () => null}));
@@ -55,6 +56,10 @@ function run(code, given) {
 const PUSH_HANDLER = `${cut('  const handleDataReceived = useCallback((data) => {', '\n  }, []);')}\n  }, []);`;
 // A pick from the agent list (as twoAgentsOneName cuts it).
 const SWITCHER = `${cut('  const handleButtonClick = (chat) => {', '\n  };\n')}\n  };`;
+// A switch the URL makes (a notice's Open, the floating window's Open, a navigate card, Back),
+// and Create Agent (as demopageSwitchKeepsEachChat and createFormMakesTheAgentHere cut them).
+const URL_EFFECT = cut('    if (agentName) {', '\n  }, [allAgents, agentName');
+const CREATE = cut('  const handleCreateAgentClick = (seed) => {', '  const handleAgentSelect = (agent) => {');
 // Each place the page reads a /chat answer: handleSend, a creation step the page sends itself, the
 // new agent's first task, and a plan run.
 const REPLIES = {
@@ -111,6 +116,17 @@ function page({mode = 'audio', shown = []} = {}) {
     },
     pick: (agent) => run(`${SWITCHER} return handleButtonClick;`,
       {...given, agentKey, messages: [], setTimeout: () => 0})(agent),
+    // The page's URL now names `agent`, the agent open still being the one before.
+    goTo: (agent) => {
+      const u = new URL(agentPath(agent), 'http://nunba.local');
+      run(URL_EFFECT, {...given, messages: [], setTimeout: () => 0, localStorage: {setItem: () => {}},
+        agentName: decodeURIComponent(u.pathname.split('/')[2]), location: {search: u.search},
+        allAgents: [given.currentAgent, agent], items: [], matchAgentBySlug,
+        urlSeenRef: {current: null}});
+    },
+    create: () => run(`${CREATE}\nreturn handleCreateAgentClick;`, {...given, messages: [],
+      isAuthenticated: true, isGuestMode: true, setTimeout: () => 0,
+      localStorage: {setItem: () => {}}})({type: 'click'}),
   });
 }
 
@@ -175,6 +191,22 @@ test("a picture closes with its agent's chat: another agent's opens without it",
   desktop.pick({prompt_id: 990019, name: 'Receipt Probe'}); // the agent already open
   expect(desktop.picture).toBe(PICTURE);
   desktop.pick({prompt_id: 365, name: 'Quick Lesson'});
+  expect(desktop.picture).toBeNull();
+});
+
+test('a switch the URL makes closes it too: Open on a notice, the floating window, a card, Back', () => {
+  const desktop = page();
+  desktop.push({page_image_url: PICTURE});
+  desktop.goTo({prompt_id: 990019, name: 'Receipt Probe'}); // the URL names the agent already open
+  expect(desktop.picture).toBe(PICTURE);
+  desktop.goTo({prompt_id: 365, name: 'Quick Lesson'});
+  expect(desktop.picture).toBeNull();
+});
+
+test('Create Agent closes it too: the new agent opens without the last one\'s picture', () => {
+  const desktop = page();
+  desktop.push({page_image_url: PICTURE});
+  desktop.create();
   expect(desktop.picture).toBeNull();
 });
 
