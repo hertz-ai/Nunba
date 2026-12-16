@@ -52,6 +52,10 @@ def chat(tmp_path, monkeypatch):
                         staticmethod(lambda *a, **k: False))
     monkeypatch.setattr(models, 'db_session', lambda *a, **k: contextlib.nullcontext(object()))
     monkeypatch.setattr(cr.time, 'sleep', lambda s: None)
+    # The reply is not spoken.  Real, _fire_nunba_tts's nunba-tts thread
+    # outlived the turn and spoke 'Hello!' into the next test's stand-in voices
+    # (macOS CI run 49803268501, test_a_reply_keeps_its_voice_through_a_model_load).
+    monkeypatch.setattr(cr, '_fire_nunba_tts', lambda *a, **k: None)
     asks = []
 
     def ask_owner(consent_type, reason='', prompt_id=None, *, turn_user=None):
