@@ -7050,23 +7050,40 @@ def start_background_services():
                 # #226; rv_voicewarm2 F2).  The engine's own selector and budget
                 # name a language's voice, as set_language and the switch do,
                 # with the switch's own test, TTSEngine._books_gpu_room: a VRAM
-                # tool name that is not None (DviTTS-Nano's is '', and a switch
-                # to it unloads mms_tts), and not a voice on audio.cpp, which a
-                # switch keeps the others beside (rv_daf4 F2).
+                # budget (DviTTS-Nano's '' is none: a switch to it unloads
+                # nothing, rv_jvtts), and not a voice on audio.cpp, which a
+                # switch keeps the others beside (rv_daf4 F2).  The switch to
+                # the kept voice also unloads the voice active then, whatever
+                # its budget (its `b == active`) (rv_jvtts F2: Hindi's CPU
+                # voice warmed, then thrown away by Tamil's switch).  Which
+                # voice that is can be known from the order alone only when
+                # the kept language is second: the first is then the only one
+                # warmed before it, so that language alone is skipped on the
+                # same terms.  The language, not its voice: a later language
+                # the same voice speaks comes after the switch and stays
+                # loaded (rv_jvtts3 F-C).
+                # Further down, skips change which voice is active, so none
+                # is skipped on this ground (rv_jvtts2 F-A: English's Piper,
+                # right before Tamil, was skipped while Hindi was active).
                 _voice_of = {_lg: engine._select_backend_for_language(_lg)
                              for _lg in _warm_langs}
                 _may_load = {_v: _gpu_room or _runs_on_cpu(_v) for _v in _voice_of.values()}
-                _kept = next((_voice_of[_lg] for _lg in reversed(_warm_langs)
-                              if engine._books_gpu_room(_voice_of[_lg])
-                              and _may_load[_voice_of[_lg]]), None)
+                _kept_lang = next((_lg for _lg in reversed(_warm_langs)
+                                   if engine._books_gpu_room(_voice_of[_lg])
+                                   and _may_load[_voice_of[_lg]]), None)
+                _kept = _voice_of[_kept_lang] if _kept_lang else None
+                _at = _warm_langs.index(_kept_lang) if _kept_lang else 0
+                _lost_lang = _warm_langs[0] if _at == 1 else None
                 for _lang in _warm_langs:
                     _v = _voice_of[_lang]
-                    if (_kept and _v != _kept and engine._books_gpu_room(_v)
+                    if (_kept and _v != _kept
+                            and (engine._books_gpu_room(_v) or _lang == _lost_lang)
                             and (not _may_load[_v]
                                  or engine.speech_cost_on_file(_v, _lang, any_device=True))):
                         logging.info(f"TTS warm-up: {_v} ({_lang}) not pre-loaded: one GPU "
                                      f"voice stays loaded, {_kept}; this one is measured "
-                                     f"or has no room")
+                                     f"or has no room, or the switch to {_kept} would "
+                                     f"unload it")
                         continue
                     engine.set_language(_lang)
                     for _wait in range(20):

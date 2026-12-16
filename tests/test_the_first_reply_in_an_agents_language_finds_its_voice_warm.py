@@ -287,8 +287,9 @@ class _BootEngine:
 VOICES = {'en': 'piper', 'ta': 'mms_tts', 'hi': 'mms_tts', 'zh': 'cosyvoice3'}
 ON_CPU = {'piper', 'mms_tts'}
 # TTSEngine._get_vram_tool_name as the HARTOS registry answers: DviTTS-Nano
-# (CPU only) has vram_key '', and _switch_backend's "not None" test still
-# unloads the other voices for it (build #39, 9 Dec 17:18:28 "Unloaded
+# (CPU only) has vram_key '', which books no GPU room, so a switch to it
+# unloads nothing (rv_jvtts; until 15 Dec the switch's "not None" test
+# unloaded the other voices for it, build #39, 9 Dec 17:18:28 "Unloaded
 # mms_tts" on the switch to dvitts_nano).  Piper has no registry key: None.
 BUDGETS = {'mms_tts': 'tts_mms_tts', 'cosyvoice3': 'tts_cosyvoice3', 'kokoro': 'tts_kokoro',
            'dvitts_nano': ''}
@@ -483,8 +484,9 @@ def test_each_voice_warmed_is_measured_by_setup_if_it_never_was(boot):
 
 # ── One GPU voice stays loaded: the boot warms the one needed first (#242) ──
 
-# Build #39's voices: Hindi on DviTTS-Nano, Tamil on MMS, both with a VRAM
-# budget and able to run on the CPU (2.2 GB free at its boot, both were warmed).
+# Build #39's voices: Hindi on DviTTS-Nano (CPU only, no GPU budget: its VRAM
+# name is ''), Tamil on MMS (a GPU budget, able to run on the CPU too); 2.2 GB
+# free at its boot, both were warmed.
 BUILD_39 = {'en': 'piper', 'ta': 'mms_tts', 'hi': 'dvitts_nano'}
 BUILD_39_CPU = {'piper', 'mms_tts', 'dvitts_nano'}
 # Its tts_state.json: setup had measured Tamil on MMS (cuda) and Hindi on
@@ -505,22 +507,22 @@ REOPENS_RUMI = [('2026-12-09T19:27:14.721740+00:00', 'agent_368', ''),
 def test_build_39s_boot_warms_one_gpu_voice_not_one_per_budgeted_language(boot, caplog):
     """Build #39, 9 Dec 23:52 IST: tts_state.json read ['ta', 'hi', 'en'] and
     the page reopened agent 365 (English).  The boot warmed Tamil on mms_tts,
-    then set Hindi, and the switch to dvitts_nano unloaded mms_tts 10 s later
-    (TTSEngine._switch_backend keeps one voice with a VRAM budget): the Tamil
-    warm was thrown away.  Only the voice that stays is warmed: Hindi's, the
-    budgeted language spoken last; English (Piper, CPU) as before."""
+    then set Hindi, and the switch to dvitts_nano unloaded mms_tts 10 s later:
+    the Tamil warm was thrown away.  DviTTS-Nano books no GPU room (its VRAM
+    name is '', rv_jvtts), so that switch unloads nothing now: the one GPU
+    voice kept is Tamil's, the budgeted language spoken last, and Hindi's CPU
+    voice and English (Piper) are warmed beside it, none skipped."""
     caplog.set_level(logging.INFO)
     engine, _ = boot(preferred='en', spoken=['ta', 'hi', 'en'], free_gb=2.2,
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_365,
                      measured=BUILD_39_MEASURED)
     _no_warmup_failure(caplog)
     # The first 'en' is the person's language set before the llama-server wait.
-    assert engine.set_to == ['en', 'hi', 'en'], engine.set_to
+    assert engine.set_to == ['en', 'ta', 'hi', 'en'], engine.set_to
     assert [(lang, voice) for lang, voice, _t in engine.said] == [
-        ('hi', 'dvitts_nano'), ('en', 'piper')], engine.said
-    skipped = [r.getMessage() for r in caplog.records
-               if 'not pre-loaded: one GPU voice' in r.getMessage()]
-    assert len(skipped) == 1 and 'mms_tts (ta)' in skipped[0], skipped
+        ('ta', 'mms_tts'), ('hi', 'dvitts_nano'), ('en', 'piper')], engine.said
+    assert not [r.getMessage() for r in caplog.records
+                if 'not pre-loaded: one GPU voice' in r.getMessage()]
 
 
 def test_kokoro_on_audio_cpp_is_not_the_gpu_voice_kept_and_skips_no_other(boot, caplog):
@@ -549,7 +551,9 @@ def test_english_on_audio_cpp_does_not_name_the_reopened_agents_voice(boot):
     one GPU voice the warm-up keeps.  (mms_tts stayed pinned and loaded: a
     switch to a voice on audio.cpp unpins nothing, rv_9796 F2.)  It is the
     switch's own test now, the one the warm-up's kept voice reads, so the
-    boot ends on the reopened agent's Tamil voice."""
+    boot ends on the reopened agent's Tamil voice.  Kokoro, measured already,
+    is not warmed: it would be the active voice when Tamil's switch runs, and
+    that switch unloads the active voice (rv_jvtts F2)."""
     engine, _ = boot(preferred='en', spoken=['en', 'ta'], free_gb=3.5,
                      voices={'en': 'kokoro', 'ta': 'mms_tts'}, on_cpu={'piper'},
                      on_audio_cpp={'kokoro'},
@@ -557,7 +561,7 @@ def test_english_on_audio_cpp_does_not_name_the_reopened_agents_voice(boot):
                      reopened=[('2026-12-09T23:25:52+00:00', 'agent_355', MIXED_GREETING)])
     assert engine.set_to[-1] == 'ta' and engine.backend == 'mms_tts', engine.set_to
     said = [(lang, voice) for lang, voice, _t in engine.said]
-    assert ('en', 'kokoro') in said, said
+    assert said == [('ta', 'mms_tts')], said
 
 
 def test_the_agent_the_page_reopens_has_its_voice_warmed_and_kept(boot):
@@ -565,21 +569,54 @@ def test_the_agent_the_page_reopens_has_its_voice_warmed_and_kept(boot):
     start: her language, Tamil (her newest reply on file, an empty one
     skipped), is the voice kept and warmed last, the active voice that
     set_language pins (J214), though Hindi was spoken after Tamil.  Hindi's
-    warm would have been unloaded by Tamil's."""
+    CPU voice is warmed first and stays: English (Piper) is the active voice
+    when Tamil's switch runs, and DviTTS-Nano books no GPU room (rv_jvtts)."""
     engine, _ = boot(preferred='en', spoken=['ta', 'hi', 'en'], free_gb=2.2,
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_RUMI,
                      measured=BUILD_39_MEASURED)
-    assert engine.set_to == ['en', 'en', 'ta'], engine.set_to
+    assert engine.set_to == ['en', 'hi', 'en', 'ta'], engine.set_to
     assert [(lang, voice) for lang, voice, _t in engine.said] == [
-        ('en', 'piper'), ('ta', 'mms_tts')], engine.said
+        ('hi', 'dvitts_nano'), ('en', 'piper'), ('ta', 'mms_tts')], engine.said
     assert engine.backend == 'mms_tts'
 
 
+def test_the_voice_skipped_is_never_one_another_warm_would_take_the_place_of(boot):
+    """rv_jvtts2 F-A, the installed state's order: Hindi, English, Tamil kept,
+    with English (Piper) measured already.  Skipping English as "the voice
+    active at Tamil's switch" left Hindi's DviTTS active there instead, and
+    Tamil's switch unloaded it: Hindi's warm was thrown away and the first
+    Hindi reply after boot was cold.  Only the first language of the warm-up
+    can be skipped on that ground; here all three are warmed and Piper,
+    the voice active at Tamil's switch, is the one let go."""
+    engine, _ = boot(preferred='en', spoken=['ta', 'hi', 'en'], free_gb=2.2,
+                     voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_RUMI,
+                     measured=BUILD_39_MEASURED | {('piper', 'en')})
+    assert [(lang, voice) for lang, voice, _t in engine.said] == [
+        ('hi', 'dvitts_nano'), ('en', 'piper'), ('ta', 'mms_tts')], engine.said
+    assert engine.backend == 'mms_tts'
+
+
+def test_a_later_language_the_lost_voice_also_speaks_is_still_warmed(boot):
+    """rv_jvtts3 F-C: Kokoro on audio.cpp speaks English and French, and Tamil
+    is kept between them.  English is skipped: Tamil's switch would unload
+    Kokoro.  French comes after that switch and nothing unloads it, so it is
+    warmed.  Skipping it because it shares English's voice left the language
+    spoken last cold after a restart."""
+    engine, _ = boot(preferred='en', spoken=['ta', 'fr'], free_gb=3.5,
+                     on_cpu={'piper', 'mms_tts'}, on_audio_cpp={'kokoro'},
+                     voices={'en': 'kokoro', 'ta': 'mms_tts', 'fr': 'kokoro'},
+                     measured={('kokoro', 'en'), ('mms_tts', 'ta'), ('kokoro', 'fr')})
+    assert [(lang, voice) for lang, voice, _t in engine.said] == [
+        ('ta', 'mms_tts'), ('fr', 'kokoro')], engine.said
+
+
 def test_with_no_conversation_on_file_the_budgeted_voice_spoken_last_is_kept(boot):
+    """Tamil's mms_tts is the budgeted voice spoken last (DviTTS-Nano books no
+    GPU room, rv_jvtts): it is kept and warmed, and Hindi's CPU voice after it."""
     engine, _ = boot(preferred='en', spoken=['ta', 'hi'], free_gb=2.2,
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, measured=BUILD_39_MEASURED)
-    assert engine.set_to == ['en', 'en', 'hi'], engine.set_to
-    assert [lang for lang, _v, _t in engine.said] == ['en', 'hi']
+    assert engine.set_to == ['en', 'en', 'ta', 'hi'], engine.set_to
+    assert [lang for lang, _v, _t in engine.said] == ['en', 'ta', 'hi']
 
 
 def test_an_english_reply_on_file_never_ends_the_boot_on_piper(boot):
@@ -596,12 +633,15 @@ def test_an_english_reply_on_file_never_ends_the_boot_on_piper(boot):
 def test_the_demo_greeting_reopens_on_its_tamil_voice(boot):
     """The demo's own greeting has more Latin letters than Tamil (an English
     placeholder and gloss): the Tamil word names the voice to keep, not the
-    English Piper says."""
+    English Piper says.  Hindi's DviTTS-Nano, measured, is warmed and then
+    unloaded at Tamil's switch as the voice active there; skipping it would
+    leave English's Piper warmed and lost instead, and only the first
+    language is skipped on that ground (rv_jvtts2 F-A)."""
     engine, _ = boot(preferred='en', spoken=['ta', 'hi'], free_gb=2.2,
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, measured=BUILD_39_MEASURED,
                      reopened=[('2026-12-09T23:25:52+00:00', 'agent_355', MIXED_GREETING)])
     assert engine.set_to[-1] == 'ta' and engine.backend == 'mms_tts', engine.set_to
-    assert ('hi', 'dvitts_nano') not in [(lang, v) for lang, v, _t in engine.said]
+    assert ('hi', 'dvitts_nano') in [(lang, v) for lang, v, _t in engine.said]
 
 
 def test_the_reopened_agents_language_unknown_is_logged_at_info(boot, caplog, monkeypatch):

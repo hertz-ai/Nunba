@@ -80,8 +80,9 @@ def node(monkeypatch):
     monkeypatch.setattr(mgr, '_detect_ram_pressure', lambda: pressure['ram'])
     monkeypatch.setattr(ml, '_lifecycle_manager', mgr)
 
-    # Build #39's voices: Hindi on DviTTS-Nano, CPU only, yet a switch to it
-    # unloads mms_tts (its VRAM tool name is '', and the switch asks "not None").
+    # Build #39's voices: Hindi on DviTTS-Nano, CPU only.  Its VRAM tool name
+    # is '', so a switch to it books no GPU room and unloads nothing (rv_jvtts;
+    # until 15 Dec the switch asked "not None" and unloaded mms_tts).
     picks = {'en': mod.BACKEND_PIPER, 'ta': mod.BACKEND_MMS_TTS,
              'hi': mod.BACKEND_DVITTS_NANO}
     monkeypatch.setattr(mod.TTSEngine, '_select_backend_for_language',
@@ -171,11 +172,17 @@ def test_english_words_in_a_tamil_reply_keep_the_tamil_voice_through_idle(node):
     assert node.survives(), 'the Tamil voice stopped 301 s after an English line'
 
 
-def test_tamil_english_hindi_lets_the_tamil_voice_go_when_hindi_unloads_it(node):
+def test_tamil_english_hindi_lets_the_tamil_voice_go_when_hindi_unloads_it(node, monkeypatch):
     """The voice let go is the one the switch unloads: after Tamil -> English
-    -> Hindi the voice left is Piper, yet the switch to DviTTS-Nano unloads
-    mms_tts, so mms_tts is unpinned then, and not before."""
+    -> Hindi the voice left is Piper, yet the switch to a Hindi voice that
+    books GPU room (Indic Parler, on the 'hi' ladder) unloads mms_tts, so
+    mms_tts is unpinned then, and not before.  DviTTS-Nano, the fixture's
+    Hindi voice, books none and unloads nothing (rv_jvtts F1)."""
     mod = node.mod
+    picks = {'en': mod.BACKEND_PIPER, 'ta': mod.BACKEND_MMS_TTS,
+             'hi': mod.BACKEND_INDIC_PARLER}
+    monkeypatch.setattr(mod.TTSEngine, '_select_backend_for_language',
+                        lambda self, language='en': picks[mod._normalize_lang(language)])
     node.set_language('ta')
     node.set_language('en')
     assert _pinned(node.mgr) is True, 'mms_tts let go before anything unloaded it'

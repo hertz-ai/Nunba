@@ -448,12 +448,19 @@ KEEPS_UP = {'per_call_s': 0.05, 'per_char_s': 0.064, 'audio_per_char_s': 0.0656,
 FALLS_BEHIND = {'per_call_s': 0.5, 'per_char_s': 0.064, 'audio_per_char_s': 0.0656, 'at': 0}
 
 
-def _through_audio_cpp(rig, monkeypatch, *backends, build=None):
+def _through_audio_cpp(rig, monkeypatch, *backends, build=None, on_disk=None):
     """audio.cpp's server, GGUF and eSpeak set up for ``backends`` only;
-    ``build``: the AUDIOCPP_BACKEND its install record names."""
+    ``build``: the AUDIOCPP_BACKEND its install record names.  ``on_disk``: a
+    folder the server and the GGUF are written into and named from by their
+    full paths, so audio_cpp.installed_stamp can stamp them."""
     from integrations.service_tools import kokoro_tool
     from tts import audio_cpp
     names = {'AUDIOCPP_SERVER': 'audiocpp_server.exe'}
+    if on_disk is not None:
+        srv, gguf = on_disk / 'audiocpp_server.exe', on_disk / 'kokoro.gguf'
+        srv.write_bytes(b'x')
+        gguf.write_bytes(b'x')
+        names = {'AUDIOCPP_SERVER': str(srv), 'AUDIOCPP_MODEL': str(gguf)}
     if build:
         names['AUDIOCPP_BACKEND'] = build
     monkeypatch.setattr(audio_cpp, 'runtime',
@@ -708,11 +715,10 @@ _REAL_FINGERPRINT = _te._install_fingerprint
 
 
 def _set_up_audio_cpp(rig, monkeypatch, tmp_path, backend):
-    """audio.cpp set up for ``backend`` with a server and GGUF on disk, so
-    audio_cpp.installed_stamp gives it a stamp, and the real install
-    fingerprint over an empty venv tree of this test's own."""
+    """audio.cpp set up for ``backend`` with a server and GGUF on disk
+    (_through_audio_cpp), so audio_cpp.installed_stamp gives it a stamp, and
+    the real install fingerprint over an empty venv tree of this test's own."""
     import core.venv_paths as venv_paths
-    from tts import audio_cpp
     venvs = tmp_path / 'venvs'
     venvs.mkdir(exist_ok=True)
     monkeypatch.setenv('NUNBA_VENV_ROOT_OVERRIDE', str(venvs))
@@ -720,11 +726,7 @@ def _set_up_audio_cpp(rig, monkeypatch, tmp_path, backend):
     # cache this test found is put back after it.
     monkeypatch.setattr(venv_paths, '_VENV_ROOT_CACHE', None)
     monkeypatch.setattr(rig.mod, '_install_fingerprint', _REAL_FINGERPRINT)
-    srv, gguf = tmp_path / 'audiocpp_server.exe', tmp_path / 'kokoro.gguf'
-    srv.write_bytes(b'x')
-    gguf.write_bytes(b'x')
-    env = {'AUDIOCPP_SERVER': str(srv), 'AUDIOCPP_MODEL': str(gguf)}
-    monkeypatch.setattr(audio_cpp, 'runtime', lambda b: dict(env) if b == backend else None)
+    _through_audio_cpp(rig, monkeypatch, backend, on_disk=tmp_path)
 
 
 def test_a_cpu_cost_from_before_the_audio_cpp_set_up_is_not_its_speed(rig, monkeypatch, tmp_path):

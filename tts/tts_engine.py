@@ -595,7 +595,9 @@ def _normalize_lang(lang: str | None) -> str:
 def _speech_costs_read(raw: dict) -> dict:
     """tts_state.json's 'speech_cost' (TTSEngine.record_speech_cost), whole
     rows only: {voice: {language: {device: {per_call_s, per_char_s,
-    audio_per_char_s, at}}}}, each figure a number of zero or more."""
+    audio_per_char_s, at, on}}}}, each figure a number of zero or more;
+    'on' is the install it was measured on (_install_fingerprint), None on
+    a row from before rows carried it (rv_305n m1)."""
     figures = ('per_call_s', 'per_char_s', 'audio_per_char_s')
     kept: dict = {}
     for backend, langs in raw.items():
@@ -2177,13 +2179,16 @@ class TTSEngine:
     @classmethod
     def _books_gpu_room(cls, backend: str) -> bool:
         """Whether a switch to ``backend`` books GPU room here, and so unloads
-        the other voices that do (_switch_backend): it has a VRAM tool name
-        (not None: DviTTS-Nano's is '', and a switch to it still unloads
-        mms_tts) and it does not speak through audio.cpp, whose server HARTOS
-        places and books (kokoro_tool.kokoro_placement; rv_daf4 F1-F3).  The
-        one test set_language, _switch_backend and main.py's warm-up ask
-        (conf_1215 F-265: it was written out at each of them)."""
-        return cls._get_vram_tool_name(backend) is not None and not _speaks_through_audio_cpp(backend)
+        the other voices that do (_switch_backend): it has a VRAM budget, a
+        VRAM tool name that is not empty ('' is the registry's "no budget",
+        DviTTS-Nano's, a CPU voice; Piper has none), and it does not speak
+        through audio.cpp, whose server HARTOS places and books
+        (kokoro_tool.kokoro_placement; rv_daf4 F1-F3).  The one test
+        set_language, _switch_backend and main.py's warm-up ask (conf_1215
+        F-265: it was written out at each of them).  Until 15 Dec it asked
+        "not None", so a switch to DviTTS-Nano for a Hindi reply's words
+        unloaded mms_tts and the active Kokoro (rv_jvtts)."""
+        return bool(cls._get_vram_tool_name(backend)) and not _speaks_through_audio_cpp(backend)
 
     @classmethod
     def _get_lifecycle_name(cls, backend: str) -> str | None:
@@ -3785,8 +3790,9 @@ class TTSEngine:
                        .get(_normalize_lang(language)) or {})
             rows = [devices.get(device)] if device else list(devices.values())
         # Only a row measured on what is installed now is the voice's speed
-        # (#305); with none, the voice is unmeasured and the handshake
-        # measures it again (measure_voice_if_unmeasured).
+        # (#305); with none, the voice is unmeasured, and the boot warm-up
+        # measures it again on the device it speaks on then
+        # (measure_voice_if_unmeasured; rv_305n m3).
         row = next((r for r in rows if _speech_cost_measured_here(backend, r)), None)
         return dict(row) if row else None
 
@@ -4306,8 +4312,9 @@ class TTSEngine:
         the GPU voice stays pinned: a Tamil reply's English words in
         Piper's voice unpinned mms_tts, and its worker stopped 300 s
         later (tablet walk 10 Dec, 04:55:54 -> 05:00:54).  Unpinning the
-        voice left instead missed Tamil -> English -> Hindi, where the
-        voice left is Piper and the switch unloads mms_tts.
+        voice left instead missed Tamil -> English -> a Hindi voice with a
+        GPU budget, where the voice left is Piper and the switch unloads
+        mms_tts (DviTTS-Nano books none and unloads nothing, rv_jvtts).
         No pressure path takes a pinned voice (owner 12-08: a start or
         swap for a use sets a temporary pin, as the face's #220).  The
         keep was ``pressure_evict_only``, which yields to memory pressure;
