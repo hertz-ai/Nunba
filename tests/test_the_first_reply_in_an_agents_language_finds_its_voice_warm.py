@@ -717,6 +717,52 @@ def test_piper_is_warmed_as_a_cpu_voice_on_a_full_gpu(speech, boot, caplog):
     assert not gpu_lines, gpu_lines
 
 
+@pytest.mark.parametrize('free_gb', [1.4, 3.5])
+def test_the_persons_own_voice_is_started_and_kept_after_english(speech, boot, monkeypatch, free_gb):
+    """rv_b4a7 N1: desktop in Tamil, English then Tamil spoken, English
+    measured.  The engine's constructor already holds Tamil, so
+    set_language('ta') switches nothing unless another language was set
+    before it.  Skipping English left Tamil's voice never switched to: with
+    1.4 GB free nothing was warmed, with 3.5 GB it was loaded but not pinned.
+    The real constructor and the real set_language: the boot's double sets any
+    language it is asked for, and starts in English."""
+    mod = speech.mod
+    monkeypatch.setitem(sys.modules, 'core.user_lang', types.SimpleNamespace(
+        get_preferred_lang=lambda *_a, **_k: 'ta'))
+    eng = mod.TTSEngine()
+    assert eng._language == 'ta' and not eng._backends
+    eng._spoken_languages = ['en', 'ta']
+    eng._speech_cost = {
+        voice: {lang: {'cpu': {'per_call_s': 0.1, 'per_char_s': 0.01,
+                               'audio_per_char_s': 0.07, 'at': 1.0,
+                               'on': mod._install_fingerprint(
+                                   voice, eng._get_required_package(voice))}}}
+        for voice, lang in ((mod.BACKEND_PIPER, 'en'), (mod.BACKEND_MMS_TTS, 'ta'))}
+    assert eng.speech_cost_on_file(mod.BACKEND_PIPER, 'en', any_device=True)
+    kept, pin, set_language = set(), eng._pin_active_tts_backend, eng.set_language
+
+    def _pin(backend, unloaded=()):     # None pins nothing: it only lets ``unloaded`` go
+        kept.difference_update(unloaded)
+        kept.update([backend] if backend else [])
+        return pin(backend, unloaded=unloaded)
+
+    def _set_language(language):
+        chosen = set_language(language)
+        for thread in threading.enumerate():    # the load runs on its own thread
+            if thread.name.startswith('tts-switch-'):
+                thread.join(20)
+        return chosen
+
+    monkeypatch.setattr(eng, '_pin_active_tts_backend', _pin)
+    monkeypatch.setattr(eng, 'set_language', _set_language)
+
+    boot(engine=eng, preferred='ta', free_gb=free_gb)
+
+    assert speech.said and speech.said[-1] == (mod.BACKEND_MMS_TTS, 'ta'), speech.said
+    assert eng.backend == mod.BACKEND_MMS_TTS
+    assert mod.BACKEND_MMS_TTS in kept, kept
+
+
 # ── A probe or warm-up line is not a spoken language (rv_tts nits, a6e9106e) ──
 
 def test_a_warm_up_mixed_line_through_the_segment_path_is_not_on_file(speech, tmp_path):

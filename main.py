@@ -7061,7 +7061,10 @@ def start_background_services():
                 # warmed before it, so that language alone is skipped on the
                 # same terms.  The language, not its voice: a later language
                 # the same voice speaks comes after the switch and stays
-                # loaded (rv_jvtts3 F-C).
+                # loaded (rv_jvtts3 F-C).  Not when the kept language is the
+                # person's own: the engine starts in it, so set_language
+                # switches to its voice only after another language was set,
+                # and that is the first one's turn (rv_b4a7 N1).
                 # Further down, skips change which voice is active, so none
                 # is skipped on this ground (rv_jvtts2 F-A: English's Piper,
                 # right before Tamil, was skipped while Hindi was active).
@@ -7073,7 +7076,8 @@ def start_background_services():
                                    and _may_load[_voice_of[_lg]]), None)
                 _kept = _voice_of[_kept_lang] if _kept_lang else None
                 _at = _warm_langs.index(_kept_lang) if _kept_lang else 0
-                _lost_lang = _warm_langs[0] if _at == 1 else None
+                _lost_lang = (_warm_langs[0] if _at == 1 and _kept_lang != preferred_lang
+                              else None)
                 for _lang in _warm_langs:
                     _v = _voice_of[_lang]
                     if (_kept and _v != _kept
