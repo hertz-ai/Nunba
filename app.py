@@ -4816,7 +4816,11 @@ def _refresh_sibling_deps(app_dir):
 
 
 def _import_main_app():
-    """Import main.py and configure CORS. Called from __main__ AFTER splash is visible."""
+    """Import main.py. Called from __main__ AFTER splash is visible.
+
+    Which web pages may read the app is main.py's one rule
+    (_is_allowed_origin).  Nothing here adds an answer of its own: the copies
+    this file had told every website it may (measured 2026-12-16)."""
     global flask_app, _startup_phase
 
     _startup_phase = 'importing_main'
@@ -4877,60 +4881,8 @@ def _import_main_app():
         ).start()
     _startup_phase = 'main_imported'
 
-    # Configure CORS properly for hevolve domains
-    from flask_cors import CORS
-
-    cors_config = {
-        "origins": [
-            "https://hevolve.ai",
-            "https://www.hevolve.ai",
-            "https://hevolve.hertzai.com",
-            "https://hertzai.com",
-            "https://www.hertzai.com",
-            "https://www.hevolve.hertzai.com",
-            "http://localhost:*",
-            "http://127.0.0.1:*"
-        ],
-        "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        "allow_headers": [
-            "Content-Type",
-            "Authorization",
-            "Access-Control-Allow-Credentials",
-            "Access-Control-Allow-Origin",
-            "Access-Control-Allow-Headers",
-            "Access-Control-Allow-Methods"
-        ],
-        "supports_credentials": True,
-        "max_age": 3600
-    }
-
-    CORS(flask_app, **cors_config)
-
-    @flask_app.after_request
-    def after_request(response):
-        origin = request.headers.get('Origin')
-        allowed_origins = [
-            'https://hevolve.ai',
-            'https://www.hevolve.ai',
-            'https://hertzai.com',
-            'https://www.hertzai.com',
-            'https://hevolve.hertzai.com',
-            'https://www.hevolve.hertzai.com'
-        ]
-        if origin and (origin in allowed_origins or
-                      'localhost' in origin or
-                      '127.0.0.1' in origin):
-            response.headers['Access-Control-Allow-Origin'] = origin
-        else:
-            response.headers['Access-Control-Allow-Origin'] = '*'
-        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
-        response.headers['Access-Control-Allow-Credentials'] = 'true'
-        response.headers['Access-Control-Max-Age'] = '3600'
-        return response
-
     _startup_phase = 'module_ready'
-    logger.info("Successfully imported main.py Flask application with CORS configured")
+    logger.info("Successfully imported main.py Flask application")
 
 def check_existing_user_data():
     """Check for existing user data and update URL if all required data is present"""
@@ -5822,36 +5774,8 @@ def start_flask():
         logger.info("flask_app not ready yet — serving dynamic dispatcher (gui_app until main.py loads)")
         _serving_app = gui_app
     try:
-        # Add CORS preflight handler for all routes
-        # Use _serving_app (gui_app when flask_app is None, flask_app when ready)
-        @_serving_app.before_request
-        def handle_preflight():
-            if request.method == "OPTIONS":
-                response = jsonify({"status": "ok"})
-                origin = request.headers.get('Origin')
-
-                # Allow requests from hevolve domains and localhost
-                allowed_origins = [
-                    'https://hevolve.ai',
-                    'https://www.hevolve.ai',
-                    'https://hevolve.hertzai.com',
-                    'https://www.hevolve.hertzai.com'
-                ]
-
-                if origin and (origin in allowed_origins or
-                              'localhost' in origin or
-                              '127.0.0.1' in origin):
-                    response.headers['Access-Control-Allow-Origin'] = origin
-                else:
-                    response.headers['Access-Control-Allow-Origin'] = '*'
-
-                response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-                response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
-                response.headers['Access-Control-Allow-Credentials'] = 'true'
-                response.headers['Access-Control-Max-Age'] = '3600'
-
-                return response
-
+        # The routes below go on _serving_app: gui_app while flask_app is
+        # None, flask_app once main.py has loaded.
         # Add hide to tray endpoint
         @_serving_app.route('/hide_to_tray', methods=['GET', 'OPTIONS'])
         def hide_to_tray_endpoint():

@@ -810,7 +810,7 @@ def test_a_post_with_no_login_never_replaces_the_signed_in_account(
         posted['access_token'] = token
     reply = _post_to_set_storage(posted)
     assert reply['success'] is False
-    # Any origin can read this reply (CORS *), so it names no account.
+    # hevolve.ai's page can read this reply, so it names no account.
     assert '10170' not in json.dumps(reply) and '10202' not in json.dumps(reply)
     assert _record(fake_home).read_text(encoding='utf-8') == before
     _store, login_of = users_table
@@ -865,7 +865,7 @@ def test_the_site_never_changes_a_signed_in_desktop(
     before = _record(fake_home).read_text(encoding='utf-8')
     reply = _post_to_set_storage(posted, origin=SITE)
     assert reply['success'] is False
-    # Any web page can read this reply, so it names no account.
+    # The site's page can read this reply, so it names no account.
     assert '10077' not in json.dumps(reply) and '10202' not in json.dumps(reply)
     assert _record(fake_home).read_text(encoding='utf-8') == before
     _store, login_of = users_table

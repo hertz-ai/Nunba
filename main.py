@@ -993,6 +993,9 @@ def after_request(response):
         response.headers['Access-Control-Allow-Origin'] = origin
         response.headers['Access-Control-Allow-Credentials'] = 'true'
     # If origin doesn't match, don't set Access-Control-Allow-Origin at all
+    # The header differs by page, so a copy a browser kept for one page is
+    # not the answer for another.
+    response.vary.add('Origin')
 
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'

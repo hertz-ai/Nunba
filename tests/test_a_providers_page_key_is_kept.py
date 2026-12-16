@@ -352,11 +352,11 @@ LOOKALIKE = 'http://localhost.evil.example'
 
 @pytest.mark.parametrize('method', ['post', 'delete'])
 def test_a_page_on_a_lookalike_origin_cannot_change_a_key(page, clean_auth_env, method):
-    """The app's CORS reflects any origin containing 'localhost' (task #272),
-    so a page on http://localhost.evil.example passes the preflight and its
-    JSON request reaches the route from 127.0.0.1, where the local check
-    alone admits it.  The Origin check (require_local_or_token_csrf_safe)
-    refuses it."""
+    """A page on http://localhost.evil.example sends from 127.0.0.1, where the
+    local check alone admits it.  The app's preflight refuses that page
+    (test_only_our_pages_read_the_desktop.py), and so does the route by
+    itself: its Origin check (require_local_or_token_csrf_safe) takes no
+    look-alike."""
     assert page.set_key('openrouter', DUMMY).status_code == 200
     kwargs = {'headers': {'Origin': LOOKALIKE}}
     if method == 'post':
