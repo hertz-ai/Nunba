@@ -83,7 +83,7 @@ function chatPage(open, chat) {
   });
   // A pick from the page's agent list (the All Agents overlay and the sidebar call this).
   p.pick = (agent) => run(`${SWITCHER}\nreturn handleButtonClick;`, {
-    ...p.base(), stopLiveAvatar: noop, setIsOpen: noop, agentPath, agentKey,
+    ...p.base(), stopLiveAvatar: noop, setUploadedImage: noop, setIsOpen: noop, agentPath, agentKey,
     navigate: (url) => { p.urls.push(url); },
   })(agent);
   // The full agent read that the URL's new agentData starts: the agent it restores.

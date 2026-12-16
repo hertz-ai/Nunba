@@ -29,7 +29,7 @@ import { WAMP_LOCAL_URL, WAMP_CLOUD_URL, SOCIAL_API_URL } from '../config/apiBas
 import { selectPdf, selectImage } from '../utils/attachmentUpload';
 import { isLocalBackendHost, localWampUrl } from '../utils/backendHost';
 import { rememberServerPromptId } from '../utils/promptId';
-import { CHAT_BUBBLE_PRIORITY, CHAT_ACTION_THINKING, CHAT_ACTION_STATUS, isOtherTurnEnvelope, repeatsShownMessage } from '../constants/chatBubble';
+import { CHAT_BUBBLE_PRIORITY, CHAT_ACTION_THINKING, CHAT_ACTION_STATUS, isOtherTurnEnvelope, repeatsShownMessage, pictureOf } from '../constants/chatBubble';
 import {animateScroll as scrollLibrary} from 'react-scroll';
 
 import autobahn from 'autobahn';
@@ -1207,6 +1207,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
         const contData = contResult || {};
         const contText = contData.text || contData.response;
+        setUploadedImage((shown) => pictureOf(contData) || shown);
 
         if (contText) {
           const contMessage = {
@@ -1285,6 +1286,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   });
                   const execData = execResult || {};
                   const execText = execData.text || execData.response;
+                  setUploadedImage((shown) => pictureOf(execData) || shown);
                   if (execText) {
                     // A REUSE turn of the new agent: its newest send is
                     // often this reply (repeatsShownMessage, as in handleSend).
@@ -3267,6 +3269,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         setThinkingStartTime(null);
       }
 
+      // Read here, before the branches below that return: words with no voice
+      // link left before their picture was read, so it never showed.
+      setUploadedImage((shown) => pictureOf(parsed) || shown);
+
       if (isTextMode) {
         if (extractedText) {
           const assistantMessage = {
@@ -3295,10 +3301,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           });
           setLoading(false);
           setIsRequestInFlight(false);
-        }
-
-        if (parsed.page_image_url) {
-          setUploadedImage(parsed.page_image_url);
         }
         return;
       }
@@ -3426,10 +3428,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         setIsPlayingResponse(true);
         setLoading(false);
         setIsRequestInFlight(false);
-      }
-
-      if (parsed.page_image_url) {
-        setUploadedImage(parsed.page_image_url);
       }
     } catch (err) {
       // Not the end of the turn either (see parse_failed above).
@@ -4099,6 +4097,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setCurrentAgent(chat);
     logger.log('hello');
     if (chat && agentKey(chat) !== agentKey(currentAgent)) {
+      // The last agent's picture closes with its chat (#19); the next agent's own push or
+      // reply brings its own (pictureOf).
+      setUploadedImage(null);
       // for save messsage
       if (currentAgent?.prompt_id && messages.length > 0) {
         logger.log(
@@ -5791,6 +5792,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // Local backend returns 'text' field, not 'response'
             // Skip assistant message when a card already consumed the text
             const responseText = resultData.text || resultData.response;
+            // Shown whether or not the words get a row of their own below.
+            setUploadedImage((shown) => pictureOf(resultData) || shown);
             const cardConsumedText = !!(resultData.llm_setup_card || (resultData.agentic_plan && resultData.agent_status === 'Plan Mode'));
             // no_content: the reply is pushed to this window later, as on the
             // cloud path, so the turn stays open for it (awaitPushedReply).
@@ -6053,6 +6056,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       setIsRequestInFlight(false);
       const resultData = result?.data || result || {};
       const responseText = resultData.text || resultData.response;
+      setUploadedImage((shown) => pictureOf(resultData) || shown);
       if (responseText) {
         // A plan run of a matched agent is a REUSE turn: its newest send is
         // often this reply (repeatsShownMessage, as in handleSend).
@@ -6927,26 +6931,28 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                         )}
                       </div>
                       )}
-
-                      <PdfViewer
-                        uploadedImage={uploadedImage}
-                        uploadedPdf={uploadedPdf}
-                        currentPage={currentPage}
-                        numPages={numPages}
-                        scale={scale}
-                        onDocumentLoadSuccess={onDocumentLoadSuccess}
-                        onPrevPage={prevPage}
-                        onNextPage={nextPage}
-                        onClose={() => {
-                          setUploadedImage(null);
-                          setUploadedPdf(null);
-                        }}
-                        onImgError={handleImgError}
-                      />
                     </div>
                   )}
                 </>
               )}
+
+              {/* In every display mode: Text Mode gives a picture or a PDF this whole column
+                  too, and drew nothing in it. */}
+              <PdfViewer
+                uploadedImage={uploadedImage}
+                uploadedPdf={uploadedPdf}
+                currentPage={currentPage}
+                numPages={numPages}
+                scale={scale}
+                onDocumentLoadSuccess={onDocumentLoadSuccess}
+                onPrevPage={prevPage}
+                onNextPage={nextPage}
+                onClose={() => {
+                  setUploadedImage(null);
+                  setUploadedPdf(null);
+                }}
+                onImgError={handleImgError}
+              />
 
               {codeContent && (
                 <div className="mt-4 bg-black p-4 rounded-lg shadow-md">

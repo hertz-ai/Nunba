@@ -48,7 +48,7 @@ function cutAfter(anchor, start, end) {
 // handleSend's /chat reply (its `if` closed here), and the chat.new mirror.
 const TEXT_MODE = cut('      if (isTextMode) {', '      const hasText = !!extractedText;');
 const TEXT_ONLY = cut('      if (hasText && !hasAudio) {', '      if (hasAudio) {');
-const WITH_AUDIO = cut('      if (hasAudio) {', '      if (parsed.page_image_url) {');
+const WITH_AUDIO = cut('      if (hasAudio) {', '    } catch (err) {');
 const REPLY = `${cut('if (!cardConsumedText && !replyPushed && responseText) {',
   '} else if (!cardConsumedText && !replyPushed && !resultData.kept) {')}}`;
 // The whole of what handleSend does with a /chat answer's words: the reply

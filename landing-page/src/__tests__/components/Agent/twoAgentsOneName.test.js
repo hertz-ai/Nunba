@@ -285,6 +285,7 @@ function chatPage(open) {
     // Demopage's live talking face (utils/liveAvatar): switching agents ends the last
     // agent's live reply with its chat (handleButtonClick, d7f66e18).
     stopLiveAvatar: jest.fn(),
+    setUploadedImage: () => {},
   };
   page.stopLiveAvatar = scope.stopLiveAvatar;
   page.run = (code, extra = {}) => {
