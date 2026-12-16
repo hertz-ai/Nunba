@@ -23,6 +23,7 @@ even a failed one), any llama-server binary on the box (another product's
 included), or an AI server already running (Ollama, which the person had
 just passed over for the bundled install).
 """
+import json
 import sys
 
 import pytest
@@ -207,6 +208,29 @@ def test_a_failed_model_download_is_a_failed_install(new_box):
 
     assert ok is False
     assert message
+
+
+def test_a_failed_download_keeps_the_ai_server_the_person_had_saved(new_box):
+    """Audit F4 of 9dfb52a2 (avatar-lowvram, 16 Dec): the install cleared the
+    saved Ollama before the model download, so a failed download left the
+    person with neither their own server nor the bundled model.  The saved
+    server is replaced only once the bundled model is on disk, in memory and
+    in the saved file."""
+    wizard, record, config, _chosen, _shown = new_box
+    saved = {'name': 'Ollama', 'base_url': 'http://127.0.0.1:11434',
+             'completions': 'http://127.0.0.1:11434/api/generate', 'type': 'ollama'}
+    config.config['external_llm_endpoint'] = dict(saved)
+    config.config['use_external_llm'] = True
+    config.mark_first_run_complete()
+    record['download_ok'] = False
+
+    ok, _message = wizard.install_llama()
+
+    assert ok is False
+    on_disk = json.loads(config.config_file.read_text(encoding='utf-8'))
+    for kept in (config.config, on_disk):
+        assert kept.get('use_external_llm') is True, kept
+        assert kept.get('external_llm_endpoint') == saved, kept
 
 
 def test_the_setup_progress_reaches_the_wizard(new_box):

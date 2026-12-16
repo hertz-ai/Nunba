@@ -4967,9 +4967,6 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
             logger.info("GPU acceleration disabled (binary is CPU-only)")
             config.config["use_gpu"] = False
 
-        # Clear any external LLM settings since we're using local
-        config.config["use_external_llm"] = False
-        config.config.pop("external_llm_endpoint", None)
         config._save_config()
 
         # Download default model
@@ -4977,21 +4974,26 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
 
         if installer.is_model_downloaded(preset):
             logger.info(f"Model already downloaded: {preset.display_name}")
-            config.mark_first_run_complete()
-            return True
-
-        def download_progress(downloaded_mb, total_mb, status):
-            logger.info(status)
-            if progress_callback:
-                progress_callback(status)
-
-        if installer.download_model(preset, download_progress):
-            logger.info(f"Model downloaded successfully: {preset.display_name}")
-            config.mark_first_run_complete()
-            return True
         else:
-            logger.error("Failed to download model")
-            return False
+            def download_progress(downloaded_mb, total_mb, status):
+                logger.info(status)
+                if progress_callback:
+                    progress_callback(status)
+
+            if not installer.download_model(preset, download_progress):
+                # The person's saved outside AI server (Ollama, an external
+                # endpoint) stays as it was: it is replaced only once the
+                # bundled model is on disk (audit F4 of 9dfb52a2).
+                logger.error("Failed to download model")
+                return False
+            logger.info(f"Model downloaded successfully: {preset.display_name}")
+
+        # The bundled model is on disk: local AI from now on, so any saved
+        # outside server goes.
+        config.config["use_external_llm"] = False
+        config.config.pop("external_llm_endpoint", None)
+        config.mark_first_run_complete()
+        return True
 
     # No AI available (user skipped setup and no external endpoints found)
     return False
