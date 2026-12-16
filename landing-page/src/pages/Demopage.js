@@ -977,17 +977,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // playPushedTts is a []-deps callback, so it reads the toggle through this
   // ref; the state value it would capture is the one from mount.
   const ttsEnabledRef = useRef(ttsEnabled);
-  const [ttsVoice, setTtsVoice] = useState(() => {
-    return localStorage.getItem('tts_voice') || 'en_US-amy-medium';
-  });
   const [ttsSpeed, setTtsSpeed] = useState(() => {
     const stored = localStorage.getItem('tts_speed');
     return stored ? parseFloat(stored) : 1.0;
   });
 
-  // Initialize TTS hook
+  // Initialize TTS hook.  No voice is named (#305): nobody picks one on this
+  // page, and the stored 'tts_voice' only ever held the page's own invented
+  // Piper default, which Kokoro refused; the server picks the active voice.
   const tts = useTTS({
-    voiceId: ttsVoice,
     speed: ttsSpeed,
     onError: (error) => console.error('TTS Error:', error),
   });
@@ -1157,9 +1155,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // Persist TTS settings to localStorage
   useEffect(() => {
     localStorage.setItem('tts_enabled', ttsEnabled.toString());
-    localStorage.setItem('tts_voice', ttsVoice);
     localStorage.setItem('tts_speed', ttsSpeed.toString());
-  }, [ttsEnabled, ttsVoice, ttsSpeed]);
+  }, [ttsEnabled, ttsSpeed]);
 
   // ── Autonomous agent creation auto-continuation loop ──
   useEffect(() => {
