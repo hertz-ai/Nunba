@@ -107,7 +107,14 @@ class TestTTSAPI:
         resp = client.get('/tts/voices')
         assert resp.status_code in (200, 500)
 
-    def test_tts_synthesize(self, client):
+    def test_tts_synthesize(self, client, monkeypatch):
+        # The route answers; no voice speaks.  Left real, synthesize_text
+        # walked the fallback ladder, which on macOS CI started real
+        # cosyvoice, mms_tts and chatterbox workers, and their self-heal
+        # pip-installed torch into the runner's ~/.nunba/site-packages.
+        import routes.chatbot_routes as cr
+        monkeypatch.setattr(cr, 'synthesize_text', lambda *a, **k: None,
+                            raising=False)
         resp = client.post('/tts/synthesize',
                           json={'text': 'hello world', 'language': 'en'},
                           content_type='application/json')
