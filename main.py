@@ -5181,7 +5181,11 @@ def sse_event_stream():
     """Local SSE endpoint — fallback transport for flat/desktop topology.
 
     Frontend connects here only when the Crossbar worker reports disconnected.
-    Requires a valid JWT token as ``?token=`` query parameter.
+    ``?token=`` names the person.  With none that resolves, ``?user_id=`` is
+    taken at its word from this machine only.  The desktop answers on its
+    network address too, and from there naming a person was enough to read
+    their chat as it happened (measured 2026-12-16 on the installed build,
+    no sign-in: 27 of 27 events of a test account's turn).
     """
     # Arg NAMES only: ?token= is a bearer credential, and logging the dict
     # wrote it in plaintext (seen 2026-09-25 in the Nunba logs).
@@ -5192,8 +5196,9 @@ def sse_event_stream():
 
     token = flask_request.args.get('token', '').strip()
 
-    # Bundled/local mode: allow SSE without JWT (same machine, no auth needed for TTS push)
-    _is_local = bool(os.environ.get('NUNBA_BUNDLED') or getattr(sys, 'frozen', False))
+    # Same machine, no auth needed for TTS push.  Asked of the caller, not of
+    # the build: NUNBA_BUNDLED is set on every run (top of this file).
+    _is_local = _is_local_request()
     if not token and not _is_local:
         return _jsonify({"error": "Missing token query parameter"}), 401
 
@@ -5209,7 +5214,6 @@ def sse_event_stream():
         except Exception:
             if not _is_local:
                 return _jsonify({"error": "Invalid or expired token"}), 401
-    uid_from_token = bool(uid)
     if not uid:
         uid = flask_request.args.get('user_id', 'guest') if _is_local else None
     if not uid:
@@ -5218,12 +5222,7 @@ def sse_event_stream():
     client_queue = _queue.Queue(maxsize=50)
     entry = (client_queue, time.time())
     # Read here: the generator runs outside the request context.
-    # Replay hands back up to a minute of a user's PAST frames, so it needs
-    # more than the bundled-mode user_id claim: a resolved token, or this
-    # machine.  An unauthenticated LAN host claiming ?user_id= still gets the
-    # live stream (pre-existing), never the history (review of b07e025f).
-    may_replay = uid_from_token or _is_local_request()
-    since = flask_request.args.get('since', '').strip() if may_replay else ''
+    since = flask_request.args.get('since', '').strip()
 
     def generate():
         # Register INSIDE the generator, inside the try, so the add and
