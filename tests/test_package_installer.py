@@ -635,14 +635,19 @@ class TestInstallCudaTorch:
              patch.object(pi, '_run_pip', return_value=(True, 'ok')), \
              patch.object(pi, '_invalidate_import_cache', create=True), \
              patch.object(pi, 'get_embed_site_packages', return_value=None), \
+             patch.object(pi, '_activate_installed_torch') as activate, \
              self._shared_build_choice():
             # get_embed_site_packages is None: a faked successful install must
             # not delete torch/ and torchaudio/ from the repo's real python-embed
             # (install_gpu_torch removes them after a real GPU install).
+            # _activate_installed_torch is faked for the same reason: run, it
+            # drops every torch module from sys.modules and re-imports this
+            # process's real torch (see test_cuda_torch_d_drive_fallback).
             cb = MagicMock()
             ok, msg = pi.install_gpu_torch(progress_cb=cb)
             assert ok is True
             assert cb.call_count >= 1
+            activate.assert_called_once_with(cb)
 
     def test_pip_failure(self):
         vm_mod = types.ModuleType('integrations.service_tools.vram_manager')
