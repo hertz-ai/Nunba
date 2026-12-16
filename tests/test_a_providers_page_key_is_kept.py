@@ -315,22 +315,28 @@ def test_a_cross_origin_page_cannot_replace_a_key(page, clean_auth_env):
     assert os.environ.get('OPENROUTER_API_KEY') == DUMMY
 
 
+@pytest.mark.parametrize('allowed, status', [(False, 403), (True, 401)])
 @pytest.mark.parametrize('method', ['delete', 'post'])
-def test_a_lan_device_with_a_guest_token_cannot_change_a_key(page, clean_auth_env, method):
-    """Any LAN device gets a guest JWT from /api/social/auth/guest-register,
-    and HARTOS's gate admits it; with no guard on the route it removed the
-    owner's Hugging Face token for good."""
+def test_a_lan_device_with_a_guest_token_cannot_change_a_key(
+        page, clean_auth_env, monkeypatch, method, allowed, status):
+    """Any LAN device gets a guest JWT from /api/social/auth/guest-register;
+    with no guard on the route it removed the owner's Hugging Face token for
+    good.  Since HARTOS #52 the gate refuses a sign-in from another machine
+    whose account the desktop's owner never allowed (403); one they allowed,
+    acting as itself, passes the gate and meets the route's guard (401)."""
     social_auth = pytest.importorskip('integrations.social.auth')
     from hartos.ai_key_vault import HF_TOKEN_KEY, hf_token
+    monkeypatch.setattr(social_auth, 'account_allowed_on_this_desktop',
+                        lambda account: allowed)
     assert page.set_key('huggingface', DUMMY).status_code == 200
     token = social_auth.generate_jwt('visitor-1', 'visitor-1')
     url = '/api/admin/providers/huggingface/api-key'
     kwargs = {'environ_overrides': LAN,
               'headers': {'Authorization': f'Bearer {token}'}}
     if method == 'post':
-        kwargs['json'] = {'api_key': 'forged-dummy-key'}
+        kwargs['json'] = {'api_key': 'forged-dummy-key', 'user_id': 'visitor-1'}
     resp = getattr(page.client, method)(url, **kwargs)
-    assert resp.status_code == 401
+    assert resp.status_code == status, resp.get_data(as_text=True)
     assert _stored(HF_TOKEN_KEY) == DUMMY
     assert hf_token() == DUMMY
 
