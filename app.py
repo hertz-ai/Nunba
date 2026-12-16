@@ -4236,10 +4236,11 @@ if getattr(args, 'setup_ai', False):
                 # Force install (don't re-scan for endpoints)
                 success, results = installer.install_all(skip_endpoint_scan=True)
 
-            # Clear external LLM setting since we installed bundled
+            # The saved AI server choice is the setup's to change: it moves to
+            # local AI only once the bundled model is on disk
+            # (llama_config.initialize_llama_on_first_run), so a failed
+            # download keeps the person's own server (rv_e0d8 F1).
             config = LlamaConfig()
-            config.config["use_external_llm"] = False
-            config.config.pop("external_llm_endpoint", None)
             config.mark_first_run_complete()
             config._save_config()
 

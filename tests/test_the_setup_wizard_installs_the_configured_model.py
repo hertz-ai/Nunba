@@ -23,8 +23,11 @@ even a failed one), any llama-server binary on the box (another product's
 included), or an AI server already running (Ollama, which the person had
 just passed over for the bundled install).
 """
+import ast
 import json
+import logging
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -249,3 +252,73 @@ def test_an_error_inside_the_setup_is_a_failed_install_not_a_crash(new_box):
 
     assert ok is False
     assert 'disk full' in message, message
+
+
+APP = Path(__file__).resolve().parent.parent / 'app.py'
+OLLAMA = {'name': 'Ollama', 'base_url': 'http://127.0.0.1:11434',
+          'completions': 'http://127.0.0.1:11434/api/generate', 'type': 'ollama'}
+
+
+def _wizard_install_bundled_branch():
+    """The body of app.py's --setup-ai ``install_bundled`` branch: what runs
+    after the person picks "Install bundled AI" in the wizard.  It is
+    module-level code inside the wizard's window block, so it is lifted out
+    with ast and run, as test_caption_boot_after_main.py runs main.py's boot
+    block."""
+    tree = ast.parse(APP.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                and [getattr(c, 'value', None) for c in node.test.comparators]
+                == ['install_bundled']):
+            return ast.Module(body=node.body, type_ignores=[])
+    raise AssertionError('app.py has no install_bundled branch')
+
+
+def _the_wizards_install(new_box, tmp_config_dir, monkeypatch, *, speech_ok=True):
+    """Run that branch the way the wizard does: nothing installed in the
+    overlay, so it runs install_all itself, and its LlamaConfig() reads the
+    saved file afresh.  The person saved Ollama in an earlier setup.  Stood in
+    beyond new_box: the speech install (pip and downloads, not under test)."""
+    _wizard, record, config, _chosen, _shown = new_box
+    config.config['external_llm_endpoint'] = dict(OLLAMA)
+    config.config['use_external_llm'] = True
+    config.mark_first_run_complete()
+    monkeypatch.setattr(ai.AIInstaller, 'install_tts',
+                        lambda self, *_a, **_k: (speech_ok, 'speech stood in'))
+    saved_config = type(config)
+    namespace = {'user_choice': {'action': 'install_bundled'},
+                 '_setup_logger': logging.getLogger('test.setup_ai'),
+                 'LlamaConfig': lambda: saved_config(config_dir=tmp_config_dir)}
+    exec(compile(_wizard_install_bundled_branch(), str(APP), 'exec'), namespace)
+    return record, json.loads(config.config_file.read_text(encoding='utf-8'))
+
+
+def test_the_wizards_install_keeps_the_saved_ai_server_when_the_download_fails(
+        new_box, tmp_config_dir, monkeypatch):
+    """rv_e0d8 F1 of e0d8737a: the setup now keeps the saved server when the
+    model download fails, but app.py's install_bundled branch cleared it again
+    after install_all, whatever install_all returned.  So the wizard's own
+    "Install bundled AI" still left the person with neither their Ollama nor
+    the bundled model."""
+    new_box[1]['download_ok'] = False
+
+    record, on_disk = _the_wizards_install(new_box, tmp_config_dir, monkeypatch)
+
+    assert len(record['fetched']) == 1, record
+    assert on_disk.get('use_external_llm') is True, on_disk
+    assert on_disk.get('external_llm_endpoint') == OLLAMA, on_disk
+
+
+@pytest.mark.parametrize('speech_ok', [True, False])
+def test_the_wizards_install_moves_to_the_bundled_model_once_it_is_on_disk(
+        new_box, tmp_config_dir, monkeypatch, speech_ok):
+    """The model downloaded: the saved server goes and setup is finished,
+    whether or not the speech install also worked.  The AI server choice
+    follows the model, not install_all's overall answer."""
+    record, on_disk = _the_wizards_install(
+        new_box, tmp_config_dir, monkeypatch, speech_ok=speech_ok)
+
+    assert len(record['fetched']) == 1, record
+    assert on_disk.get('use_external_llm') is False, on_disk
+    assert 'external_llm_endpoint' not in on_disk, on_disk
+    assert on_disk.get('first_run') is False, on_disk

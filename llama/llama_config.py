@@ -4843,9 +4843,10 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
     Args:
         progress_callback: Optional callback for progress updates
         force_install: The person's own "Install bundled AI" (only with their
-            consent).  Skips every check above, installs llama.cpp, clears a
-            saved AI server choice, and downloads the configured model
-            (MODEL_PRESETS[selected_model_index]) unless it is already on disk.
+            consent).  Skips every check above, installs llama.cpp, downloads
+            the configured model (MODEL_PRESETS[selected_model_index]) unless
+            it is already on disk, and only then clears a saved AI server
+            choice; a failed install keeps it.
 
     Returns:
         True if AI is available, False otherwise
