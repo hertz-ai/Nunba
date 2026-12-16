@@ -226,16 +226,16 @@ def require_local_or_token_for_sign_in(f):
     or out there, or a caller with the local token.
 
     HARTOS's gate lets another machine through with a credential it
-    verifies: on a personal desktop (HARTOS #52) only the owner's sign-in,
-    an account the owner allowed a phone as, or that phone's own token; on
-    a multi-user node any sign-in.  None of them is a reason to hand it
-    this machine's sign-in.  A LAN device's guest JWT from the exempt
-    /api/social/auth/guest-register passed as 'jwt', read the owner's login
-    back and posted itself as the desktop owner (review rv_aedb, measured,
-    before #52): now the gate refuses it (403) unless the owner allowed
-    that account, and then it gets require_local_or_token's 401 here.  A
-    phone the owner allowed is told why
-    instead, with 403 (review rv_6546: a phone allowed as B posted
+    verifies: the API key when one is set, the token of a phone the owner
+    allowed, or a sign-in, which on a personal desktop (HARTOS #52) must
+    be the owner's or an account the owner allowed a phone as.  None of
+    them is a reason to hand it this machine's sign-in.  A LAN device's
+    guest JWT from the exempt /api/social/auth/guest-register passed as
+    'jwt', read the owner's login back and posted itself as the desktop
+    owner (review rv_aedb, measured, before #52): now the gate refuses it
+    (403) unless the owner allowed that account, and then it gets
+    require_local_or_token's 401 here.  A phone the owner allowed is told
+    why instead, with 403 (review rv_6546: a phone allowed as B posted
     {user_id: B, access_token: ''} and signed owner A out); it keeps its own
     sign-in on the phone.
     """
