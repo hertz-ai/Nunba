@@ -1592,7 +1592,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             const merged = (a) => {
               const row = held(listed(a));
               if (!(a._isSynced && (a.updated_at || '') > (listed(a).updated_at || ''))) return {...a, ...row};
-              return row.fillers ? {...row, ...a, fillers: row.fillers} : {...row, ...a};
+              // Its empty values erase nothing: /agents/sync stamps every record as updated now and
+              // stores image_url '', so each card kept the stock picture (#315, owner 17 Dec).
+              return {...a, ...row, ...held(a), ...(row.fillers ? {fillers: row.fillers} : {})};
             };
             setAllAgents((prev) => [
               ...prev.map((a) => (listed(a) ? merged(a) : a)),
