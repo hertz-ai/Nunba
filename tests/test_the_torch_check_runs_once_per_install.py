@@ -38,6 +38,7 @@ def machine(tmp_path, monkeypatch):
     (site / 'torch' / 'version.py').write_text("__version__ = '2.6.0'\n")
     for name in ('torch_cpu.dll', 'cudnn64_9.dll'):
         (lib / name).write_bytes(b'one')
+    (site / 'torch' / '_C.cp312-win_amd64.pyd').write_bytes(b'one')
     (system / 'nvcuda.dll').write_bytes(b'driver one')
 
     monkeypatch.setattr(sys, 'executable', str(app_dir / 'Nunba.exe'))
@@ -78,7 +79,8 @@ def test_the_next_start_with_the_same_torch_runs_no_child(machine):
     assert machine.start() == (0, True)
 
 
-@pytest.mark.parametrize('changed', ['torch_cpu.dll', 'cudnn64_9.dll', 'a new file'])
+@pytest.mark.parametrize('changed', ['torch_cpu.dll', 'cudnn64_9.dll', 'a new file',
+                                     '../_C.cp312-win_amd64.pyd'])
 def test_any_changed_file_of_torch_runs_the_child_again(machine, changed):
     machine.start()
     (machine.lib / changed).write_bytes(b'another build')
@@ -155,6 +157,6 @@ def test_a_helper_that_breaks_leaves_the_start_as_it_was_and_says_why(machine):
     assert any('no resolver' in t for t in machine.traces)
 
 
-def test_the_installer_ships_the_helper():
+def test_source_guard_the_installer_ships_the_helper():
     setup = (Path(__file__).resolve().parents[1] / 'scripts' / 'setup_freeze_nunba.py').read_text(encoding='utf-8')
     assert '"desktop.torch_check"' in setup

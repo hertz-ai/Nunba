@@ -7,8 +7,9 @@ passed on 143 of 143 starts and took 5.1 s of a 28.6 s start (medians).
 
 A pass holds for the files it was given for, and only while nothing has gone wrong since:
   * ``stamp`` covers every file a torch import loads: all of torch/lib (the loader opens each
-    DLL there, so a swapped cudnn counts as much as torch_cpu), torch/version.py, the Visual
-    C++ runtime and the NVIDIA driver's nvcuda.dll in the system folder, and this build's id;
+    DLL there, so a swapped cudnn counts as much as torch_cpu), the native files beside it in
+    torch/ (_C), torch/version.py, the Visual C++ runtime and the NVIDIA driver's nvcuda.dll in
+    the system folder, and this build's id;
   * ``take_pass`` removes the pass before the caller imports torch, and the caller gives it
     back with ``remember_pass`` once that import returned.  A start that dies in between
     leaves no pass, so the next one runs the child.
@@ -36,7 +37,7 @@ def _pass_path() -> Path:
 
 
 def _system_dir() -> str:
-    return os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
+    return os.path.join(os.environ['SystemRoot'], 'System32')
 
 
 def _file_mark(path: str) -> list:
@@ -51,7 +52,8 @@ def _file_mark(path: str) -> list:
 def stamp() -> str | None:
     """The torch THIS process would import, as text to compare; None when it cannot be told.
 
-    Only file times and sizes are read: about 65 stats, and no torch code runs.
+    Only file times and sizes are read: about 65 stats, and no torch code runs.  An installed
+    app has BUILD_INFO.txt; one without it would ask git here (build_identity).
     """
     spec = importlib.util.find_spec('torch')
     if spec is None or not spec.origin:
@@ -59,12 +61,13 @@ def stamp() -> str | None:
     root = os.path.dirname(spec.origin)
     lib = os.path.join(root, 'lib')
     names = sorted(os.listdir(lib))
+    beside = sorted(n for n in os.listdir(root) if n.endswith(('.pyd', '.dll')))
     if not names:
         return None
     from desktop.boot_record import build_identity
     return json.dumps({
         'build': build_identity(),
-        'files': [_file_mark(os.path.join(root, 'version.py'))]
+        'files': [_file_mark(os.path.join(root, n)) for n in ['version.py'] + beside]
         + [_file_mark(os.path.join(lib, n)) for n in names]
         + [_file_mark(os.path.join(_system_dir(), n)) for n in _SYSTEM_FILES],
     }, sort_keys=True)

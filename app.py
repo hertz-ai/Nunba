@@ -1593,6 +1593,8 @@ if getattr(sys, 'frozen', False):
     # broken DLL in-process. Subprocess crash → exit code != 0 → safe fallback.
     # A torch that loaded at an earlier start is not tested again while its
     # files are the same (desktop.torch_check; #318: 5.1 s of a 28.6 s start).
+    # tests/test_the_torch_check_runs_once_per_install.py runs this block, cut
+    # from the next line to where the stub is installed.
     _torch_safe = False
     _torch_mark = None
     try:
