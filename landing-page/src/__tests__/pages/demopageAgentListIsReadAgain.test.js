@@ -129,7 +129,7 @@ describe('#230: the open page reads its agent list again', () => {
     expect(got.current.name).toBe('Bedtime Stories');
   });
 
-  // #315 (owner's screenshot, 17 Dec 13:05, build #53): every card in All Agents showed the stock
+  // #315 (owner's screenshot, 17 Dec 13:05, build #54): every card in All Agents showed the stock
   // picture.  The first list after a start can carry no portrait (the server waits 2 s for them),
   // GET /agents/sync stamps every record as updated now, and all 57 stored records hold image_url
   // ''; so each of the person's own agents was "newer" and its empty picture won every re-read.

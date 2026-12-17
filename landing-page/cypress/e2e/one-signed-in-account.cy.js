@@ -148,7 +148,7 @@ describe('#254 one signed-in account on every page', () => {
   });
 });
 
-// #315 (owner's screenshot, 17 Dec, build #53): every card in All Agents showed the stock picture.
+// #315 (owner's screenshot, 17 Dec, build #54): every card in All Agents showed the stock picture.
 // The first list after a start came without portraits, GET /agents/sync stamps each stored record
 // as updated now with image_url '', and that empty value won over the picture the re-read brought.
 describe('#315 an agent of the account shows its own picture in All Agents', () => {
