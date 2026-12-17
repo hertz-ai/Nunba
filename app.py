@@ -1591,13 +1591,29 @@ if getattr(sys, 'frozen', False):
     # Fix: test torch import in a subprocess (python-embed/python.exe) first.
     # If the subprocess crashes, we apply the stub without ever loading the
     # broken DLL in-process. Subprocess crash → exit code != 0 → safe fallback.
+    # A torch that loaded at an earlier start is not tested again while its
+    # files are the same (desktop.torch_check; #318: 5.1 s of a 28.6 s start).
     _torch_safe = False
+    _torch_mark = None
     try:
         _torch_test_exe = os.path.join(
             os.path.dirname(os.path.abspath(sys.executable)),
             'python-embed', 'python.exe'
         )
-        if os.path.isfile(_torch_test_exe):
+        if os.path.isfile(_torch_test_exe) and not _HERMETIC_GATE:
+            try:
+                from desktop.torch_check import stamp as _torch_stamp
+                from desktop.torch_check import take_pass as _torch_take_pass
+                _torch_mark = _torch_stamp()
+                _torch_safe = _torch_take_pass(_torch_mark)
+                if _torch_safe:
+                    _trace("torch subprocess not needed: these torch files loaded before")
+            except Exception as _mark_e:
+                _torch_safe = False
+                _trace(f"torch check memory unusable, testing as before: {_mark_e!r}")
+        if _torch_safe:
+            pass
+        elif os.path.isfile(_torch_test_exe):
             import subprocess as _sub_torch
             _torch_env = os.environ.copy()
             # Ensure user site-packages (CUDA torch) is discoverable — except in
@@ -1669,6 +1685,12 @@ if getattr(sys, 'frozen', False):
                 except Exception as _spec_exc:
                     _trace(f"torch.__spec__ patch failed: {_spec_exc}")
             del _torch_real
+            if _torch_mark:
+                try:
+                    from desktop.torch_check import remember_pass as _torch_remember
+                    _torch_remember(_torch_mark)
+                except Exception as _mark_e:
+                    _trace(f"torch check not remembered: {_mark_e!r}")
         except (ImportError, ModuleNotFoundError) as _torch_ie:
             # A failed in-process import is NOT "torch absent".  CPython
             # removes sys.modules['torch'] on the way out but KEEPS every

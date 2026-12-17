@@ -577,6 +577,10 @@ build_exe_options = {
         "desktop.companion_open_ask",  # The companion's Open on an agent's
                           # question (design_1125 A): a function-local
                           # import in app.py, which the tracer misses.
+        "desktop.torch_check",  # Lets a start skip the torch test its files
+                          # already passed (#318): a function-local import
+                          # in app.py, which the tracer misses.  A miss
+                          # here would test at every start, as before.
         "desktop.boot_record",  # One durable line per boot decision.  Every
                           # import of it is function-local (inside app.py's
                           # companion block, on BOTH the success and the
