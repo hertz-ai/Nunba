@@ -530,7 +530,8 @@ def test_build_39s_boot_warms_one_gpu_voice_not_one_per_budgeted_language(boot, 
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_365,
                      measured=BUILD_39_MEASURED)
     _no_warmup_failure(caplog)
-    # The first 'en' is the person's language set before the llama-server wait.
+    # The person's 'en' is warmed in its newest place, spoken last; nothing is
+    # set before the llama-server wait (#310; rv_7866 N2).
     assert engine.set_to == ['ta', 'hi', 'en'], engine.set_to
     assert [(lang, voice) for lang, voice, _t in engine.said] == [
         ('ta', 'mms_tts'), ('hi', 'dvitts_nano'), ('en', 'piper')], engine.said

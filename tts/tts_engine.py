@@ -4244,8 +4244,9 @@ class TTSEngine:
 
     def _holds_language(self, language: str) -> bool:
         """Whether set_language(``language``) changes nothing: it is the language
-        set and a voice is up.  The engine starts holding the desktop's language
-        with no voice up, so that language's first call still starts one (#310).
+        set and a voice is active.  The engine starts holding the desktop's
+        language with no voice active, so that language's first call still
+        starts one (#310).
         The one test set_language and main.py's warm-up ask (conf_1217 F-N1)."""
         return language == self._language and self._active_backend != BACKEND_NONE
 
@@ -4280,15 +4281,16 @@ class TTSEngine:
         # #242: a voice still loading is let go when the language chosen needs
         # another GPU voice, as _switch_backend lets go the voices it unloads for
         # one (its pin yields to no pressure), with _switch_backend's own test,
-        # _books_gpu_room (rv_daf4 F1).  For Piper
+        # _switch_unloads (rv_daf4 F1; rv_7866 N1), the loading voice taken as
+        # the active one.  For Piper
         # and a voice on audio.cpp it stays kept: the load still ends and the
         # voice stays up, as for a Tamil reply's English words.  The voice
         # chosen is pinned even when it is the active one already.
         loading = getattr(self, '_pending_backend', None)
         self._pin_active_tts_backend(
             new_backend,
-            unloaded=[loading] if (loading and loading != new_backend and
-                                   self._books_gpu_room(new_backend)) else ())
+            unloaded=[loading] if (loading and self._switch_unloads(
+                new_backend, loading, loading)) else ())
         if new_backend != self._active_backend:
             if new_backend in self._backends:
                 # Already loaded — switch immediately
