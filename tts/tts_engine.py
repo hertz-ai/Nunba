@@ -4888,12 +4888,15 @@ class TTSEngine:
                 # part's words are spoken (_speak_unsung_words) and its making
                 # goes on for nobody.  Live 2026-12-18: a singer on the CPU
                 # that never finished held one sentence 219 s, 120 of them here.
-                # Each status read gets only the time that was left when the
-                # loop chose to look (rv_sing F1): the first job after a singer
-                # start answers no read until AceStep has loaded its models,
-                # and the read's own 30 s held a 15 s part 32 s.  A read cut
-                # short answers 'unreachable', an 'error', so the part ends as
-                # it does at the deadline.
+                # Each status read gets at most the time that was left when the
+                # loop chose to look (rv_sing F1), and never more than a read's
+                # own limit in HARTOS (rv_sing2 R1): the first job after a
+                # singer start answers no read until AceStep has loaded its
+                # models, and the read's own 30 s held a 15 s part 32 s.  A read
+                # cut short answers 'unreachable', an 'error', so the part ends
+                # as it does at the deadline.  The last look, one 2 s step past
+                # the deadline, counts only when the singer answers within the
+                # time that was left before that step (rv_sing2 N1).
                 # Not bounded here: the submit before this loop.  A sung part's
                 # start and submit wait HARTOS SING_START_WAIT_S; a <music>
                 # part has no words, so it still waits the whole singer start

@@ -216,6 +216,9 @@ class _Singer:
         return self.now[0] - 1_000_000.0
 
     def _poll(self, task_id, timeout=30):
+        # The real read never waits longer than its own limit, whatever time the caller has
+        # (media_agent.STATUS_READ_TIMEOUT_S, rv_sing2 R1).
+        timeout = min(timeout, 30)
         self.polls += 1
         self.now[0] += min(max(self.loaded_at - self.now[0], 0), timeout)
         if self.now[0] < self.loaded_at:
@@ -289,10 +292,27 @@ def test_a_singer_loading_its_models_holds_a_part_no_longer_than_it_takes_to_pla
     assert out and os.path.isfile(out)
 
 
+def test_a_long_part_on_a_loading_singer_holds_no_longer_than_one_read(
+        engine, monkeypatch, tmp_path):
+    """rv_sing2 R1.  A part longer than one status read (the tag's cap is 120 s): before F1 its
+    first read on a loading singer gave up at 30 s and the part ended at 32 s; F1 handed that
+    read all 120 s and the reply waited 122.4 s.  A read stays a read: the part ends at its
+    first failed read, as it did."""
+    singer = _Singer(monkeypatch, loading_s=600)
+    del engine._synth_sing_segment
+    out = _say(engine, 'Listen. <sing duration="120">Twinkle twinkle little star</sing>', tmp_path)
+    assert singer.waited() <= 30 + POLL_STEP_S, (
+        f"a singer loading its models held a 120 s part {singer.waited():.0f} s")
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star'], (
+        'the words are spoken, once')
+    assert out and os.path.isfile(out)
+
+
 @pytest.mark.parametrize('done_after', [3, 8])
 def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path, done_after):
     """The other side: a part made inside the time it takes to play is sung, not spoken.  Poll 8
-    of a 15 s part is the loop's last look, one step past its deadline: it still counts."""
+    of a 15 s part is the loop's last look, one step past its deadline: it counts when the singer
+    answers within the time that was left before that look's 2 s sleep (here at once)."""
     singer = _Singer(monkeypatch, done_after=done_after)
     del engine._synth_sing_segment
     out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
