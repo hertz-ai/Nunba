@@ -1160,7 +1160,7 @@ const VOICE_SPEECH_CARD = {
   title: 'Proactive Voice & Speech Guidance',
   description:
     'Lets the servicing layer and AI agents speak aloud to provide proactive guidance, ' +
-    'spoken answers, and audio narration. Off by default under Privacy by Design. ' +
+    'spoken answers, and audio narration. On unless you switch it off. ' +
     'Revoking mutes all voice output immediately, switching to quiet text-only mode.',
   enableLabel: allowAllLabel('voice_speech'),
   disableLabel: 'Mute AI voice output (Text Only)',

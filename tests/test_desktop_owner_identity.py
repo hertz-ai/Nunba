@@ -810,7 +810,7 @@ def test_a_post_with_no_login_never_replaces_the_signed_in_account(
         posted['access_token'] = token
     reply = _post_to_set_storage(posted)
     assert reply['success'] is False
-    # Any origin can read this reply (CORS *), so it names no account.
+    # hevolve.ai's page can read this reply, so it names no account.
     assert '10170' not in json.dumps(reply) and '10202' not in json.dumps(reply)
     assert _record(fake_home).read_text(encoding='utf-8') == before
     _store, login_of = users_table
@@ -865,7 +865,7 @@ def test_the_site_never_changes_a_signed_in_desktop(
     before = _record(fake_home).read_text(encoding='utf-8')
     reply = _post_to_set_storage(posted, origin=SITE)
     assert reply['success'] is False
-    # Any web page can read this reply, so it names no account.
+    # The site's page can read this reply, so it names no account.
     assert '10077' not in json.dumps(reply) and '10202' not in json.dumps(reply)
     assert _record(fake_home).read_text(encoding='utf-8') == before
     _store, login_of = users_table
@@ -1015,17 +1015,24 @@ def test_the_desktops_own_page_keeps_its_hart_reset_and_account_switch(
     assert _get_storage('access_token') == {'success': True, 'data': LOGIN_C}
 
 
+@pytest.mark.parametrize('allowed, status, error', [
+    (False, 403, 'account_not_allowed'),
+    (True, 401, 'Unauthorized'),
+])
 def test_through_hartos_gate_a_lan_guest_jwt_is_refused_and_the_page_is_not(
         fake_home, gi, clean_owner_env, users_table, plain_address_rule,
-        monkeypatch):
+        monkeypatch, allowed, status, error):
     """The hop the reviewer measured: HARTOS's real API gate
     (security.middleware.install_api_gate, as on a bundled desktop) in front
     of app.py's two routes with the guards app.py puts on them.  The gate's
     JWT check (integrations.social.auth.decode_jwt) answers the fake guest
-    token with guest-register's claims, so the gate lets it through as
-    'jwt' as it did the real one, and what refuses it is the route's guard
-    (its 401, not the gate's).  The page, from 127.0.0.1 with no
-    credential, reads back, signs out and signs in."""
+    token with guest-register's claims.  Since HARTOS #52 the gate lets a
+    sign-in from another machine in only for the owner or an account they
+    allowed on a phone (auth.account_allowed_on_this_desktop): a guest
+    nobody allowed gets the gate's 403, and one the owner allowed passes the
+    gate and meets the route's guard (its 401, as every sign-in did before
+    #52).  Neither reads or changes the login.  The page, from 127.0.0.1
+    with no credential, reads back, signs out and signs in."""
     import sys
     from types import SimpleNamespace
 
@@ -1044,8 +1051,12 @@ def test_through_hartos_gate_a_lan_guest_jwt_is_refused_and_the_page_is_not(
         admitted.append(bool(claims))
         return claims
     monkeypatch.setitem(sys.modules, 'integrations.social.auth',
-                        SimpleNamespace(decode_jwt=decode_jwt,
-                                        log_refused_credential=lambda **kw: None))
+                        SimpleNamespace(
+                            decode_jwt=decode_jwt,
+                            log_refused_credential=lambda **kw: None,
+                            device_token_user=lambda claims: claims.get('user_id'),
+                            account_allowed_on_this_desktop=(
+                                lambda account: allowed)))
     app = flask.Flask('desktop')
     for name, rule, methods in (
             ('set_storage', '/api/storage/set', ['POST']),
@@ -1065,10 +1076,10 @@ def test_through_hartos_gate_a_lan_guest_jwt_is_refused_and_the_page_is_not(
                       environ_base=lan, headers=guest)
     write = client.post('/api/storage/set', json={'user_id': '99999'},
                         environ_base=lan, headers=guest)
-    assert admitted == [True, True], 'the gate did not let the guest JWT by'
+    assert admitted == [True, True], 'the gate did not read the guest JWT'
     for reply in (read, write):
-        assert reply.status_code == 401, reply.get_data(as_text=True)
-        assert reply.get_json()['error'] == 'Unauthorized'
+        assert reply.status_code == status, reply.get_data(as_text=True)
+        assert reply.get_json()['error'] == error
         assert LOGIN_A not in reply.get_data(as_text=True)
     assert _record(fake_home).read_text(encoding='utf-8') == before
     assert os.environ[OWNER_ENV] == '10202'
