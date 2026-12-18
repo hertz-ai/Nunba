@@ -148,10 +148,14 @@ jobs:
         # reader needs soundfile), test_the_diarize_route_asks_the_speech_worker.py
         # (its fixture imports websockets) and two tests in
         # test_build_lock_release.py (psutil, as scripts/build.py uses it).
+        #
+        # waitress, from requirements.txt the same way: app.py's start_flask
+        # serves on it, and test_only_our_pages_read_the_desktop.py builds the
+        # desktop with that function.
         shell: bash
         run: |
           python -m pip install pytest pytest-html pytest-timeout pyyaml flask flask-cors requests PyJWT numpy==1.26.4
-          python -m pip install $(grep -E '^(pillow|sqlalchemy|cryptography|json-repair|huggingface_hub|opencv-python|beautifulsoup4|redis|soundfile|websockets)==' requirements.txt | sort -u)
+          python -m pip install $(grep -E '^(pillow|sqlalchemy|cryptography|json-repair|huggingface_hub|opencv-python|beautifulsoup4|redis|soundfile|websockets|waitress)==' requirements.txt | sort -u)
           python -m pip install $(grep -E '^psutil==' requirements-lock.txt)
 
       # Install HARTOS (hart-backend) so `from core.*` / `from

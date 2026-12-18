@@ -981,11 +981,16 @@ describe('Every game is driven to completion', () => {
         // a game stops. Match 3 was ending at ~104s against a clock it needed
         // 120s to run out, and Movie Trivia at ~76s despite completing on
         // three earlier runs — both were hitting a 60-round cap, not failing.
+        // Rounds run quicker than 140 allowed for: on build #52 (16 Dec) Pong
+        // used its 140 rounds in 115 s, so the cap stopped it 15 s inside its
+        // 130 s budget (its retry then completed in 95 s). 190 rounds outlast
+        // 130 s unless a round averages under 0.684 s, and every round played
+        // waits at least 700 ms, so the clock decides.
         const maxRounds = g.id === 'checkers' ? 1200
           : g.kind === 'board' ? 250
           : g.id === 'match3' ? 220
           : g.kind === 'word' ? 160
-          : 140;
+          : 190;
         let chain = cy.wrap(false, { log: false });
         for (let n = 0; n < maxRounds; n++) {
           chain = chain.then((done) => (done ? true : round(n)));

@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import {closeTypedMarks} from './TypeWriterSubtitle';
+import ErrorBoundary from '../../components/shared/ErrorBoundary';
 import {logger} from '../../utils/logger';
 
 import Markdown from 'markdown-to-jsx';
@@ -10,6 +11,7 @@ import React, {useState, useRef, useEffect, useMemo} from 'react';
 // (ChatMessageList ASSISTANT_MD_OPTS), never in the app window.
 const PREVIEW_MD_OPTS = {
   forceInline: true,
+  disableParsingRawHTML: true, // tags show as text, as in a reply (owner 18 Dec: "escape")
   overrides: {a: {props: {target: '_blank', rel: 'noopener noreferrer', className: 'underline'}}},
 };
 
@@ -290,7 +292,7 @@ const ThinkingProcessContainer = ({
                 className="block mt-1 max-w-full truncate animate-fade-in"
               >
                 <span className="text-xs font-mono bg-gradient-to-r from-gray-400 via-gray-800 to-gray-400 bg-[length:200%_100%] bg-clip-text text-transparent animate-shimmer">
-                  <Markdown options={PREVIEW_MD_OPTS}>{currentPreview}</Markdown>
+                  <ErrorBoundary variant="silent" fallback={<span>{currentPreview}</span>}><Markdown options={PREVIEW_MD_OPTS}>{currentPreview}</Markdown></ErrorBoundary>
                 </span>
               </span>
             )}
