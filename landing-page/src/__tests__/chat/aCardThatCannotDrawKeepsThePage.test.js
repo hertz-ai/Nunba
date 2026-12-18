@@ -80,6 +80,23 @@ describe('a card that cannot draw', () => {
     expect(container.textContent).toContain('after the card');
   });
 
+  // rv_d1df F1: a caught error belongs to the message, not to its place in the list.  Rows are keyed by their
+  // place (plan-card-<index>), so when the broken card above is deleted (or older rows load above it) a healthy
+  // card moves into that place; it must draw as itself, not as the broken card's plain words.
+  it('a healthy card that moves into the place of a broken one draws as itself', () => {
+    const HEALTHY = {...BROKEN_PLAN, content: 'Here is the second plan:',
+      plan: {steps: [{step_num: 1, description: 'Walk to the park'}]}};
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const {rerender} = render(<ChatMessageList {...props} messages={[BROKEN_PLAN, HEALTHY]} />);
+      expect(screen.getByText('Walk to the park')).toBeInTheDocument();
+      rerender(<ChatMessageList {...props} messages={[HEALTHY]} />);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(screen.getByText('Walk to the park')).toBeInTheDocument();
+  });
+
   it('a card that draws is drawn as before', () => {
     render(<ChatMessageList {...props} messages={[{...BROKEN_PLAN,
       plan: {steps: [{step_num: 1, description: 'Find the ball'}]}}]} />);

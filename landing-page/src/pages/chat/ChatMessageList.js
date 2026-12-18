@@ -60,9 +60,11 @@ export const ASSISTANT_MD_OPTS = {
 // Owner 18 Dec: "escape and make em not crash when cant render".  Every row of the chat sits in the shared
 // ErrorBoundary, not only a reply's text (audit 18 Dec: the card rows were left out): a card that cannot draw
 // (a plan step whose description came as an object, a field of the wrong shape) shows the message's own words,
-// and the rows around it and the page stay.  `row` is what the row's branch drew, keyed as before.
+// and the rows around it and the page stay.  `row` is what the row's branch drew, keyed as before.  Rows are
+// keyed by their place (plan-card-<index>), so the boundary is reset by its message (rv_d1df F1): a healthy
+// message that moves into a broken one's place draws as itself.
 const drawSafely = (message, row) => (row ? (
-  <ErrorBoundary key={row.key} variant="silent" fallback={typeof message.content === 'string'
+  <ErrorBoundary key={row.key} resetKey={message} variant="silent" fallback={typeof message.content === 'string'
     ? <div className="whitespace-pre-wrap">{message.content}</div> : null}>
     {row}
   </ErrorBoundary>
