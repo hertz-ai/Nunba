@@ -14,13 +14,14 @@
  * checked is what the page sends (chatApi.chat) and what it stores
  * (localStorage chat_messages_<id> and the /conversation copy).
  */
-const {repeatsShownMessage} = require('../../constants/chatBubble');
+const {pictureOf, repeatsShownMessage} = require('../../constants/chatBubble');
 const chatRetry = require('../../utils/chatRetry');
 const {rememberServerPromptId} = require('../../utils/promptId');
 const {holdsAgentChat, settleLlmSetupCards} = require('../../utils/serverChatHistory');
 
 const fs = require('fs');
 const path = require('path');
+
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
@@ -112,7 +113,7 @@ function page() {
       setMessageQueue: () => {}, setInputMessage: () => {},
       setShowAgentMentionList: () => {}, setRequestId: () => {}, setLoading: () => {},
       setShouldScroll: () => {}, setWaitingText: () => {},
-      setUploadedPdf: () => {}, setUserImage: () => {}, setFileUrl: () => {},
+      setUploadedImage: () => {}, setUploadedPdf: () => {}, setUserImage: () => {}, setFileUrl: () => {},
       setPdfFile: () => {}, setpdfFileUrl: () => {}, setIsModalOpen: () => {},
       setIsRequestInFlight: () => {}, setAllAgents: () => {},
       setAutoContinueFlag: () => {}, setSecretRequest: () => {},
@@ -129,6 +130,7 @@ function page() {
       EMPTY_REPLY_REASON: chatRetry.EMPTY_REPLY_REASON,
       holdsAgentChat,
       settleLlmSetupCards,
+      pictureOf, // a reply's picture (demopageAgentPictureShows)
       repeatsShownMessage, // the reply shows once (demopageReplyShowsOnce)
       rememberServerPromptId,
       updateMessageStatus: () => {},

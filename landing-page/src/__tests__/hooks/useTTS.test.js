@@ -121,7 +121,10 @@ describe('useTTS initialization', () => {
     expect(result.current.isSpeaking).toBe(false);
     expect(result.current.isLoading).toBe(false);
     expect(result.current.error).toBeNull();
-    expect(result.current.currentVoice).toBe('en_US-amy-medium');
+    // #305: no invented voice.  A page line names a voice only when one was
+    // chosen; Piper's 'en_US-amy-medium' sent to Kokoro made audio.cpp answer
+    // 500 and the worker was torn down (installed #52, 15 Dec 11:49:15).
+    expect(result.current.currentVoice).toBeNull();
   });
 
   it('respects custom options', () => {
@@ -229,6 +232,50 @@ describe('speak', () => {
     await act(async () => {
       await result.current.speak('Hello world');
     });
+  });
+
+  // #305: what a line posts to /tts/synthesize when nobody chose a voice, and when one was.
+  const synthBodies = () => global.fetch.mock.calls
+    .filter(([url]) => String(url).endsWith('/synthesize'))
+    .map(([, init]) => JSON.parse(init.body));
+
+  const speakThroughServer = async (options) => {
+    // Answer by URL, not by call order: the mount's own status check and any
+    // other start-up call must not eat the answers meant for this line.
+    global.fetch = jest.fn((url) => {
+      if (String(url).endsWith('/status')) {
+        return Promise.resolve(mockFetchResponse({available: true}));
+      }
+      if (String(url).endsWith('/synthesize')) {
+        return Promise.resolve({
+          ok: true,
+          headers: {get: () => 'audio/wav'},
+          blob: () => Promise.resolve(new Blob(['audio'], {type: 'audio/wav'})),
+        });
+      }
+      return Promise.resolve(mockFetchResponse({}));
+    });
+    const {result} = renderHook(() => useTTS(options));
+    await act(async () => {
+      await result.current.checkStatus();
+    });
+    await act(async () => {
+      await result.current.speak('Hello world');
+    });
+    return synthBodies();
+  };
+
+  it('#305 posts no voice when none was chosen, so the server picks the active engine voice', async () => {
+    const bodies = await speakThroughServer(undefined);
+    expect(bodies.length).toBe(1);
+    expect(bodies[0].text).toBe('Hello world');
+    expect(bodies[0]).not.toHaveProperty('voice_id');
+  });
+
+  it('#305 posts the voice that was chosen', async () => {
+    const bodies = await speakThroughServer({voiceId: 'af_bella'});
+    expect(bodies.length).toBe(1);
+    expect(bodies[0].voice_id).toBe('af_bella');
   });
 });
 

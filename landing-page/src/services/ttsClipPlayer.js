@@ -185,6 +185,14 @@ function runStep(el, step) {
 }
 
 function start(el, url, hooks, turn, now, id = '') {
+  // Every clip starts here, played at once or from the queue, so its start and its end are
+  // logged here: url and request id, never its words.  Owner 2026-12-18, "two audio playing
+  // simultaneously sometime": a queued clip started with no line and no clip logged its end,
+  // so the day's log could not show what was sounding when.  Assigning src below cuts whatever
+  // the element is still playing and its 'ended' never fires: that is logged as replaced, read
+  // from the element itself (isPlaying), so a clip that was paused or refused is not named.
+  if (isPlaying(el)) console.log('[TTS] Clip replaced:', el.src, 'req:', lastClip.id, 'by', url);
+  console.log('[TTS] Clip starts:', url, 'req:', id);
   lastClip = { url, at: now, turn, id };
   remember(played, `${id}\n${url}`, now);
   el.src = url;
@@ -199,11 +207,17 @@ function start(el, url, hooks, turn, now, id = '') {
   const finished = () => {
     el.onended = null;
     el.onerror = null;
+    el.onpause = null;
+    console.log('[TTS] Clip ends:', url, 'req:', id);
     if (hooks.onEnd) hooks.onEnd();
     runNext(el);
   };
   el.onended = finished;
   el.onerror = finished;
+  // A pause from anywhere on the page (a face taking over, the speaker turned off, a barge-in)
+  // gets its line here, so the log tells a paused clip from one still sounding.  A natural end
+  // fires 'pause' too: that one is the "ends" line above.
+  el.onpause = () => { if (!el.ended) console.log('[TTS] Clip paused:', url, 'req:', id); };
   const started = el.play();
   if (started && typeof started.catch === 'function') {
     started.catch((err) => { if (hooks.onError) hooks.onError(err); });
