@@ -4851,7 +4851,7 @@ class TTSEngine:
             pass
 
         try:
-            from integrations.service_tools.media_agent import MEDIA_FAILED_STATUSES, check_media_status, generate_media
+            from integrations.service_tools.media_agent import MEDIA_FAILED_STATUSES, generate_media, read_media_status
             raw = generate_media(
                 context=text, output_modality=modality,
                 input_text=text, duration=duration, style=genre)
@@ -4881,17 +4881,27 @@ class TTSEngine:
             if task_id:
                 import time as _t
 
-                # A part is waited for no longer than it takes to play: this
-                # runs on the reply's one speech worker, and a maker slower
-                # than real time (HARTOS LIVE_RTF, what a live session needs)
-                # holds every reply after it.  Past that a sung part's words
-                # are spoken (_speak_unsung_words) and its making goes on for
-                # nobody.  Live 2026-12-18: a singer on the CPU that never
-                # finished held one sentence 219 s, 120 of them here.
+                # This poll ends within one poll step of the time the part
+                # takes to play: it runs on the reply's one speech worker, and
+                # a maker slower than real time (HARTOS LIVE_RTF, what a live
+                # session needs) holds every reply after it.  Past that a sung
+                # part's words are spoken (_speak_unsung_words) and its making
+                # goes on for nobody.  Live 2026-12-18: a singer on the CPU
+                # that never finished held one sentence 219 s, 120 of them here.
+                # Each status read gets only the time that was left when the
+                # loop chose to look (rv_sing F1): the first job after a singer
+                # start answers no read until AceStep has loaded its models,
+                # and the read's own 30 s held a 15 s part 32 s.  A read cut
+                # short answers 'unreachable', an 'error', so the part ends as
+                # it does at the deadline.
+                # Not bounded here: the submit before this loop.  A sung part's
+                # start and submit wait HARTOS SING_START_WAIT_S; a <music>
+                # part has no words, so it still waits the whole singer start
+                # and a 120 s submit (media_agent _generate_audio_music).
                 from integrations.service_tools.vram_manager import LIVE_RTF
                 wait_s = duration / LIVE_RTF
                 deadline = _t.time() + wait_s
-                while _t.time() < deadline:
+                while (left := deadline - _t.time()) > 0:
                     # Check ledger: paused tasks wait, cancelled tasks abort
                     if ledger_task_id:
                         try:
@@ -4908,7 +4918,7 @@ class TTSEngine:
                         except Exception:
                             pass
                     _t.sleep(2)
-                    poll_raw = check_media_status(task_id)
+                    poll_raw = read_media_status(task_id, timeout=left)
                     poll = _json.loads(poll_raw) if isinstance(poll_raw, str) else poll_raw
                     if poll.get('status') == 'completed':
                         dl_url = (poll.get('url') or poll.get('audio_url')

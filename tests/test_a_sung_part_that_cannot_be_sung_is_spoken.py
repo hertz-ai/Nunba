@@ -174,15 +174,20 @@ POLL_STEP_S = 2  # the loop's own sleep between polls; the wait may end one step
 class _Singer:
     """media_agent as _synth_media_segment sees it.  The submit is queued (the
     real 'pending' answer); each poll answers 'processing' until ``done_after``
-    polls, then the real 'completed' answer with the file's url."""
+    polls, then the real 'completed' answer with the file's url.
+    ``loading_s``: the first job after a singer start.  AceStep loads its models
+    on its own event loop and answers no status read until then, so a read
+    waits until the load ends or its own timeout does, and a read that times
+    out answers in the real one's shape for it (media_agent's except branch)."""
 
-    def __init__(self, monkeypatch, done_after=None):
+    def __init__(self, monkeypatch, done_after=None, loading_s=0):
         import json
         import sys
         import time
         import types
         self.polls, self.done_after = 0, done_after
         self.now = [1_000_000.0]
+        self.loaded_at = self.now[0] + loading_s
         monkeypatch.setattr(time, 'time', lambda: self.now[0])
         monkeypatch.setattr(time, 'sleep', self._sleep)
         mod = types.ModuleType('integrations.service_tools.media_agent')
@@ -191,7 +196,9 @@ class _Singer:
             'status': 'pending', 'output_modality': 'audio_music',
             'task_id': 'acestep_t1', 'poll_tool': 'check_media_status',
             'message': 'Music generation started.', 'model_used': 'acestep'})
-        mod.check_media_status = self._poll
+        # The agent's tool takes only the task id and reads with its own 30 s.
+        mod.check_media_status = lambda task_id: self._poll(task_id)
+        mod.read_media_status = self._poll
         monkeypatch.setitem(sys.modules, 'integrations.service_tools.media_agent', mod)
         # No GPU is asked anything (the segment's compute note reads it).
         from integrations.service_tools.vram_manager import vram_manager
@@ -208,8 +215,14 @@ class _Singer:
     def waited(self):
         return self.now[0] - 1_000_000.0
 
-    def _poll(self, task_id):
+    def _poll(self, task_id, timeout=30):
         self.polls += 1
+        self.now[0] += min(max(self.loaded_at - self.now[0], 0), timeout)
+        if self.now[0] < self.loaded_at:
+            return self._json.dumps({
+                'status': 'error', 'unreachable': True,
+                'error': "HTTPConnectionPool(host='127.0.0.1', port=1): Read timed out. "
+                         f"(read timeout={timeout})"})
         if self.done_after is not None and self.polls >= self.done_after:
             return self._json.dumps({
                 'task_id': task_id, 'status': 'completed', 'progress': 100,
@@ -260,11 +273,29 @@ def test_a_slow_singers_words_are_spoken_once_and_soon(engine, monkeypatch, tmp_
         f"the sung part held the reply {singer.waited():.0f} s")
 
 
-def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path):
-    """The other side: a part made inside the time it takes to play is sung, not spoken."""
-    singer = _Singer(monkeypatch, done_after=3)
+def test_a_singer_loading_its_models_holds_a_part_no_longer_than_it_takes_to_play(
+        engine, monkeypatch, tmp_path):
+    """rv_sing F1.  The first job after a singer start is queued at once, then AceStep loads its
+    models and answers no status read for minutes, so each read waited its own 30 s past the
+    part's deadline.  Probe: a 15 s part held the speech worker 32 s.  Live on build #56: a job
+    accepted at 08:40:01.675 had its words spoken at 08:40:38.243."""
+    singer = _Singer(monkeypatch, loading_s=300)
+    del engine._synth_sing_segment
+    out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
+    assert singer.waited() <= 15 / _live_rtf() + POLL_STEP_S, (
+        f"a singer loading its models held a 15 s part {singer.waited():.0f} s")
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star'], (
+        'the words are spoken, once')
+    assert out and os.path.isfile(out)
+
+
+@pytest.mark.parametrize('done_after', [3, 8])
+def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path, done_after):
+    """The other side: a part made inside the time it takes to play is sung, not spoken.  Poll 8
+    of a 15 s part is the loop's last look, one step past its deadline: it still counts."""
+    singer = _Singer(monkeypatch, done_after=done_after)
     del engine._synth_sing_segment
     out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
     assert [t.strip() for t, _ in engine.spoken] == ['Listen.']
-    assert singer.polls == 3
+    assert singer.polls == done_after
     assert _seconds(out) == pytest.approx(0.5 + 1.5, abs=0.02)
