@@ -4870,29 +4870,44 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
     2. If not configured: scan for endpoints (no downloads without consent)
     3. If endpoint found: auto-configure and use it
     4. If nothing found: return False (AI unavailable)
+    With force_install none of 1-4 runs: it installs llama.cpp and the
+    configured model, as below.
 
     Args:
         progress_callback: Optional callback for progress updates
-        force_install: If True, install llama.cpp (only use with explicit user consent)
+        force_install: The person's own "Install bundled AI" (only with their
+            consent).  Skips every check above, installs llama.cpp, downloads
+            the configured model (MODEL_PRESETS[selected_model_index]) unless
+            it is already on disk, and only then clears a saved AI server
+            choice; a failed install keeps it.
 
     Returns:
         True if AI is available, False otherwise
     """
     config = LlamaConfig()
 
+    # force_install is the person's own "Install bundled AI" (the setup
+    # wizard, desktop/ai_installer.install_llama): it goes straight to the
+    # install below.  None of the four checks before it fetches the model, so
+    # each one answered "available" with no model on disk (rv_3053 F1): setup
+    # marked finished after an earlier failed install, an AI server saved
+    # earlier (the boot scan below saves any it finds), a llama-server another
+    # product put on the box, or a running server the person passed over.
+
     # Check if already configured
-    if not config.is_first_run():
+    if not force_install and not config.is_first_run():
         logger.info("AI already configured, skipping initialization")
         return True
 
     # Check if external endpoint is already configured
-    if config.config.get("use_external_llm") and config.config.get("external_llm_endpoint"):
+    if (not force_install and config.config.get("use_external_llm")
+            and config.config.get("external_llm_endpoint")):
         logger.info("External LLM endpoint configured")
         return True
 
     # Check if local llama is already installed
     installer = LlamaInstaller()
-    _existing_binary = installer.find_llama_server()
+    _existing_binary = None if force_install else installer.find_llama_server()
     if _existing_binary:
         # Nothing to download — but deliberately DO NOT mark_first_run_complete()
         # here.  Finding a binary means "no install needed"; it does not mean the
@@ -4918,15 +4933,17 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
                     "is recorded when a model or endpoint is actually chosen)")
         return True
 
-    logger.info("First run - scanning for AI services...")
+    existing_endpoint = None
+    if not force_install:
+        logger.info("First run - scanning for AI services...")
 
-    if progress_callback:
-        progress_callback("Scanning for AI services...")
+        if progress_callback:
+            progress_callback("Scanning for AI services...")
 
-    # Scan for existing LLM endpoints (no downloads at runtime without consent)
-    existing_endpoint = scan_existing_llm_endpoints()
-    if not existing_endpoint:
-        existing_endpoint = scan_openai_compatible_ports()
+        # Scan for existing LLM endpoints (no downloads at runtime without consent)
+        existing_endpoint = scan_existing_llm_endpoints()
+        if not existing_endpoint:
+            existing_endpoint = scan_openai_compatible_ports()
 
     if existing_endpoint:
         logger.info(f"Found existing LLM endpoint: {existing_endpoint['name']}")
@@ -4954,10 +4971,12 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
         logger.info(f"Auto-configured external LLM: {existing_endpoint['base_url']}")
         return True
 
-    # No existing endpoints found
-    logger.info("No AI services found. AI features will be unavailable.")
-    if progress_callback:
-        progress_callback("No AI services found")
+    # No existing endpoints found (said only when a scan ran: the person's
+    # "Install bundled AI" scans for none)
+    if not force_install:
+        logger.info("No AI services found. AI features will be unavailable.")
+        if progress_callback:
+            progress_callback("No AI services found")
 
     # Only install if explicitly requested (with user consent)
     if force_install:
@@ -4982,9 +5001,6 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
             logger.info("GPU acceleration disabled (binary is CPU-only)")
             config.config["use_gpu"] = False
 
-        # Clear any external LLM settings since we're using local
-        config.config["use_external_llm"] = False
-        config.config.pop("external_llm_endpoint", None)
         config._save_config()
 
         # Download default model
@@ -4992,21 +5008,26 @@ def initialize_llama_on_first_run(progress_callback=None, force_install=False) -
 
         if installer.is_model_downloaded(preset):
             logger.info(f"Model already downloaded: {preset.display_name}")
-            config.mark_first_run_complete()
-            return True
-
-        def download_progress(downloaded_mb, total_mb, status):
-            logger.info(status)
-            if progress_callback:
-                progress_callback(status)
-
-        if installer.download_model(preset, download_progress):
-            logger.info(f"Model downloaded successfully: {preset.display_name}")
-            config.mark_first_run_complete()
-            return True
         else:
-            logger.error("Failed to download model")
-            return False
+            def download_progress(downloaded_mb, total_mb, status):
+                logger.info(status)
+                if progress_callback:
+                    progress_callback(status)
+
+            if not installer.download_model(preset, download_progress):
+                # The person's saved outside AI server (Ollama, an external
+                # endpoint) stays as it was: it is replaced only once the
+                # bundled model is on disk (audit F4 of 9dfb52a2).
+                logger.error("Failed to download model")
+                return False
+            logger.info(f"Model downloaded successfully: {preset.display_name}")
+
+        # The bundled model is on disk: local AI from now on, so any saved
+        # outside server goes.
+        config.config["use_external_llm"] = False
+        config.config.pop("external_llm_endpoint", None)
+        config.mark_first_run_complete()
+        return True
 
     # No AI available (user skipped setup and no external endpoints found)
     return False
