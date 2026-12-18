@@ -2626,7 +2626,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // after the voice, until a reply comes with its face (startFace) or the agent or mode
         // changes (#193; owner 11-30 "play audio visualiser ... until a video frame arrives";
         // Android 1709a76c7 + d3e196d07).  Only the panel: the person's mode stays.
-        setVideoUrl((v) => (v === idleVideoUrlRef.current ? null : v));
+        voiceTakesThePanel();
         typeWithClip(data); // #194: its line types to the end of these words
       },
       onEnd: () => {
@@ -2660,6 +2660,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // sentence brings one stream for all its sentences (#121), and SSE and WAMP bring each twice.
   const replyFacesRef = useRef(new Map());
   const idleVideoUrlRef = useRef(null);
+  // A voice with no face takes the idle clip off the panel, so the voice orb shows and holds (#193).
+  // One rule for both voices: the pushed clip's start (onStart above) and the page's own voice, which
+  // speaks a reply itself when no push connection carries one (audit 18 Dec: that voice left the idle
+  // clip on and no orb showed).  Only the idle clip: a face on the panel stays.
+  const voiceTakesThePanel = useCallback(
+    () => setVideoUrl((v) => (v === idleVideoUrlRef.current ? null : v)), []);
+  useEffect(() => {
+    if (tts.isSpeaking) voiceTakesThePanel();
+  }, [tts.isSpeaking, voiceTakesThePanel]);
   useEffect(() => { idleVideoUrlRef.current = idleVideoUrl; }, [idleVideoUrl]);
   // #194 review: a face reply types with its face, as a heard one types with its clips.  The face
   // layer says where it is (its timeupdate, ``t`` seconds into the reply); the piece it is saying

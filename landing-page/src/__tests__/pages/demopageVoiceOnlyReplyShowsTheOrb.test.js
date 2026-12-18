@@ -73,6 +73,10 @@ function shows(s) {
 
 const PLAYER = `${cut('  const playPushedTts = useCallback((data, {startAt} = {}) => {', '\n  }, []);')}
   }, []);`;
+// The page's one rule for a voice with no face (#193, audit 18 Dec): the pushed clip's start and the
+// page's own voice both call it.
+const TAKES_THE_PANEL = cut('  const voiceTakesThePanel = useCallback(',
+  '\n  useEffect(() => {\n    if (tts.isSpeaking) voiceTakesThePanel();');
 const FACE = `${cut('  const startFace = useCallback((data, stream) => {', '\n  }, [playPushedTts]);')}
   }, [playPushedTts]);`;
 // The face layer's first frame (#229: the idle clip goes back under the face here, not at its start).
@@ -120,6 +124,7 @@ function desktopPanel({mediaMode = 'video', videoUrl = IDLE, idle = IDLE, speake
     setMediaMode: noModeSwitch,
     changeMediaMode: noModeSwitch,
   };
+  scope.voiceTakesThePanel = run(`${TAKES_THE_PANEL}\nreturn voiceTakesThePanel;`, scope);
   const playPushedTts = run(`${PLAYER}\nreturn playPushedTts;`, scope);
   const startFace = run(`${FACE}\nreturn startFace;`, {
     ...scope,
