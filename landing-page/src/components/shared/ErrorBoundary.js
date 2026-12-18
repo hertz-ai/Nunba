@@ -29,6 +29,8 @@ const glass = {
  * - "page"    — full-page fallback with back + retry buttons
  * - "section" — inline card fallback (for wrapping individual sections)
  * - "silent"  — logs error, renders nothing (for non-critical widgets)
+ *
+ * A `fallback` prop, when given, is drawn instead of the variant's own.
  */
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -97,6 +99,11 @@ export default class ErrorBoundary extends React.Component {
   render() {
     if (!this.state.hasError) {
       return this.props.children;
+    }
+
+    // A caller's own stand-in for what failed (a chat message shows its words as plain text).
+    if (this.props.fallback !== undefined) {
+      return this.props.fallback;
     }
 
     const variant = this.props.variant || 'page';

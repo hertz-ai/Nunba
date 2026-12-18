@@ -44,6 +44,8 @@ import pytest  # noqa: E402
 TA1 = 'அர்ஜுன், இங்கே பாரு!'
 EN = 'Look at this robot.'
 TA2 = 'இது ரொம்ப அழகு!'
+HI1 = 'देखो, यह रोबोट है!'
+HI2 = 'यह बहुत सुंदर है!'
 OMNIVOICE = 'omnivoice'  # a catalog engine with no Nunba backend constant
 
 
@@ -136,9 +138,12 @@ def rig(monkeypatch, tmp_path):
     healthy = {mod.BACKEND_INDIC_PARLER: False}
     monkeypatch.setattr(backend_venv, 'is_venv_healthy',
                         lambda b, probe_module=None: healthy.get(b, True))
-    # The registry's VRAM budgets: the GPU engines have one, Piper none.
+    # The registry's VRAM budgets: the GPU engines have one, DviTTS-Nano's is
+    # '' (it runs on the CPU, tts_router's row), Piper none.
     vram_tools = {mod.BACKEND_MMS_TTS: 'tts_mms_tts',
-                  mod.BACKEND_INDIC_PARLER: 'tts_indic_parler'}
+                  mod.BACKEND_INDIC_PARLER: 'tts_indic_parler',
+                  mod.BACKEND_KOKORO: 'tts_kokoro',
+                  mod.BACKEND_DVITTS_NANO: ''}
     monkeypatch.setattr(mod.TTSEngine, '_get_vram_tool_name',
                         classmethod(lambda cls, b: vram_tools.get(b)))
     # Which packages import is kept on the class, for every test in the
@@ -345,6 +350,32 @@ def test_a_tamil_reply_with_an_english_fragment_keeps_one_tamil_worker(rig):
                               (mod.BACKEND_MMS_TTS, TA2, 'ta')]
     assert rig.log.built == [mod.BACKEND_PIPER]
     assert rig.log.unloaded == []
+
+
+def test_a_hindi_reply_with_english_words_unloads_no_voice(rig, monkeypatch):
+    """The DviTTS-Nano twin of the Tamil reply above (live 15 Dec 13:01:04-
+    13:01:43, rv_jvtts): Kokoro speaks English and mms_tts is loaded for Tamil.
+    DviTTS-Nano books no GPU room (its VRAM name is ''), so the switch to it for
+    the Hindi words unloads neither: mms_tts is not unloaded (5.6 s live) and
+    Kokoro is not built again for the English words (11-13 s live).  The fakes
+    unload at once, so the speaking order is the same before the fix; what this
+    pins is the unloads and the second build."""
+    mod = rig.mod
+    # This box has audio.cpp set up for Kokoro and CI has none: Kokoro books
+    # GPU room here, as a voice off audio.cpp does.
+    monkeypatch.setattr(mod, '_speaks_through_audio_cpp', lambda backend: False)
+    rig.ladders['hi'] = [mod.BACKEND_DVITTS_NANO, mod.BACKEND_MMS_TTS]
+    rig.picks['hi'] = mod.BACKEND_DVITTS_NANO
+    rig.picks['en'] = mod.BACKEND_KOKORO
+    eng = rig.start(mod.BACKEND_KOKORO, 'en',
+                    loaded=[mod.BACKEND_KOKORO, mod.BACKEND_MMS_TTS])
+    assert eng.synthesize(f'{HI1} {EN} {HI2}', output_path=rig.out) == rig.out
+    assert rig.log.spoken == [(mod.BACKEND_DVITTS_NANO, HI1, 'hi'),
+                              (mod.BACKEND_KOKORO, EN, 'en'),
+                              (mod.BACKEND_DVITTS_NANO, HI2, 'hi')]
+    assert rig.log.built == [mod.BACKEND_DVITTS_NANO]
+    assert rig.log.unloaded == []
+    assert mod.BACKEND_MMS_TTS in eng._backends
 
 
 # Review of 3ebaee4f (rv_n2, must-fix): a this-line-only hand-off went to
