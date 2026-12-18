@@ -409,6 +409,9 @@ export function useTTS(options = {}) {
         const url = URL.createObjectURL(blob);
         if (audioRef.current) {
           audioRef.current.src = url;
+          // The page's own voice uses the element the pushed clips use, outside the clip
+          // player: its start is logged beside theirs (a blob url, never its words).
+          console.log('[TTS] Page voice starts:', url);
           try {
             await audioRef.current.play();
           } catch (playErr) {
