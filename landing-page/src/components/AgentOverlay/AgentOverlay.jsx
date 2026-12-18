@@ -1567,6 +1567,11 @@ export function OverlayContent({ data, onDismiss, navigate, onAction, onLater, i
       };
       return <NotificationCard data={oauthData} navigate={navigate} onDismiss={onDismiss} />;
     }
+    case 'home_compose':
+    case 'home':
+      // A composed home is for HartHome (handleEvent drops it): nothing to
+      // show here as a layout child either.
+      return null;
     case 'product_card': return <ProductCardOverlay data={data} onAction={onAction} />;
     case 'cart': return <CartOverlay data={data} onAction={onAction} />;
     case 'checkout': return <CheckoutOverlay data={data} onAction={onAction} />;
@@ -2359,10 +2364,10 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
     // one under the type's name with the payload as raw JSON.  An installed
     // app's desktop icon (HARTOS app_installer, for the desktop shell's
     // hartPinIcon) and a composed home (liquid_ui_service.compose_home, for
-    // HartHome) are for other surfaces: nothing on this page draws them, and
-    // the default branch drew them as raw JSON too.
+    // HartHome, as home_compose or home) are for other surfaces: nothing on
+    // this page draws them, and the default branch drew them as raw JSON too.
     if (type === 'agent_contact_request' || type === 'agent_message' ||
-        type === 'app_installed' || type === 'home_compose') return;
+        type === 'app_installed' || type === 'home_compose' || type === 'home') return;
 
     // Navigate type: orchestrate page navigation, don't render overlay
     if (type === 'navigate' && navigate && payload.target) {
