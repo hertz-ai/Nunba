@@ -19,11 +19,12 @@
  * Real: services/ttsClipPlayer with constants/chatBubble.turnIdOf, and the barge-in function cut out
  * of Demopage.js.  Faked: the audio element (src, paused/ended, play, onended).
  */
-import fs from 'fs';
-import path from 'path';
 import {
   playTtsClip, queueForTurn, cutSpeakingTurn, _resetTtsClipPlayer,
 } from '../../services/ttsClipPlayer';
+
+import fs from 'fs';
+import path from 'path';
 
 const TURN = 'msg_1796200000000_ab12cd';
 const SEND = `${TURN}-intermediate-1`; // a message the agent sent during the turn
