@@ -187,21 +187,26 @@ export function clipTurnOf(requestId) {
 /**
  * The speaker state a page starts with, read from storage.
  *
- * Two keys, two meanings: `nunba_speech_consent` is the user's permission to
- * speak at all ('granted' | 'text_only'), and `tts_enabled` is the speaker
- * toggle's current choice inside that permission.  Speech needs both.
+ * The speaker is ON unless the person said off (owner, 15 Dec 2026: "default
+ * is speaker on and not off").  Two keys can carry that "off":
+ * `nunba_speech_consent` 'text_only' (quiet mode chosen) and `tts_enabled`
+ * 'false' (the speaker icon switched off).  Nothing stored is not an "off".
  * Measured 2026-10-21: Demopage seeded the state from the consent alone, so a
  * reload after switching the speaker off turned it back on.
+ * Measured 2026-12-15 (installed build #52): since 79936636 (21 Sep) the
+ * speaker was on only with a stored 'granted'; when the stored settings were
+ * lost (C: at 0 bytes, 12 Dec) the page started muted at every launch, and
+ * the speaker icon's "on" (tts_enabled alone) did not survive a restart.
  *
  * `read(key)` is localStorage.getItem (injected so this stays pure); a read
- * that throws counts as off.
+ * that throws is not a person saying off, so it counts as on.
  */
 export function initialTtsEnabled(read) {
   try {
-    if (read('nunba_speech_consent') !== 'granted') return false;
+    if (read('nunba_speech_consent') === 'text_only') return false;
     return read('tts_enabled') !== 'false';
   } catch (e) {
-    return false;
+    return true;
   }
 }
 
