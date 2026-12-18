@@ -153,3 +153,118 @@ def test_music_that_cannot_be_made_is_still_left_out(engine, tmp_path):
     out = _say(engine, 'Hello there. <music genre="jazz" duration="10">calm</music>', tmp_path)
     assert [t.strip() for t, _ in engine.spoken] == ['Hello there.']
     assert _seconds(out) == pytest.approx(0.5, abs=0.01)
+
+
+# -- a singer slower than real time is not waited for ----------------------
+#
+# Live 2026-12-18, installed build, user 10202 agent 361, 12:42-12:49 IST.  The
+# singer ran on the CPU and never finished a part.  One sung sentence held the
+# one speech worker 219 s (99 s for the submit, then this loop's fixed 120 s)
+# and the next replies started 90, 160, 164 and 44 s late.  The wait now comes
+# from the part itself: no longer than it takes to play (its duration over
+# HARTOS's LIVE_RTF, the speed a live session needs).
+#
+# The real _synth_media_segment, with HARTOS's media_agent stood in at the
+# module boundary in the shapes the real one answers with, and a clock that
+# moves only when the loop sleeps.
+
+POLL_STEP_S = 2  # the loop's own sleep between polls; the wait may end one step past the bound
+
+
+class _Singer:
+    """media_agent as _synth_media_segment sees it.  The submit is queued (the
+    real 'pending' answer); each poll answers 'processing' until ``done_after``
+    polls, then the real 'completed' answer with the file's url."""
+
+    def __init__(self, monkeypatch, done_after=None):
+        import json
+        import sys
+        import time
+        import types
+        self.polls, self.done_after = 0, done_after
+        self.now = [1_000_000.0]
+        monkeypatch.setattr(time, 'time', lambda: self.now[0])
+        monkeypatch.setattr(time, 'sleep', self._sleep)
+        mod = types.ModuleType('integrations.service_tools.media_agent')
+        mod.MEDIA_FAILED_STATUSES = frozenset({'failed', 'error'})
+        mod.generate_media = lambda **_kw: json.dumps({
+            'status': 'pending', 'output_modality': 'audio_music',
+            'task_id': 'acestep_t1', 'poll_tool': 'check_media_status',
+            'message': 'Music generation started.', 'model_used': 'acestep'})
+        mod.check_media_status = self._poll
+        monkeypatch.setitem(sys.modules, 'integrations.service_tools.media_agent', mod)
+        # No GPU is asked anything (the segment's compute note reads it).
+        from integrations.service_tools.vram_manager import vram_manager
+        monkeypatch.setattr(vram_manager, 'detect_gpu',
+                            lambda *a, **k: {'free_gb': 0.0, 'cuda_available': False})
+        # A finished file is fetched over HTTP: the bytes of a real WAV.
+        import requests
+        monkeypatch.setattr(requests, 'get', self._get)
+        self._json = json
+
+    def _sleep(self, seconds=0, *_a, **_k):
+        self.now[0] += seconds
+
+    def waited(self):
+        return self.now[0] - 1_000_000.0
+
+    def _poll(self, task_id):
+        self.polls += 1
+        if self.done_after is not None and self.polls >= self.done_after:
+            return self._json.dumps({
+                'task_id': task_id, 'status': 'completed', 'progress': 100,
+                'results': [{'type': 'audio', 'url': 'http://127.0.0.1:1/song.wav',
+                             'path': 'song.wav'}]})
+        return self._json.dumps({'task_id': task_id, 'status': 'processing', 'progress': 0})
+
+    def _get(self, url, **_kw):
+        import tempfile
+        from types import SimpleNamespace
+        tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+        tmp.close()
+        _tone(tmp.name, 1.5)
+        with open(tmp.name, 'rb') as f:
+            data = f.read()
+        os.unlink(tmp.name)
+        return SimpleNamespace(raise_for_status=lambda: None,
+                               iter_content=lambda chunk_size=65536: [data])
+
+
+def _live_rtf():
+    from integrations.service_tools.vram_manager import LIVE_RTF
+    return LIVE_RTF
+
+
+@pytest.mark.parametrize('duration', [10, 20, 30])
+def test_a_part_is_waited_for_no_longer_than_it_takes_to_play(monkeypatch, tmp_path, duration):
+    singer = _Singer(monkeypatch)
+    from tts.tts_engine import TTSEngine
+    out = TTSEngine._synth_media_segment(
+        None, 'audio_music', 'Singing: la la la', str(tmp_path / 'seg.wav'), duration=duration)
+    assert out is None, 'nothing was sung'
+    assert singer.polls >= 1, 'the singer is still asked how it is doing'
+    assert singer.waited() <= duration / _live_rtf() + POLL_STEP_S, (
+        f"a {duration} s part held the speech worker {singer.waited():.0f} s: a singer slower "
+        f"than real time is not waited for")
+
+
+def test_a_slow_singers_words_are_spoken_once_and_soon(engine, monkeypatch, tmp_path):
+    """Through the reply's own path: the real sing segment over the slow singer,
+    then the words, once (owner 28 Nov: never dropped)."""
+    singer = _Singer(monkeypatch)
+    del engine._synth_sing_segment  # the real one, over the real _synth_media_segment
+    out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star']
+    assert out and os.path.isfile(out)
+    assert singer.waited() <= 15 / _live_rtf() + POLL_STEP_S, (
+        f"the sung part held the reply {singer.waited():.0f} s")
+
+
+def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path):
+    """The other side: a part made inside the time it takes to play is sung, not spoken."""
+    singer = _Singer(monkeypatch, done_after=3)
+    del engine._synth_sing_segment
+    out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.']
+    assert singer.polls == 3
+    assert _seconds(out) == pytest.approx(0.5 + 1.5, abs=0.02)

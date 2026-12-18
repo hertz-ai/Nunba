@@ -926,6 +926,7 @@ class TestTTSEngineSetLanguage:
     def test_set_same_language_noop(self):
         engine = TTSEngine(auto_init=False)
         engine._language = 'en'
+        engine._active_backend = BACKEND_PIPER  # a voice is up; with none, the call starts one (#310)
         with patch.object(engine, '_select_backend_for_language') as mock:
             engine.set_language('en')
         mock.assert_not_called()
