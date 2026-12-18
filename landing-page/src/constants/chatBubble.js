@@ -115,3 +115,15 @@ export function repeatsShownMessage(message, messages) {
     return !(message.msgId && row.msgId);
   });
 }
+
+// The picture an agent's message carries, or '' for none: what the page's
+// viewer shows (Demopage setUploadedImage -> PdfViewer), for a push and for a
+// /chat reply alike.  HARTOS puts a push's first picture on `page_image_url`,
+// the slot a book page uses (core.peer_link.crossbar_publish
+// .publish_agent_message).  A /chat reply carries its files in `media` alone
+// (hart_intelligence_entry._chat_reply), so the same first picture is read
+// from there.
+export function pictureOf(message) {
+  const files = Array.isArray(message?.media) ? message.media : [];
+  return message?.page_image_url || files.find((f) => f?.kind === 'image')?.url || '';
+}
