@@ -993,6 +993,9 @@ def after_request(response):
         response.headers['Access-Control-Allow-Origin'] = origin
         response.headers['Access-Control-Allow-Credentials'] = 'true'
     # If origin doesn't match, don't set Access-Control-Allow-Origin at all
+    # The header differs by page, so a copy a browser kept for one page is
+    # not the answer for another.
+    response.vary.add('Origin')
 
     response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
     response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
@@ -5181,7 +5184,11 @@ def sse_event_stream():
     """Local SSE endpoint — fallback transport for flat/desktop topology.
 
     Frontend connects here only when the Crossbar worker reports disconnected.
-    Requires a valid JWT token as ``?token=`` query parameter.
+    ``?token=`` names the person.  With none that resolves, ``?user_id=`` is
+    taken at its word from this machine only.  The desktop answers on its
+    network address too, and from there naming a person was enough to read
+    their chat as it happened (measured 2026-12-16 on the installed build,
+    no sign-in: 27 of 27 events of a test account's turn).
     """
     # Arg NAMES only: ?token= is a bearer credential, and logging the dict
     # wrote it in plaintext (seen 2026-09-25 in the Nunba logs).
@@ -5192,8 +5199,9 @@ def sse_event_stream():
 
     token = flask_request.args.get('token', '').strip()
 
-    # Bundled/local mode: allow SSE without JWT (same machine, no auth needed for TTS push)
-    _is_local = bool(os.environ.get('NUNBA_BUNDLED') or getattr(sys, 'frozen', False))
+    # Same machine, no auth needed for TTS push.  Asked of the caller, not of
+    # the build: NUNBA_BUNDLED is set on every run (top of this file).
+    _is_local = _is_local_request()
     if not token and not _is_local:
         return _jsonify({"error": "Missing token query parameter"}), 401
 
@@ -5209,7 +5217,6 @@ def sse_event_stream():
         except Exception:
             if not _is_local:
                 return _jsonify({"error": "Invalid or expired token"}), 401
-    uid_from_token = bool(uid)
     if not uid:
         uid = flask_request.args.get('user_id', 'guest') if _is_local else None
     if not uid:
@@ -5218,12 +5225,7 @@ def sse_event_stream():
     client_queue = _queue.Queue(maxsize=50)
     entry = (client_queue, time.time())
     # Read here: the generator runs outside the request context.
-    # Replay hands back up to a minute of a user's PAST frames, so it needs
-    # more than the bundled-mode user_id claim: a resolved token, or this
-    # machine.  An unauthenticated LAN host claiming ?user_id= still gets the
-    # live stream (pre-existing), never the history (review of b07e025f).
-    may_replay = uid_from_token or _is_local_request()
-    since = flask_request.args.get('since', '').strip() if may_replay else ''
+    since = flask_request.args.get('since', '').strip()
 
     def generate():
         # Register INSIDE the generator, inside the try, so the add and
@@ -6902,17 +6904,8 @@ def start_background_services():
             except Exception:
                 pass
 
-            # Trigger language-based engine selection (loads GPU model if CUDA torch available)
-            logging.info(f"TTS warm-up: user prefers '{preferred_lang}', selecting GPU engine...")
-            engine.set_language(preferred_lang)
-
-            # Wait for backend switch to settle:
-            for _wait in range(20):
-                if not getattr(engine, '_pending_backend', None):
-                    break
-                time.sleep(0.5)
-
-            # Pre-load the voices AFTER llama-server is ready.
+            # Pre-load the voices AFTER llama-server is ready: no voice is
+            # chosen before that, for choosing one books its GPU room (#310).
             # Wait for llama-server to finish loading so VRAM settles.
             # Then force each voice's model load via a test synthesis.
             # The _synth_lock serializes with chat threads (no race condition).
@@ -6994,8 +6987,10 @@ def start_background_services():
             # (localStorage active_agent_id); here it is the agent with the
             # newest conversation row (build #39: agent 365 both), and its
             # newest reply's script names the language, as the engine picks a
-            # voice by script.  Only words a voice with a VRAM budget says
-            # count (the switch rule below): a CPU voice is warmed anyway, and
+            # voice by script.  Only words a voice that books GPU room says
+            # count (TTSEngine._books_gpu_room, the switch's own test: English
+            # on audio.cpp outvoted a Tamil word, conf_1215 F-265): a CPU
+            # voice is warmed anyway, and
             # ending the boot on English (Piper) left the GPU voice unkept,
             # stopped 300 s later (rv_voicewarm2 F1; the demo greeting has more
             # Latin letters than Tamil).  Nothing on file: the language spoken
@@ -7019,8 +7014,8 @@ def start_background_services():
                     if _seg.get('type') != 'speech' or not _lg:
                         continue
                     if _lg not in _unloads_others:
-                        _unloads_others[_lg] = engine._get_vram_tool_name(
-                            engine._select_backend_for_language(_lg)) is not None
+                        _unloads_others[_lg] = engine._books_gpu_room(
+                            engine._select_backend_for_language(_lg))
                     if _unloads_others[_lg]:
                         _chars[_lg] = _chars.get(_lg, 0) + len(_seg.get('text') or '')
                 if _chars:
@@ -7032,7 +7027,7 @@ def start_background_services():
             if _can_preload:
                 import tempfile as _tf
 
-                from tts.tts_engine import _runs_on_cpu, _speaks_through_audio_cpp
+                from tts.tts_engine import _runs_on_cpu
                 from tts.verified_synth import _pick_test_phrase
                 _test_path = os.path.join(_tf.gettempdir(), '_nunba_tts_warmup.wav')
                 # One voice with a VRAM budget stays loaded: a switch to one
@@ -7047,26 +7042,53 @@ def start_background_services():
                 # measure (setup's only caller after setup; owner goals #134,
                 # #226; rv_voicewarm2 F2).  The engine's own selector and budget
                 # name a language's voice, as set_language and the switch do,
-                # with the switch's own test: a VRAM tool name that is not None
-                # (DviTTS-Nano's is '', and a switch to it unloads mms_tts), and
-                # not a voice on audio.cpp, which a switch keeps the others
-                # beside (rv_daf4 F2).
+                # with the switch's own test, TTSEngine._books_gpu_room: a VRAM
+                # budget (DviTTS-Nano's '' is none: a switch to it unloads
+                # nothing, rv_jvtts), and not a voice on audio.cpp, which a
+                # switch keeps the others beside (rv_daf4 F2).  The switch to
+                # the kept voice also unloads the voice active then, whatever
+                # its budget (rv_jvtts F2: Hindi's CPU voice warmed, then thrown
+                # away by Tamil's switch); the engine says which voices a switch
+                # unloads (TTSEngine._switch_unloads, conf_1217 F-N1).  Which
+                # voice is active then can be known from the order alone only
+                # when the kept language is second: the first is then the only
+                # one warmed before it, so that language alone is asked about
+                # with its voice active.  The language, not its voice: a later
+                # language the same voice speaks comes after the switch and
+                # stays loaded (rv_jvtts3 F-C).  Not when set_language would
+                # change nothing for the kept language without the first one's
+                # turn (TTSEngine._holds_language; rv_b4a7 N1): that turn is
+                # what switches to the kept voice.
+                # Further down, skips change which voice is active, so none
+                # is skipped on this ground (rv_jvtts2 F-A: English's Piper,
+                # right before Tamil, was skipped while Hindi was active).
                 _voice_of = {_lg: engine._select_backend_for_language(_lg)
                              for _lg in _warm_langs}
                 _may_load = {_v: _gpu_room or _runs_on_cpu(_v) for _v in _voice_of.values()}
-                _kept = next((_voice_of[_lg] for _lg in reversed(_warm_langs)
-                              if engine._get_vram_tool_name(_voice_of[_lg]) is not None
-                              and not _speaks_through_audio_cpp(_voice_of[_lg])
-                              and _may_load[_voice_of[_lg]]), None)
+                _kept_lang = next((_lg for _lg in reversed(_warm_langs)
+                                   if engine._books_gpu_room(_voice_of[_lg])
+                                   and _may_load[_voice_of[_lg]]), None)
+                _kept = _voice_of[_kept_lang] if _kept_lang else None
+                _at = _warm_langs.index(_kept_lang) if _kept_lang else 0
+                _active_then = (_voice_of[_warm_langs[0]]
+                                if _at == 1 and not engine._holds_language(_kept_lang)
+                                else None)
                 for _lang in _warm_langs:
                     _v = _voice_of[_lang]
-                    if (_kept and _v != _kept and engine._get_vram_tool_name(_v) is not None
-                            and not _speaks_through_audio_cpp(_v)
+                    if (_kept and engine._switch_unloads(
+                                _kept, _v, _active_then if _lang == _warm_langs[0] else None)
                             and (not _may_load[_v]
                                  or engine.speech_cost_on_file(_v, _lang, any_device=True))):
                         logging.info(f"TTS warm-up: {_v} ({_lang}) not pre-loaded: one GPU "
                                      f"voice stays loaded, {_kept}; this one is measured "
-                                     f"or has no room")
+                                     f"or has no room, or the switch to {_kept} would "
+                                     f"unload it")
+                        continue
+                    if not _may_load[_v]:
+                        # Before set_language, which books and pins the voice:
+                        # room held for one that is not up (#310).
+                        logging.info(f"TTS warm-up: {_v} ({_lang}) needs "
+                                     f"the GPU — not pre-loaded")
                         continue
                     engine.set_language(_lang)
                     for _wait in range(20):
