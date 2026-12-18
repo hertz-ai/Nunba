@@ -149,6 +149,10 @@ jobs:
         # (its fixture imports websockets) and two tests in
         # test_build_lock_release.py (psutil, as scripts/build.py uses it).
         #
+        # waitress, from requirements.txt the same way: app.py's start_flask
+        # serves on it, and test_only_our_pages_read_the_desktop.py builds the
+        # desktop with that function.
+        #
         # pytz, waitress, pydantic, aiohttp and python-dotenv: with bs4 in,
         # test_agent_pipeline_uat's `import hart_intelligence` got one module
         # further and stopped on each of these in turn (25 errors, "No module

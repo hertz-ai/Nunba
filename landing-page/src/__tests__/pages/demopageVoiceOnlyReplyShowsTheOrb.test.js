@@ -290,6 +290,7 @@ function chatPage(open) {
       messages: [{type: 'user', content: 'hello'}],
       logger: {log: () => {}},
       stopLiveAvatar: () => { p.stops += 1; },
+      setUploadedImage: () => {},
       setVideoUrl,
       setCurrentAgent: (v) => { p.open = v; },
       saveMessagesToStorage: () => {},

@@ -129,6 +129,23 @@ describe('#230: the open page reads its agent list again', () => {
     expect(got.current.name).toBe('Bedtime Stories');
   });
 
+  // #315 (owner's screenshot, 17 Dec 13:05, build #54): every card in All Agents showed the stock
+  // picture.  The first list after a start can carry no portrait (the server waits 2 s for them),
+  // GET /agents/sync stamps every record as updated now, and all 57 stored records hold image_url
+  // ''; so each of the person's own agents was "newer" and its empty picture won every re-read.
+  it('a synced record with no picture takes the picture the re-read brings', () => {
+    const rumi = {prompt_id: 368, name: 'Rumi', image_url: '', teacher_avatar_id: 1000000051,
+      updated_at: '2026-12-17T05:35:00', _isSynced: true, fillers: []};
+    const row = {prompt_id: 368, name: 'Rumi', image_url: '/uploads/avatars/7ec8837e8c38_Rumi.jpg',
+      teacher_avatar_id: 1000000051, fillers: []};
+    const plain = listOnly({prevList: [rumi], prevCurrent: rumi, listed: [row]});
+    expect(plain.list[0].image_url).toBe(row.image_url);
+    expect(plain.current.image_url).toBe(row.image_url);
+    const withClip = listOnly({prevList: [rumi], prevCurrent: rumi, listed: [{...row, fillers: [IDLE]}]});
+    expect(withClip.list[0].image_url).toBe(row.image_url);
+    expect(idleLinkOf(withClip.list[0])).toBe(CLIP);
+  });
+
   it('a failed local read changes nothing', () => {
     const a = {prompt_id: 1, name: 'A'};
     const got = listOnly({prevList: [a], prevCurrent: a, listed: []});
