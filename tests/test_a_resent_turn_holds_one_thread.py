@@ -11,7 +11,9 @@ v07kbv, v70pq8, zt1897, gs4kgc, 12:12-12:17) ran the turn again; an open-mic
 final the agent had judged not for it was judged again and answered.
 
 Now one copy of a running turn waits for it; every later copy is answered at
-once with the hold's kept line, and the run's reply then also goes to the
+once with nothing said, marked kept (owner 2026-12-15: no canned line; it was
+"This conversation is still answering an earlier message. I have this message
+too ..." until then), and the run's reply then also goes to the
 person as the agent's message (core.peer_link.crossbar_publish.publish_agent_
 message), since the page has given up on every earlier copy.  A copy that
 comes after its run answered, within the page's give-up window, gets that
@@ -83,9 +85,13 @@ def _send(app, outcome):
     return t
 
 
-def _text(result):
+def _body(result):
     response, _status = cr._reply_and_status(result)
-    return (response.get_json() or {}).get('text') or ''
+    return response.get_json() or {}
+
+
+def _text(result):
+    return _body(result).get('text') or ''
 
 
 def test_twenty_resends_hold_one_thread_and_the_reply_reaches_the_page(app):
@@ -103,9 +109,14 @@ def test_twenty_resends_hold_one_thread_and_the_reply_reaches_the_page(app):
         answered = [r for r in outcome]
         assert len(answered) >= 19
         for result in answered:
-            assert SEND_AGAIN not in _text(result)
-            assert _text(result).startswith(
-                'This conversation is still answering an earlier message'), _text(result)
+            # Owner 2026-12-15: no canned line.  The copy is answered with
+            # nothing said and marked kept, as HARTOS answers a kept message.
+            body = _body(result)
+            assert not (body.get('text') or body.get('response')), \
+                'the app said a sentence of its own for a copy of a running turn'
+            assert body.get('kept') is True, body
+            assert body.get('request_id') == RID and body.get('success') is True, body
+            assert 'held' not in body, body
         run.release.set()
         first.join(10)
         for c in copies:

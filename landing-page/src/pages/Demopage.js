@@ -29,7 +29,7 @@ import { WAMP_LOCAL_URL, WAMP_CLOUD_URL, SOCIAL_API_URL } from '../config/apiBas
 import { selectPdf, selectImage } from '../utils/attachmentUpload';
 import { isLocalBackendHost, localWampUrl } from '../utils/backendHost';
 import { rememberServerPromptId } from '../utils/promptId';
-import { CHAT_BUBBLE_PRIORITY, CHAT_ACTION_THINKING, CHAT_ACTION_STATUS, isOtherTurnEnvelope, repeatsShownMessage } from '../constants/chatBubble';
+import { CHAT_BUBBLE_PRIORITY, CHAT_ACTION_THINKING, CHAT_ACTION_STATUS, isOtherTurnEnvelope, repeatsShownMessage, pictureOf } from '../constants/chatBubble';
 import {animateScroll as scrollLibrary} from 'react-scroll';
 
 import autobahn from 'autobahn';
@@ -949,38 +949,43 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
   const [showNotification, setShowNotification] = useState(false);
 
-  // ── Proactive Servicing & Speech Consent (Privacy by Design) ──
+  // ── Voice on or quiet (the chip) ──
+  // Voice is on unless the person chose quiet (owner, 15 Dec 2026: "default is
+  // speaker on and not off").  Nothing stored reads as 'granted', the same
+  // answer utils/ttsGuards.initialTtsEnabled gives the speaker, so the chip
+  // and the speaker agree at start.  Until 15 Dec nothing stored read as null
+  // ("not yet asked"), which showed ProactiveConciergeCard; with stored
+  // settings lost (C: at 0 bytes, 12 Dec) that left the page muted at every
+  // launch.  The card's code is left as it was; nothing sets null now.
   const [speechConsent, setSpeechConsent] = useState(() => {
     try {
       const stored = localStorage.getItem('nunba_speech_consent');
       if (stored) return stored; // 'granted' | 'text_only'
       const legacyTts = localStorage.getItem('tts_enabled');
       if (legacyTts === 'false') return 'text_only';
-      return null; // Not yet asked -> show ProactiveConciergeCard on arrival
+      return 'granted';
     } catch (e) {
-      return null;
+      return 'granted';
     }
   });
 
-  // Speech needs the consent ('granted') AND the speaker toggle's saved choice
-  // (utils/ttsGuards.initialTtsEnabled), so switching the speaker off survives
-  // a reload.
+  // The speaker is on unless the person said off: quiet mode, or the speaker
+  // icon switched off (utils/ttsGuards.initialTtsEnabled), so an "off"
+  // survives a reload and a lost record does not mute the page.
   const [ttsEnabled, setTtsEnabled] = useState(() =>
     initialTtsEnabled((key) => localStorage.getItem(key)));
   // playPushedTts is a []-deps callback, so it reads the toggle through this
   // ref; the state value it would capture is the one from mount.
   const ttsEnabledRef = useRef(ttsEnabled);
-  const [ttsVoice, setTtsVoice] = useState(() => {
-    return localStorage.getItem('tts_voice') || 'en_US-amy-medium';
-  });
   const [ttsSpeed, setTtsSpeed] = useState(() => {
     const stored = localStorage.getItem('tts_speed');
     return stored ? parseFloat(stored) : 1.0;
   });
 
-  // Initialize TTS hook
+  // Initialize TTS hook.  No voice is named (#305): nobody picks one on this
+  // page, and the stored 'tts_voice' only ever held the page's own invented
+  // Piper default, which Kokoro refused; the server picks the active voice.
   const tts = useTTS({
-    voiceId: ttsVoice,
     speed: ttsSpeed,
     onError: (error) => console.error('TTS Error:', error),
   });
@@ -1150,9 +1155,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // Persist TTS settings to localStorage
   useEffect(() => {
     localStorage.setItem('tts_enabled', ttsEnabled.toString());
-    localStorage.setItem('tts_voice', ttsVoice);
     localStorage.setItem('tts_speed', ttsSpeed.toString());
-  }, [ttsEnabled, ttsVoice, ttsSpeed]);
+  }, [ttsEnabled, ttsSpeed]);
 
   // ── Autonomous agent creation auto-continuation loop ──
   useEffect(() => {
@@ -1203,6 +1207,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
 
         const contData = contResult || {};
         const contText = contData.text || contData.response;
+        setUploadedImage((shown) => pictureOf(contData) || shown);
 
         if (contText) {
           const contMessage = {
@@ -1281,6 +1286,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                   });
                   const execData = execResult || {};
                   const execText = execData.text || execData.response;
+                  setUploadedImage((shown) => pictureOf(execData) || shown);
                   if (execText) {
                     // A REUSE turn of the new agent: its newest send is
                     // often this reply (repeatsShownMessage, as in handleSend).
@@ -1463,6 +1469,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             `(carrying ${carriedSetup.length} setup card(s))`
           );
           setMessages(carriedSetup);
+          // The last agent's picture closes with its chat, as a pick from the list closes it: the
+          // page stays mounted across a switch the URL makes (#19, rv_fe8a M1).
+          setUploadedImage(null);
 
           setCurrentAgent(matchedAgent);
           const _switchToId = matchedAgent.prompt_id || matchedAgent.id;
@@ -1583,7 +1592,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             const merged = (a) => {
               const row = held(listed(a));
               if (!(a._isSynced && (a.updated_at || '') > (listed(a).updated_at || ''))) return {...a, ...row};
-              return row.fillers ? {...row, ...a, fillers: row.fillers} : {...row, ...a};
+              // Its empty values erase nothing: /agents/sync stamps every record as updated now and
+              // stores image_url '', so each card kept the stock picture (#315, owner 17 Dec).
+              return {...a, ...row, ...held(a), ...(row.fillers ? {fillers: row.fillers} : {})};
             };
             setAllAgents((prev) => [
               ...prev.map((a) => (listed(a) ? merged(a) : a)),
@@ -2403,6 +2414,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             "Let's create a new agent! Tell me about the agent you want to build \u2014 its name, purpose, and what it should be able to do.",
         },
       ]);
+      setUploadedImage(null); // the last agent's picture closes with its chat (#19, rv_fe8a M1)
       setCurrentAgent(newAgent);
       if (newPromptId && /^\d+$/.test(String(newPromptId))) {
         localStorage.setItem('active_agent_id', String(newPromptId));
@@ -3263,6 +3275,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         setThinkingStartTime(null);
       }
 
+      // Read here, before the branches below that return: words with no voice
+      // link left before their picture was read, so it never showed.
+      setUploadedImage((shown) => pictureOf(parsed) || shown);
+
       if (isTextMode) {
         if (extractedText) {
           const assistantMessage = {
@@ -3291,10 +3307,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
           });
           setLoading(false);
           setIsRequestInFlight(false);
-        }
-
-        if (parsed.page_image_url) {
-          setUploadedImage(parsed.page_image_url);
         }
         return;
       }
@@ -3422,10 +3434,6 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         setIsPlayingResponse(true);
         setLoading(false);
         setIsRequestInFlight(false);
-      }
-
-      if (parsed.page_image_url) {
-        setUploadedImage(parsed.page_image_url);
       }
     } catch (err) {
       // Not the end of the turn either (see parse_failed above).
@@ -4095,6 +4103,9 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     setCurrentAgent(chat);
     logger.log('hello');
     if (chat && agentKey(chat) !== agentKey(currentAgent)) {
+      // The last agent's picture closes with its chat (#19); the next agent's own push or
+      // reply brings its own (pictureOf).
+      setUploadedImage(null);
       // for save messsage
       if (currentAgent?.prompt_id && messages.length > 0) {
         logger.log(
@@ -5787,6 +5798,8 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
             // Local backend returns 'text' field, not 'response'
             // Skip assistant message when a card already consumed the text
             const responseText = resultData.text || resultData.response;
+            // Shown whether or not the words get a row of their own below.
+            setUploadedImage((shown) => pictureOf(resultData) || shown);
             const cardConsumedText = !!(resultData.llm_setup_card || (resultData.agentic_plan && resultData.agent_status === 'Plan Mode'));
             // no_content: the reply is pushed to this window later, as on the
             // cloud path, so the turn stays open for it (awaitPushedReply).
@@ -6049,6 +6062,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       setIsRequestInFlight(false);
       const resultData = result?.data || result || {};
       const responseText = resultData.text || resultData.response;
+      setUploadedImage((shown) => pictureOf(resultData) || shown);
       if (responseText) {
         // A plan run of a matched agent is a REUSE turn: its newest send is
         // often this reply (repeatsShownMessage, as in handleSend).
@@ -6923,26 +6937,28 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
                         )}
                       </div>
                       )}
-
-                      <PdfViewer
-                        uploadedImage={uploadedImage}
-                        uploadedPdf={uploadedPdf}
-                        currentPage={currentPage}
-                        numPages={numPages}
-                        scale={scale}
-                        onDocumentLoadSuccess={onDocumentLoadSuccess}
-                        onPrevPage={prevPage}
-                        onNextPage={nextPage}
-                        onClose={() => {
-                          setUploadedImage(null);
-                          setUploadedPdf(null);
-                        }}
-                        onImgError={handleImgError}
-                      />
                     </div>
                   )}
                 </>
               )}
+
+              {/* In every display mode: Text Mode gives a picture or a PDF this whole column
+                  too, and drew nothing in it. */}
+              <PdfViewer
+                uploadedImage={uploadedImage}
+                uploadedPdf={uploadedPdf}
+                currentPage={currentPage}
+                numPages={numPages}
+                scale={scale}
+                onDocumentLoadSuccess={onDocumentLoadSuccess}
+                onPrevPage={prevPage}
+                onNextPage={nextPage}
+                onClose={() => {
+                  setUploadedImage(null);
+                  setUploadedPdf(null);
+                }}
+                onImgError={handleImgError}
+              />
 
               {codeContent && (
                 <div className="mt-4 bg-black p-4 rounded-lg shadow-md">
