@@ -48,6 +48,7 @@ function chatPage({signedIn = true, guest = false} = {}) {
     saveMessagesToStorage: (...a) => { page.saved.push(a); },
     setMessages: (v) => { page.messages = typeof v === 'function' ? v(page.messages) : v; },
     setCurrentAgent: (v) => { page.open = typeof v === 'function' ? v(page.open) : v; },
+    setUploadedImage: () => {}, // the last agent's picture closes with its chat (#19)
     setInputMessage: (v) => { page.input = v; },
     setShowCreateAgentForm: (v) => { page.formShown = v; },
     setAllAgents: () => {},
