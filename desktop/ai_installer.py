@@ -387,10 +387,11 @@ class AIInstaller:
         models folder it knows.  The 0.8B that captions use arrives when the
         caption server first starts, as after any install.
 
-        That setup answers True without installing when this machine's AI
-        setup is already finished, when it finds a llama-server binary (the
-        model then comes from the app's setup on first boot), or when it
-        finds an AI server running, which it sets up instead.
+        With force_install the setup skips its checks for a finished setup,
+        a saved AI server, a llama-server binary and a running AI server: it
+        always installs.  llama.cpp already installed is kept (when it is
+        CPU-only on a GPU box, the GPU build is also fetched into the app's
+        llama.cpp folder), and a model already on disk is not fetched again.
 
         Returns:
             Tuple of (success, message)

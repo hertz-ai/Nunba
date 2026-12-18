@@ -577,6 +577,10 @@ build_exe_options = {
         "desktop.companion_open_ask",  # The companion's Open on an agent's
                           # question (design_1125 A): a function-local
                           # import in app.py, which the tracer misses.
+        "desktop.torch_check",  # Lets a start skip the torch test its files
+                          # already passed (#318): a function-local import
+                          # in app.py, which the tracer misses.  A miss
+                          # here would test at every start, as before.
         "desktop.boot_record",  # One durable line per boot decision.  Every
                           # import of it is function-local (inside app.py's
                           # companion block, on BOTH the success and the
@@ -947,6 +951,14 @@ _optional_packages = [
     # 'chardet.pipeline.binary'"; every page read fell to the plain reader).
     # Listed here, the whole package is copied, as ddgs is.
     "chardet",
+    # rich, the next miss behind chardet: crawl4ai imports rich.layout from
+    # a place the tracer did not follow, so the traced copy in lib/ had 74
+    # of rich's 100 modules and no layout, ahead of the full copy on the
+    # path (installed build #52, 2026-12-15 09:54 IST: "No module named
+    # 'rich.layout'"; every page read still fell to the plain reader).
+    # Listed here, the whole package is copied.  It is the build venv's
+    # rich (14.x, requirements-lock.txt); crawl4ai asks for rich>=13.9.4.
+    "rich",
     # Google auth (Hevolve_Database JWT + OAuth)
     "google.auth",
     "google.oauth2",
