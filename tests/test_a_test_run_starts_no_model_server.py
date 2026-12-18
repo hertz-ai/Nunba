@@ -20,8 +20,9 @@ tests/hermetic_run.install() sets, for the whole process (tests/conftest.py
 calls it at import; a runner that loads no conftest.py calls it itself):
   - an audit hook, on every event through which Python starts a program,
     that refuses every start of llama-server, whichever class, shell or
-    launcher it goes through, and (unless NUNBA_TEST_INSTALLED_APP=1) every
-    start of the installed Nunba and every stop of Nunba by name;
+    launcher it goes through, every pip install into the person's home, and
+    (unless NUNBA_TEST_INSTALLED_APP=1) every start of the installed Nunba and
+    every stop of Nunba by name;
   - the app's own switches that keep main from booting a model;
   - NUNBA_TEST_HOME, a private folder that llama.llama_installer.home_dir
     returns in place of the person's home.
@@ -1003,3 +1004,95 @@ def test_source_guard_llama_asks_for_home_in_one_place():
                 direct.append((source.name, node.lineno, 'os.path.expanduser()'))
 
     assert direct == [], f'llama/ names the home folder itself: {direct}'
+
+
+# ---------------------------------------------------------------------------
+# Nothing pip-installed into the person's home
+# ---------------------------------------------------------------------------
+# CI runs 49358419161, 49737722691 and 49740216792 (macOS): tests that reach
+# tts_engine._synthesize_with_fallback started real cosyvoice, mms_tts and
+# chatterbox_ml workers; each died on a missing package, and HARTOS
+# gpu_worker's self-heal ran `pip install --target ~/.nunba/site-packages`
+# for transformers and chatterbox-tts in the runner's real home (chatterbox-tts
+# 0.1.7 pins torch 2.6.0, which then broke every later `import torch`).  On a
+# person's machine that folder is the installed Nunba's own packages.
+
+_PERSONS_SITE = os.path.join(os.path.expanduser('~'), '.nunba', 'site-packages')
+
+INSTALLS_INTO_THE_HOME = [
+    # gpu_worker._install_async's shape, for a python-embed worker.
+    [sys.executable, '-m', 'pip', 'install', '--no-build-isolation', '--progress-bar', 'off',
+     '--disable-pip-version-check', '--no-warn-script-location',
+     '--target', _PERSONS_SITE, 'transformers'],
+    # tts.package_installer._run_pip's shape.
+    [sys.executable, '-m', 'pip', 'install', '--constraint', 'c.txt',
+     '--target', _PERSONS_SITE, '--no-build-isolation', 'chatterbox-tts'],
+    [sys.executable, '-u', '-m', 'pip', 'install', f'--target={_PERSONS_SITE}', 'x'],
+    [sys.executable, '-m', 'pip', 'install', '-t', _PERSONS_SITE, 'x'],
+    ['pip', 'install', '--target', _PERSONS_SITE, 'x'],
+    ['pip3.12', '--disable-pip-version-check', 'install', '--target', _PERSONS_SITE, 'x'],
+    [sys.executable, '-m', 'pip', 'install', '--user', 'x'],
+    [sys.executable, '-m', 'pip', 'install', '--prefix', os.path.expanduser('~'), 'x'],
+    ['cmd', '/c', 'pip', 'install', '--target', _PERSONS_SITE, 'x'],
+    ['sh', '-c', f'cd /tmp && pip install --target {_PERSONS_SITE} x'],
+]
+if sys.platform == 'win32':
+    # A string with no shell is a command line only on Windows.  On POSIX it is
+    # one program name, which cannot run at all (macOS run 49759067481).
+    INSTALLS_INTO_THE_HOME.append(
+        f'"{sys.executable}" -m pip install --target "{_PERSONS_SITE}" x')
+
+
+@pytest.mark.parametrize('command', INSTALLS_INTO_THE_HOME, ids=lambda c: repr(c)[-70:])
+def test_a_pip_install_into_the_persons_home_never_reaches_the_operating_system(
+        command, handed_to_the_os):
+    refusal = _try_to_start(command)
+
+    assert handed_to_the_os == [], (
+        "a test process handed a pip install into the person's home to the operating system")
+    assert isinstance(refusal, OSError), refusal
+    assert '_run_pip' in str(refusal), 'the refusal must say how a test checks an install'
+
+
+def _installs_elsewhere(tmp_path):
+    return [
+        [sys.executable, '-m', 'pip', 'install', '--target', str(tmp_path / 'site'), 'x'],
+        [sys.executable, '-m', 'pip', 'install', f'--target={tmp_path}', 'x'],
+        [sys.executable, '-m', 'pip', 'install', '--help'],
+        [sys.executable, '-m', 'pip', 'download', '-d', _PERSONS_SITE, 'x'],
+        [sys.executable, '-m', 'pip', 'list', '--path', _PERSONS_SITE],
+        [sys.executable, '-c', f'print("pip install --target {_PERSONS_SITE}")'],
+        ['git', 'log', '--grep', f'pip install --target {_PERSONS_SITE}'],
+    ]
+
+
+@pytest.mark.parametrize('index', range(7))
+def test_every_other_pip_run_starts_as_before(index, tmp_path, handed_to_the_os):
+    """An install into a test's own folder (the temp folder, which on Windows
+    sits inside the person's profile), and pip runs that install nothing."""
+    command = _installs_elsewhere(tmp_path)[index]
+
+    refusal = _try_to_start(command)
+
+    assert refusal is None, command
+    assert len(handed_to_the_os) == 1
+
+
+def test_an_install_through_the_shell_flag_or_os_system_is_refused(handed_to_the_os):
+    refusal = _try_to_start(f'pip install --target "{_PERSONS_SITE}" x', shell=True)
+    assert handed_to_the_os == []
+    assert isinstance(refusal, OSError), refusal
+    with pytest.raises(OSError):
+        sys.audit('os.system', 'pip install --user x')
+
+
+def test_the_home_is_the_one_the_run_started_in(tmp_path, monkeypatch, handed_to_the_os):
+    """A test that points HOME at its own folder installs there as before,
+    and the person's home stays refused."""
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    assert _try_to_start([sys.executable, '-m', 'pip', 'install', '--target',
+                          str(tmp_path / '.nunba' / 'site-packages'), 'x']) is None
+    assert isinstance(_try_to_start(INSTALLS_INTO_THE_HOME[0]), OSError)
+    assert len(handed_to_the_os) == 1

@@ -14,8 +14,9 @@ process:
   - an audit hook, on every event through which Python starts a program
     (subprocess.Popen, _winapi.CreateProcess, os.system, os.startfile,
     os.spawn*, os.posix_spawn, os.exec*), refuses every start of llama-server,
-    and, unless NUNBA_TEST_INSTALLED_APP=1, every start of the installed Nunba
-    and every stop of Nunba by name;
+    every pip install into the person's home (--target, -t, --prefix or
+    --root inside it, or --user), and, unless NUNBA_TEST_INSTALLED_APP=1,
+    every start of the installed Nunba and every stop of Nunba by name;
   - the app's own switches are set so that importing main boots no model
     (HEVOLVE_EAGER_LLM=0, NUNBA_DISABLE_LLAMA_AUTOSTART=1, HEVOLVE_DRAFT_FIRST=0);
   - NUNBA_TEST_HOME names a private folder that llama.llama_installer.home_dir
@@ -34,10 +35,13 @@ pins each part.
 
 What this covers: every llama-server start made by THIS process, every start
 of the installed Nunba and every stop of Nunba by name made by this process,
-and the home lookups of llama/ (config, status files, log, binary and model
-search).  What it does not: other modules that write ~/.nunba, and a start
-made by a child process (a child inherits the variables, so it finds no
-managed binary and does not boot a model on its own, but it has no hook).
+every pip install this process starts into the person's home, and the home
+lookups of llama/ (config, status files, log, binary and model search).  What
+it does not: other modules that write ~/.nunba, a pip install with no
+destination flag (it goes to the interpreter's own site, which may be a voice
+venv under the person's Documents), and a start made by a child process (a
+child inherits the variables, so it finds no managed binary and does not boot
+a model on its own, but it has no hook).
 
 Standard library only, so importing this module starts nothing.
 """
@@ -217,6 +221,75 @@ class InstalledAppNotAsked(OSError):
     """A test tried to start or stop the installed Nunba without the switch."""
 
 
+class InstallIntoTheHomeRefused(OSError):
+    """A test tried to pip-install into the person's home."""
+
+
+# pip, pip3, pip3.12 as a program; `python -m pip` is read from the words.
+_PIP = re.compile(r'pip(?:\d+(?:\.\d+)*)?')
+# The flags that say where pip puts what it installs.
+_DESTINATIONS = ('--target', '-t', '--prefix', '--root')
+
+
+def _pip_install_words(first, words):
+    """The words after `install` when a command is a pip install, else None."""
+    if _PIP.fullmatch(first):
+        rest = words[1:]
+    elif _PYTHON.fullmatch(first) and '-m' in words:
+        at = words.index('-m')
+        if words[at + 1:at + 2] != ['pip']:
+            return None
+        rest = words[at + 2:]
+    else:
+        return None
+    if 'install' not in rest:
+        return None
+    return rest[rest.index('install') + 1:]
+
+
+def _install_destinations(after):
+    """Where a pip install puts packages, from its own flags: each folder
+    given to a destination flag, '--user' for the user site, and nothing
+    when none is given (the interpreter's own site)."""
+    found = []
+    for at, word in enumerate(after):
+        flag, eq, value = word.partition('=')
+        if flag in _DESTINATIONS:
+            value = value if eq else (after[at + 1] if at + 1 < len(after) else '')
+            if value:
+                found.append(value)
+        elif word == '--user':
+            found.append('--user')
+    return found
+
+
+def _inside(path, folder) -> bool:
+    """Is ``path`` the folder or below it?  Both resolved first: a TEMP spelled
+    with 8.3 short names (C:\\Users\\RUNNER~1\\...) is the same folder as the
+    long one pytest's tmp_path is under, and macOS's /var is /private/var."""
+    path = os.path.normcase(os.path.realpath(path))
+    folder = os.path.normcase(os.path.realpath(folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _installs_into_the_home(command, shell=False) -> bool:
+    """Does this command line pip-install into the person's home, the one
+    this run started in?  The temp folder is a test's own even where it sits
+    inside the home (Windows keeps it in the profile)."""
+    home = subprocess.__dict__.get('nunba_persons_home')
+    if not home:
+        return False
+    temp = tempfile.gettempdir()
+    for first, words, _text_ in _commands(command, shell):
+        after = _pip_install_words(first, words)
+        if after is None:
+            continue
+        for place in _install_destinations(after):
+            if place == '--user' or (_inside(place, home) and not _inside(place, temp)):
+                return True
+    return False
+
+
 def _lines_of(event, args):
     """The command lines an audit event is about, as (command, is a shell
     line) pairs, or () for an event that starts nothing."""
@@ -259,6 +332,12 @@ def _refuse_what_a_test_run_must_not_start(event, args):
             f'a test run does not start a real model server ({shown!r}, '
             f'{event}).  To check a start, replace subprocess.Popen in the '
             'test with a double (unittest.mock.patch) and read its calls.')
+    if any(_installs_into_the_home(line, shell) for line, shell in lines):
+        raise InstallIntoTheHomeRefused(
+            f"a test run does not pip-install into the person's home ({shown!r}, "
+            f'{event}): on their machine ~/.nunba/site-packages is the installed '
+            "Nunba's own packages.  Fake tts.package_installer._run_pip (or "
+            'subprocess) in the test, or install into tmp_path.')
     if os.environ.get(INSTALLED_APP_SWITCH, '').strip() == '1':
         return
     for line, shell in lines:
@@ -305,6 +384,9 @@ def install():
         # keeps a second import of this file from adding a second one.
         sys.addaudithook(_refuse_what_a_test_run_must_not_start)
         subprocess.refuses_model_servers = True
+    # The person's home is the one the run started in: a test that later
+    # points HOME at its own folder still may not install into the real one.
+    subprocess.__dict__.setdefault('nunba_persons_home', os.path.expanduser('~'))
 
     # The app's own switches, so the boot thread that importing main starts does
     # not go for a model at all (main.py reads them where it decides the eager
