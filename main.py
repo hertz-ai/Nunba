@@ -6904,17 +6904,8 @@ def start_background_services():
             except Exception:
                 pass
 
-            # Trigger language-based engine selection (loads GPU model if CUDA torch available)
-            logging.info(f"TTS warm-up: user prefers '{preferred_lang}', selecting GPU engine...")
-            engine.set_language(preferred_lang)
-
-            # Wait for backend switch to settle:
-            for _wait in range(20):
-                if not getattr(engine, '_pending_backend', None):
-                    break
-                time.sleep(0.5)
-
-            # Pre-load the voices AFTER llama-server is ready.
+            # Pre-load the voices AFTER llama-server is ready: no voice is
+            # chosen before that, for choosing one books its GPU room (#310).
             # Wait for llama-server to finish loading so VRAM settles.
             # Then force each voice's model load via a test synthesis.
             # The _synth_lock serializes with chat threads (no race condition).
@@ -7056,17 +7047,18 @@ def start_background_services():
                 # nothing, rv_jvtts), and not a voice on audio.cpp, which a
                 # switch keeps the others beside (rv_daf4 F2).  The switch to
                 # the kept voice also unloads the voice active then, whatever
-                # its budget (its `b == active`) (rv_jvtts F2: Hindi's CPU
-                # voice warmed, then thrown away by Tamil's switch).  Which
-                # voice that is can be known from the order alone only when
-                # the kept language is second: the first is then the only one
-                # warmed before it, so that language alone is skipped on the
-                # same terms.  The language, not its voice: a later language
-                # the same voice speaks comes after the switch and stays
-                # loaded (rv_jvtts3 F-C).  Not when the kept language is the
-                # person's own: the engine starts in it, so set_language
-                # switches to its voice only after another language was set,
-                # and that is the first one's turn (rv_b4a7 N1).
+                # its budget (rv_jvtts F2: Hindi's CPU voice warmed, then thrown
+                # away by Tamil's switch); the engine says which voices a switch
+                # unloads (TTSEngine._switch_unloads, conf_1217 F-N1).  Which
+                # voice is active then can be known from the order alone only
+                # when the kept language is second: the first is then the only
+                # one warmed before it, so that language alone is asked about
+                # with its voice active.  The language, not its voice: a later
+                # language the same voice speaks comes after the switch and
+                # stays loaded (rv_jvtts3 F-C).  Not when set_language would
+                # change nothing for the kept language without the first one's
+                # turn (TTSEngine._holds_language; rv_b4a7 N1): that turn is
+                # what switches to the kept voice.
                 # Further down, skips change which voice is active, so none
                 # is skipped on this ground (rv_jvtts2 F-A: English's Piper,
                 # right before Tamil, was skipped while Hindi was active).
@@ -7078,18 +7070,25 @@ def start_background_services():
                                    and _may_load[_voice_of[_lg]]), None)
                 _kept = _voice_of[_kept_lang] if _kept_lang else None
                 _at = _warm_langs.index(_kept_lang) if _kept_lang else 0
-                _lost_lang = (_warm_langs[0] if _at == 1 and _kept_lang != preferred_lang
-                              else None)
+                _active_then = (_voice_of[_warm_langs[0]]
+                                if _at == 1 and not engine._holds_language(_kept_lang)
+                                else None)
                 for _lang in _warm_langs:
                     _v = _voice_of[_lang]
-                    if (_kept and _v != _kept
-                            and (engine._books_gpu_room(_v) or _lang == _lost_lang)
+                    if (_kept and engine._switch_unloads(
+                                _kept, _v, _active_then if _lang == _warm_langs[0] else None)
                             and (not _may_load[_v]
                                  or engine.speech_cost_on_file(_v, _lang, any_device=True))):
                         logging.info(f"TTS warm-up: {_v} ({_lang}) not pre-loaded: one GPU "
                                      f"voice stays loaded, {_kept}; this one is measured "
                                      f"or has no room, or the switch to {_kept} would "
                                      f"unload it")
+                        continue
+                    if not _may_load[_v]:
+                        # Before set_language, which books and pins the voice:
+                        # room held for one that is not up (#310).
+                        logging.info(f"TTS warm-up: {_v} ({_lang}) needs "
+                                     f"the GPU — not pre-loaded")
                         continue
                     engine.set_language(_lang)
                     for _wait in range(20):

@@ -2108,7 +2108,9 @@ class TTSEngine:
             from core.user_lang import get_preferred_lang
             _persisted = get_preferred_lang()
             if _persisted and len(_persisted) >= 2:
-                self._language = _persisted[:2]
+                # The whole code, as core.user_lang saves it: two letters of
+                # 'kok' (Konkani) are 'ko', Korean.
+                self._language = _persisted
                 logger.info(f"TTS init: using persisted language '{self._language}'")
         except Exception as _lang_exc:
             logger.warning("TTS init: core.user_lang unavailable (%s); "
@@ -2189,6 +2191,16 @@ class TTSEngine:
         "not None", so a switch to DviTTS-Nano for a Hindi reply's words
         unloaded mms_tts and the active Kokoro (rv_jvtts)."""
         return bool(cls._get_vram_tool_name(backend)) and not _speaks_through_audio_cpp(backend)
+
+    @classmethod
+    def _switch_unloads(cls, new_backend: str, backend: str, active: str | None) -> bool:
+        """Whether a switch to ``new_backend``, made while ``active`` is the voice up,
+        unloads ``backend``: a switch to a voice that books GPU room unloads the active
+        voice, whatever its budget, and every other voice that books room.  The one test
+        _switch_backend and main.py's warm-up ask (conf_1217 F-N1: the warm-up wrote the
+        active-voice leg out for one position)."""
+        return (cls._books_gpu_room(new_backend) and backend != new_backend
+                and (backend == active or cls._books_gpu_room(backend)))
 
     @classmethod
     def _get_lifecycle_name(cls, backend: str) -> str | None:
@@ -4230,6 +4242,13 @@ class TTSEngine:
         """Legacy: select backend for current language."""
         return self._select_backend_for_language(self._language)
 
+    def _holds_language(self, language: str) -> bool:
+        """Whether set_language(``language``) changes nothing: it is the language
+        set and a voice is up.  The engine starts holding the desktop's language
+        with no voice up, so that language's first call still starts one (#310).
+        The one test set_language and main.py's warm-up ask (conf_1217 F-N1)."""
+        return language == self._language and self._active_backend != BACKEND_NONE
+
     def set_language(self, language: str):
         """Set the language for engine routing.
 
@@ -4238,7 +4257,10 @@ class TTSEngine:
         no thread starvation, no request blocking.
 
         Returns the voice chosen for ``language`` (None when it is the
-        language already set): the line that asked speaks with it (#261).
+        language already set and a voice is up): the line that asked speaks
+        with it (#261).  The engine starts holding the desktop's language with
+        no voice up, so that language's first call does choose and start one
+        (#310: a desktop that speaks one language started none at boot).
 
         J214 (2026-04-18 live audit): the newly-selected backend is
         pinned against eviction via the lifecycle's temporary pin
@@ -4251,7 +4273,7 @@ class TTSEngine:
         Tamil conversation — the exact warmth-is-wasted bug the J214
         gap named.
         """
-        if language == self._language:
+        if self._holds_language(language):
             return
         self._language = language
         new_backend = self._select_backend_for_language(language)
@@ -4390,8 +4412,8 @@ class TTSEngine:
         # while this switch runs on its own thread (review of 3ebaee4f).
         # An idle voice on audio.cpp holds no room this engine booked (rv_daf4
         # F3): it stays, as Piper does; the active voice still goes.
-        to_unload = [b for b in list(self._backends) if needs_gpu and b != new_backend
-                     and (b == active or self._books_gpu_room(b))]
+        to_unload = [b for b in list(self._backends)
+                     if self._switch_unloads(new_backend, b, active)]
         for old in to_unload:
             old_inst = self._backends.pop(old, None)
             if old_inst:

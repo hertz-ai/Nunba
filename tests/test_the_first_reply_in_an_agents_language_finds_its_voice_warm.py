@@ -268,6 +268,19 @@ class _BootEngine:
     # boot fixture puts on audio.cpp (rv_9796 F1: a copy here hid any change
     # to it from every boot test).
     _books_gpu_room = classmethod(_tts_engine.TTSEngine._books_gpu_room.__func__)
+    # And the engine's own answers to "which voices does a switch unload" and
+    # "does set_language change anything", which the warm-up asks (conf_1217 F-N1).
+    _switch_unloads = classmethod(_tts_engine.TTSEngine._switch_unloads.__func__)
+    _holds_language = _tts_engine.TTSEngine._holds_language
+
+    @property
+    def _language(self):
+        return self.lang
+
+    @property
+    def _active_backend(self):
+        # No voice is up until a language is set: the engine starts with none (#310).
+        return self._voices[self.lang] if self.set_to else _tts_engine.BACKEND_NONE
 
     @property
     def backend(self):
@@ -323,7 +336,7 @@ def boot(monkeypatch):
         """``reopened``: the conversation rows on file, (created_date, topic,
         response); the page reopens the agent with the newest.  ``measured``:
         the (voice, language) pairs setup has measured (tts_state.json)."""
-        polled = []
+        polled = run.polled = []
 
         def _module(name, **attrs):
             mod = types.ModuleType(name)
@@ -518,7 +531,7 @@ def test_build_39s_boot_warms_one_gpu_voice_not_one_per_budgeted_language(boot, 
                      measured=BUILD_39_MEASURED)
     _no_warmup_failure(caplog)
     # The first 'en' is the person's language set before the llama-server wait.
-    assert engine.set_to == ['en', 'ta', 'hi', 'en'], engine.set_to
+    assert engine.set_to == ['ta', 'hi', 'en'], engine.set_to
     assert [(lang, voice) for lang, voice, _t in engine.said] == [
         ('ta', 'mms_tts'), ('hi', 'dvitts_nano'), ('en', 'piper')], engine.said
     assert not [r.getMessage() for r in caplog.records
@@ -574,7 +587,7 @@ def test_the_agent_the_page_reopens_has_its_voice_warmed_and_kept(boot):
     engine, _ = boot(preferred='en', spoken=['ta', 'hi', 'en'], free_gb=2.2,
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, reopened=REOPENS_RUMI,
                      measured=BUILD_39_MEASURED)
-    assert engine.set_to == ['en', 'hi', 'en', 'ta'], engine.set_to
+    assert engine.set_to == ['hi', 'en', 'ta'], engine.set_to
     assert [(lang, voice) for lang, voice, _t in engine.said] == [
         ('hi', 'dvitts_nano'), ('en', 'piper'), ('ta', 'mms_tts')], engine.said
     assert engine.backend == 'mms_tts'
@@ -615,7 +628,7 @@ def test_with_no_conversation_on_file_the_budgeted_voice_spoken_last_is_kept(boo
     GPU room, rv_jvtts): it is kept and warmed, and Hindi's CPU voice after it."""
     engine, _ = boot(preferred='en', spoken=['ta', 'hi'], free_gb=2.2,
                      voices=BUILD_39, on_cpu=BUILD_39_CPU, measured=BUILD_39_MEASURED)
-    assert engine.set_to == ['en', 'en', 'ta', 'hi'], engine.set_to
+    assert engine.set_to == ['en', 'ta', 'hi'], engine.set_to
     assert [lang for lang, _v, _t in engine.said] == ['en', 'ta', 'hi']
 
 
@@ -667,7 +680,7 @@ def test_languages_on_the_one_gpu_voice_kept_are_all_warmed(boot):
     """Hindi and Tamil on one voice (mms_tts keeps each language's model):
     a switch between them unloads nothing, so both are warmed."""
     engine, _ = boot(preferred='en', spoken=['hi', 'ta'], free_gb=2.2)
-    assert engine.set_to == ['en', 'en', 'hi', 'ta'], engine.set_to
+    assert engine.set_to == ['en', 'hi', 'ta'], engine.set_to
     assert [lang for lang, _v, _t in engine.said] == ['en', 'hi', 'ta']
 
 
@@ -717,37 +730,38 @@ def test_piper_is_warmed_as_a_cpu_voice_on_a_full_gpu(speech, boot, caplog):
     assert not gpu_lines, gpu_lines
 
 
-@pytest.mark.parametrize('free_gb', [1.4, 3.5])
-def test_the_persons_own_voice_is_started_and_kept_after_english(speech, boot, monkeypatch, free_gb):
-    """rv_b4a7 N1: desktop in Tamil, English then Tamil spoken, English
-    measured.  The engine's constructor already holds Tamil, so
-    set_language('ta') switches nothing unless another language was set
-    before it.  Skipping English left Tamil's voice never switched to: with
-    1.4 GB free nothing was warmed, with 3.5 GB it was loaded but not pinned.
-    The real constructor and the real set_language: the boot's double sets any
-    language it is asked for, and starts in English."""
+def _desktop(speech, boot, monkeypatch, language, spoken, voices=None, budgets=None):
+    """The real TTSEngine as it starts on a desktop whose own language is
+    ``language``: the real constructor and the real set_language (the boot's
+    double sets any language it is asked for, and starts in English).
+    ``voices``: each language's voice, where it is not the `speech` fixture's;
+    ``budgets``: their VRAM tool names.  Returns the engine, the voices pinned
+    now, and the GPU room booked: (tool, polls of the chat model so far)."""
     mod = speech.mod
+    if voices:
+        base = mod.TTSEngine._select_backend_for_language
+        monkeypatch.setattr(mod.TTSEngine, '_select_backend_for_language',
+                            lambda self, lang='en': voices.get(lang) or base(self, lang))
+        monkeypatch.setattr(mod.TTSEngine, '_get_vram_tool_name',
+                            classmethod(lambda cls, b: (budgets or {}).get(b)))
     monkeypatch.setitem(sys.modules, 'core.user_lang', types.SimpleNamespace(
-        get_preferred_lang=lambda *_a, **_k: 'ta'))
+        get_preferred_lang=lambda *_a, **_k: language))
     eng = mod.TTSEngine()
-    assert eng._language == 'ta' and not eng._backends
-    eng._spoken_languages = ['en', 'ta']
-    eng._speech_cost = {
-        voice: {lang: {'cpu': {'per_call_s': 0.1, 'per_char_s': 0.01,
-                               'audio_per_char_s': 0.07, 'at': 1.0,
-                               'on': mod._install_fingerprint(
-                                   voice, eng._get_required_package(voice))}}}
-        for voice, lang in ((mod.BACKEND_PIPER, 'en'), (mod.BACKEND_MMS_TTS, 'ta'))}
-    assert eng.speech_cost_on_file(mod.BACKEND_PIPER, 'en', any_device=True)
-    kept, pin, set_language = set(), eng._pin_active_tts_backend, eng.set_language
+    assert not eng._backends and eng.backend == mod.BACKEND_NONE
+    eng._spoken_languages = list(spoken)
+    kept, booked = set(), []
+    eng._vram_manager = types.SimpleNamespace(
+        allocate=lambda tool: booked.append((tool, len(boot.polled))),
+        release=lambda tool: None)
+    pin, set_language = eng._pin_active_tts_backend, eng.set_language
 
     def _pin(backend, unloaded=()):     # None pins nothing: it only lets ``unloaded`` go
         kept.difference_update(unloaded)
         kept.update([backend] if backend else [])
         return pin(backend, unloaded=unloaded)
 
-    def _set_language(language):
-        chosen = set_language(language)
+    def _set_language(lang):
+        chosen = set_language(lang)
         for thread in threading.enumerate():    # the load runs on its own thread
             if thread.name.startswith('tts-switch-'):
                 thread.join(20)
@@ -755,12 +769,118 @@ def test_the_persons_own_voice_is_started_and_kept_after_english(speech, boot, m
 
     monkeypatch.setattr(eng, '_pin_active_tts_backend', _pin)
     monkeypatch.setattr(eng, 'set_language', _set_language)
+    return eng, kept, booked
+
+
+@pytest.mark.parametrize('free_gb', [1.4, 3.5])
+def test_the_persons_own_voice_is_started_and_kept_after_english(speech, boot, monkeypatch, free_gb):
+    """rv_b4a7 N1: desktop in Tamil, English then Tamil spoken, English
+    measured.  Skipping English left Tamil's voice never switched to, as the
+    engine's constructor already holds Tamil: with 1.4 GB free nothing was
+    warmed, with 3.5 GB it was loaded but not pinned."""
+    mod = speech.mod
+    eng, kept, _booked = _desktop(speech, boot, monkeypatch, 'ta', ['en', 'ta'])
+    assert eng._language == 'ta'
+    eng._speech_cost = {
+        voice: {lang: {'cpu': {'per_call_s': 0.1, 'per_char_s': 0.01,
+                               'audio_per_char_s': 0.07, 'at': 1.0,
+                               'on': mod._install_fingerprint(
+                                   voice, eng._get_required_package(voice))}}}
+        for voice, lang in ((mod.BACKEND_PIPER, 'en'), (mod.BACKEND_MMS_TTS, 'ta'))}
+    assert eng.speech_cost_on_file(mod.BACKEND_PIPER, 'en', any_device=True)
 
     boot(engine=eng, preferred='ta', free_gb=free_gb)
 
     assert speech.said and speech.said[-1] == (mod.BACKEND_MMS_TTS, 'ta'), speech.said
     assert eng.backend == mod.BACKEND_MMS_TTS
     assert mod.BACKEND_MMS_TTS in kept, kept
+
+
+# ── #310: a desktop that speaks one language finds its voice warm too ──
+
+@pytest.mark.parametrize('free_gb', [1.4, 3.5])
+@pytest.mark.parametrize('spoken', [[], ['ta']])
+def test_the_only_language_spoken_has_its_voice_started_and_kept(
+        speech, boot, monkeypatch, caplog, spoken, free_gb):
+    """The engine starts already holding the desktop's language, so
+    set_language(that language) returned at once though no voice was up: with
+    under 3 GB free nothing was warmed, with more it was loaded and never
+    pinned, so it stopped after 300 s idle (rv_9dc2: 181 of 491 boots)."""
+    caplog.set_level(logging.INFO)
+    mod = speech.mod
+    eng, kept, booked = _desktop(speech, boot, monkeypatch, 'ta', spoken)
+    boot(engine=eng, preferred='ta', free_gb=free_gb)
+    _no_warmup_failure(caplog)
+    assert speech.said == [(mod.BACKEND_MMS_TTS, 'ta')], speech.said
+    assert eng.backend == mod.BACKEND_MMS_TTS
+    assert kept == {mod.BACKEND_MMS_TTS}, kept
+    # Booked once, and only after the chat model answered: booked before it,
+    # the voice takes or is refused the room that model is about to load into.
+    assert booked == [('tts_mms_tts', 1)], booked
+
+
+def test_an_english_only_desktop_starts_its_voice_on_audio_cpp(speech, boot, monkeypatch, caplog):
+    """Kokoro through audio.cpp: HARTOS places and books it, so nothing is
+    booked here, and it is warmed on a full card.  Cold, one line took 34.4 s
+    on build #52, 27.0 s of it the load."""
+    caplog.set_level(logging.INFO)
+    mod = speech.mod
+    eng, kept, booked = _desktop(speech, boot, monkeypatch, 'en', ['en'],
+                                 voices={'en': mod.BACKEND_KOKORO},
+                                 budgets={mod.BACKEND_KOKORO: 'tts_kokoro'})
+    boot(engine=eng, preferred='en', free_gb=1.4, on_audio_cpp=(mod.BACKEND_KOKORO,))
+    _no_warmup_failure(caplog)
+    assert speech.said == [(mod.BACKEND_KOKORO, 'en')], speech.said
+    assert eng.backend == mod.BACKEND_KOKORO and kept == {mod.BACKEND_KOKORO}, kept
+    assert booked == [], booked
+
+
+def test_an_own_voice_that_cannot_load_books_no_room(speech, boot, monkeypatch, caplog):
+    """A GPU-only voice with 2.5 GB free: it fits the ladder's budget and not
+    the warm-up's 3 GB.  It is not loaded, so it is not booked or pinned
+    either: room held for a voice that is not up (design read, hartos-91)."""
+    caplog.set_level(logging.INFO)
+    mod = speech.mod
+    eng, kept, booked = _desktop(speech, boot, monkeypatch, 'ta', ['ta'],
+                                 voices={'ta': mod.BACKEND_INDIC_PARLER},
+                                 budgets={mod.BACKEND_INDIC_PARLER: 'tts_indic_parler'})
+    boot(engine=eng, preferred='ta', free_gb=2.5)
+    _no_warmup_failure(caplog)
+    assert (speech.said, booked, kept) == ([], [], set())
+    assert eng.backend == mod.BACKEND_NONE
+    assert [r for r in caplog.records if 'needs the GPU' in r.getMessage()]
+
+
+def test_another_languages_voice_that_cannot_load_is_not_switched_to(boot):
+    """The same for a second language when no GPU voice can be kept: the voice
+    that is up stays the active one."""
+    engine, _ = boot(preferred='en', spoken=['zh'], free_gb=2.5)
+    assert [lang for lang, _v, _t in engine.said] == ['en']
+    assert engine.set_to == ['en'] and engine.backend == 'piper', engine.set_to
+
+
+@pytest.mark.parametrize('language', ['kok', 'ta-IN'])
+def test_the_desktops_whole_language_code_is_kept(speech, boot, monkeypatch, language):
+    """core.user_lang saves and answers the whole code.  The engine cut it to
+    two letters ('kok', Konkani, became 'ko', Korean) and only the boot's early
+    set_language put it back; a boot that warms nothing, the person already
+    chatting, must leave the whole code too."""
+    eng, _kept, _booked = _desktop(speech, boot, monkeypatch, language, [],
+                                   voices={language: speech.mod.BACKEND_MMS_TTS},
+                                   budgets={speech.mod.BACKEND_MMS_TTS: 'tts_mms_tts'})
+    assert eng.language == language
+    boot(engine=eng, preferred=language, busy=True)
+    assert eng.language == language
+
+
+def test_setting_the_same_language_again_switches_nothing(speech, monkeypatch):
+    """Once a voice is up, the language already set is a no-op, as before."""
+    eng, switched = speech.eng, []
+    monkeypatch.setattr(eng, '_switch_backend', switched.append)
+    monkeypatch.setattr(eng, '_pin_active_tts_backend',
+                        lambda *a, **k: switched.append(a))
+    assert eng.set_language('en') is None
+    assert eng.backend == speech.mod.BACKEND_PIPER and switched == []
 
 
 # ── A probe or warm-up line is not a spoken language (rv_tts nits, a6e9106e) ──
@@ -894,3 +1014,32 @@ def test_piper_runs_on_the_cpu_because_the_registry_says_so(monkeypatch):
     assert mod._runs_on_cpu(mod.BACKEND_PIPER) is True
     monkeypatch.setattr(mod, '_get_engine_registry', lambda: {})
     assert mod._runs_on_cpu(mod.BACKEND_PIPER) is False
+
+
+# ── conf_1217 F-N1: the warm-up asks the engine, which holds both rules ──
+
+def test_a_switch_unloads_the_active_voice_and_the_voices_that_book_room(speech, monkeypatch):
+    """TTSEngine._switch_unloads is _switch_backend's own test, and the one
+    main.py's warm-up asks (it wrote the active-voice leg out for one place)."""
+    mod = speech.mod
+    books = {'gpu_a': True, 'gpu_b': True, 'cpu': False}
+    monkeypatch.setattr(mod.TTSEngine, '_books_gpu_room',
+                        classmethod(lambda cls, backend: books[backend]))
+    unloads = mod.TTSEngine._switch_unloads
+    assert unloads('gpu_a', 'gpu_b', None) is True        # another voice booking room goes
+    assert unloads('gpu_a', 'cpu', None) is False         # a CPU voice beside it stays
+    assert unloads('gpu_a', 'cpu', 'cpu') is True         # unless it is the voice up
+    assert unloads('gpu_a', 'gpu_a', 'gpu_a') is False    # the voice switched to stays
+    assert unloads('cpu', 'gpu_b', 'gpu_b') is False      # a switch to a CPU voice unloads none
+
+
+def test_set_language_changes_nothing_only_with_a_voice_up(speech):
+    """TTSEngine._holds_language is set_language's early return, and the one
+    main.py's warm-up asks in place of comparing with the person's language."""
+    mod = speech.mod
+    eng = mod.TTSEngine(auto_init=False)
+    eng._language, eng._active_backend = 'ta', mod.BACKEND_NONE
+    assert eng._holds_language('ta') is False             # #310: none up, its call starts one
+    eng._active_backend = mod.BACKEND_MMS_TTS
+    assert eng._holds_language('ta') is True
+    assert eng._holds_language('en') is False
