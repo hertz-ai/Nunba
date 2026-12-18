@@ -147,3 +147,40 @@ describe('#254 one signed-in account on every page', () => {
     theFeedNames(ACCOUNT_Y, ACCOUNT_X);
   });
 });
+
+// #315 (owner's screenshot, 17 Dec, build #54): every card in All Agents showed the stock picture.
+// The first list after a start came without portraits, GET /agents/sync stamps each stored record
+// as updated now with image_url '', and that empty value won over the picture the re-read brought.
+describe('#315 an agent of the account shows its own picture in All Agents', () => {
+  const OWN = '/uploads/avatars/cypress_own_face.png';
+  const row = (image_url) => ({prompt_id: 368, name: 'Rumi', type: 'local', source: 'local',
+    create_agent: false, is_active: true, is_public: true, user_id: ACCOUNT_X.user_id,
+    teacher_avatar_id: 1000000051, image_url, fillers: []});
+  let listed;
+
+  beforeEach(() => {
+    cy.clearLocalStorage();
+    stubTheNetwork();
+    listed = [row('')];
+    cy.intercept('GET', '**/prompts*', (req) =>
+      req.reply({statusCode: 200, body: {prompts: listed, success: true, is_online: true}})).as('prompts');
+    cy.intercept('GET', '**/agents/sync*', {statusCode: 200, body: {success: true,
+      agents: [{prompt_id: 368, name: 'Rumi', image_url: '', teacher_avatar_id: 1000000051,
+        updated_at: '2026-12-17T05:35:00'}]}}).as('sync');
+    cy.intercept('GET', `**${OWN}`, {statusCode: 200, headers: {'content-type': 'image/svg+xml'},
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>'});
+    cy.on('window:before:load', (win) => { win.localStorage.setItem('hart_sealed', 'true'); });
+  });
+
+  it('a picture the first list lacked shows when All Agents opens', () => {
+    cy.visit('/agents/Hevolve', {failOnStatusCode: false});
+    cy.get('#root', {timeout: 120000}).should('exist');
+    signInOnTheChatPage(ACCOUNT_X);
+    cy.wait('@sync', {timeout: 60000});
+    cy.wait(2000);
+    cy.then(() => { listed = [row(OWN)]; });
+    cy.contains('button', 'View All Agents').click({force: true});
+    cy.get('[aria-label="Talk to Rumi"] img.agent-card__img', {timeout: 20000})
+      .should('have.attr', 'src', OWN);
+  });
+});

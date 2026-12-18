@@ -74,6 +74,7 @@ function chatPage(open, chat) {
     isGlobalSetupCard: () => false,
     setMessages: noop,
     setCurrentAgent: (v) => { p.open = typeof v === 'function' ? v(p.open) : v; },
+    setUploadedImage: noop, // the last agent's picture closes with its chat (#19)
     setTimeout: () => 0,
     loadMessagesFromStorage: () => [],
     forgetServerHistory: () => {}, // an open reads the server, not the cache (rv_278 C1)

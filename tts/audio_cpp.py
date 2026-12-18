@@ -107,7 +107,11 @@ class AudioCppInstaller(LlamaInstaller):
         try:
             return subprocess.run(['nvidia-smi', *args], capture_output=True, text=True,
                                   timeout=10, startupinfo=si, creationflags=cf).stdout
-        except Exception:
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            # No NVIDIA driver (not found), a hung query (timeout) or output
+            # that does not decode: no card facts, as _driver_cuda_version's
+            # miss (conf_1215 N-A: this said nothing).
+            logger.debug("audio.cpp: nvidia-smi %s gave nothing: %s", ' '.join(args), e)
             return ''
 
     def _cuda_compute_capability(self) -> tuple[int, int] | None:

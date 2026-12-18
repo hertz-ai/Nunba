@@ -4,6 +4,7 @@ import TypeWriterForSubtitle, {closeTypedMarks} from './TypeWriterSubtitle';
 import hourglassAnimation from '../../assets/hourglass-lottie.json';
 import {OverlayContent, askClosedText, closedWithAnswer, dismissAskEverywhere} from '../../components/AgentOverlay/AgentOverlay';
 import RelativeTime from '../../components/Common/RelativeTime';
+import ErrorBoundary from '../../components/shared/ErrorBoundary';
 import {CONSENT_ANSWER_TYPES, answerCoversAsk} from '../../constants/consentAsks';
 import realtimeService from '../../services/realtimeService';
 import {isReplyMessage} from '../../utils/chatRetry';
@@ -24,8 +25,12 @@ import React, {useState, useEffect, useRef} from 'react';
 // new dependency, no XSS risk from raw HTML.  ``forceBlock`` keeps
 // paragraph wrapping consistent with the prior ``<div>`` layout so
 // the bubble height doesn't visually shift.
-const ASSISTANT_MD_OPTS = {
+export const ASSISTANT_MD_OPTS = {
   forceBlock: true,
+  // Tags in a reply are shown as text, never made into elements (owner 18 Dec: "escape").  A reply
+  // that carried leaked tool syntax, drawn while it typed ('...</parameter>\n<param'), became a
+  // `param` holding a `param`; React's #137 took the whole page down.
+  disableParsingRawHTML: true,
   overrides: {
     a: {
       props: {
@@ -53,7 +58,13 @@ const ASSISTANT_MD_OPTS = {
 // dominant streaming cost).  ONE canonical assistant-markdown renderer — both
 // branches below use it (no parallel <Markdown> for assistant content).
 const AssistantMarkdown = React.memo(function AssistantMarkdown({content}) {
-  return <Markdown options={ASSISTANT_MD_OPTS}>{content || ''}</Markdown>;
+  // A reply that cannot be drawn shows its own words as plain text; the page and the other
+  // messages stay (owner 18 Dec: "make em not crash when cant render").
+  return (
+    <ErrorBoundary variant="silent" fallback={<span className="whitespace-pre-wrap">{content || ''}</span>}>
+      <Markdown options={ASSISTANT_MD_OPTS}>{content || ''}</Markdown>
+    </ErrorBoundary>
+  );
 });
 
 // What a reply's typewriter has typed so far, drawn as a finished reply is (#194); the whole
