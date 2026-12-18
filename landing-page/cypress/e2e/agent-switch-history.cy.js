@@ -149,7 +149,7 @@ describe('switching agent loads its newest 100 messages once, older ones on scro
 
   it('a switch to an agent with 300 stored rows draws its newest messages, at most 100, from one read', () => {
     cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed()});
-    cy.wait('@getPrompts', {timeout: 300000});
+    cy.wait('@getPrompts', {timeout: 30000});
     cy.wait(3000);
 
     let readsBefore;
@@ -175,7 +175,7 @@ describe('switching agent loads its newest 100 messages once, older ones on scro
 
   it('scrolling the chat to the top draws the older messages held, then reads the page before them', () => {
     cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed()});
-    cy.wait('@getPrompts', {timeout: 300000});
+    cy.wait('@getPrompts', {timeout: 30000});
     cy.wait(3000);
     openAgentFromAllAgents(agentB);
     cy.contains(`${CHAT} ${ROWS}`, 'B-a-299', {timeout: 20000}).should('exist');
@@ -208,7 +208,7 @@ describe('switching agent loads its newest 100 messages once, older ones on scro
 
   it('#230: an agent built since the page opened is in All Agents', () => {
     cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed()});
-    cy.wait('@getPrompts', {timeout: 300000});
+    cy.wait('@getPrompts', {timeout: 30000});
     cy.wait(3000);
     // Built by a chat turn on another surface: only the server's list names it.
     cy.then(() => { listed = [agentA, agentB, builtAgent]; });
@@ -221,7 +221,7 @@ describe('switching agent loads its newest 100 messages once, older ones on scro
   // A has no chat, so no save of A drops its cached rows: only the switch itself can.
   it('every switch to an agent reads its history once, a switch back too', () => {
     cy.visit(A_URL, {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seed()});
-    cy.wait('@getPrompts', {timeout: 300000});
+    cy.wait('@getPrompts', {timeout: 30000});
     cy.wait(3000);
     cy.then(() => {
       expect(historyReads.filter((r) => r.topic === 'agent_54' && !r.before).length,

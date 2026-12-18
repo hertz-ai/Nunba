@@ -1,5 +1,7 @@
 /// <reference types="cypress" />
 
+import {fakeMic} from '../support/fakeMic';
+
 /**
  * Nunba Chat Panel Mic — F4 GREENLIT (orchestrator aa3ead1).
  *
@@ -15,45 +17,23 @@
 
 // Helper: open the floating chat panel.  The panel is anchored bottom-right
 // and toggled by NunbaChatPill — visiting /social mounts it but the chat is
-// collapsed by default.  We simulate the user expanding it.
+// collapsed by default.  We click the pill, as a person does.  The desktop
+// pill (this spec's 1280px viewport) carries the caption "Your guardian
+// angel" (NunbaChatPill.jsx); the pill has no data-testid or aria-label,
+// which this helper used to look for, so it never found the pill.
 function openChatPanel() {
-  // Trigger the same path the pill uses by setting context state.  In a real
-  // E2E this is done by clicking the pill; we expose a window hook for the
-  // test only when CYPRESS_OPEN_CHAT is set.  Fallback: click any element
-  // matching the pill.
-  cy.get('[data-testid="nunba-chat-pill"], [aria-label="Open Nunba chat"]', {
-    timeout: 30000,
-  })
-    .first()
-    .click({force: true});
+  cy.contains('Your guardian angel', {timeout: 30000}).click({force: true});
 }
 
-// Stub getUserMedia + WebSocket before the page loads.
+// Stub getUserMedia + WebSocket before the page loads.  The HART is sealed
+// before the visit (cy.sealHart, support/e2e.js).
 function stubMicAndWs(opts = {}) {
   const wsConnects = opts.wsConnects ?? true;
 
   return {
     onBeforeLoad(win) {
-      win.localStorage.setItem('guest_mode', 'true');
-      win.localStorage.setItem('guest_name', 'Mic Tester');
-      win.localStorage.setItem('hart_sealed', 'true');
-      win.localStorage.setItem('hart_language', 'en');
-
-      // Mock getUserMedia → returns a fake MediaStream that won't actually
-      // emit audio.  The mock satisfies the permission flow without hitting
-      // the user's real microphone.
-      const fakeTrack = {
-        stop: () => {},
-        kind: 'audio',
-        enabled: true,
-      };
-      const fakeStream = {
-        getTracks: () => [fakeTrack],
-        getAudioTracks: () => [fakeTrack],
-      };
-      win.navigator.mediaDevices = win.navigator.mediaDevices || {};
-      win.navigator.mediaDevices.getUserMedia = () =>
-        Promise.resolve(fakeStream);
+      // The permission flow is granted without the real microphone.
+      fakeMic(win);
 
       // Mock WebSocket.  When wsConnects=true, simulate an open() so the
       // panel sees `activeMethod === 'ws'`.  When false, fail immediately
@@ -141,6 +121,7 @@ function stubMicAndWs(opts = {}) {
 
 describe('NunbaChatPanel mic — F4 (orchestrator aa3ead1)', () => {
   it('uses local Whisper WebSocket path → "Local (private)" badge', () => {
+    cy.sealHart('Mic Tester');
     cy.visit('/social', stubMicAndWs({wsConnects: true}));
 
     openChatPanel();
@@ -172,6 +153,7 @@ describe('NunbaChatPanel mic — F4 (orchestrator aa3ead1)', () => {
   });
 
   it('falls back to browser SpeechRecognition → "Cloud (browser)" badge when WS refuses', () => {
+    cy.sealHart('Mic Tester');
     cy.visit('/social', stubMicAndWs({wsConnects: false}));
 
     openChatPanel();
