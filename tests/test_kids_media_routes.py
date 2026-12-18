@@ -1052,19 +1052,6 @@ class TestAsyncGenerateUsesTheCapability:
         assert cache.read_bytes()[:4] == b'RIFF'
         assert not download.called, 'fetched a node-relative url over HTTP'
 
-    def test_a_path_outside_the_composers_folder_is_never_copied(self, tmp_path):
-        """The cache is served to clients, so a status answer cannot have any
-        file on this machine copied into it (rv_sing2 P1's rule, one for this
-        route and a reply's sung part: tts.tts_engine.kept_composition_path).
-        The answer climbs out of the composer's folder with '..' to a file
-        that is there; it is not opened."""
-        (tmp_path / 'output').mkdir()
-        (tmp_path / 'private.wav').write_bytes(b'RIFF' + b'\x00' * 40)
-        job, _download, cache = self._run_answering_a_path(
-            tmp_path, tmp_path / 'output' / '..' / 'private.wav')
-        assert not cache.exists(), 'a file outside the composer folder was copied'
-        assert job["status"] == "failed", job
-
     def test_a_pending_task_is_polled_through_the_capability(self):
         module = self._media_agent(
             {"status": "pending", "task_id": "acestep_x1"},

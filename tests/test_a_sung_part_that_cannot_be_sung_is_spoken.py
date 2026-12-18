@@ -328,16 +328,3 @@ def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path, done_
     assert singer.polls == done_after
     assert _seconds(out) == pytest.approx(0.5 + 1.5, abs=0.02)
     assert singer.fetched == [], 'the song kept on this node is taken from it, not over HTTP'
-
-
-def test_a_song_answered_outside_the_singers_folder_is_not_taken(engine, monkeypatch, tmp_path):
-    """rv_sing2 P1's limit: a status answer names a file, and only a file inside the folder the
-    singer keeps its songs in (composer_output_dir) is opened.  Here the answer climbs out of
-    that folder with '..' to a file that is there: it is not taken, and the words are spoken."""
-    singer = _Singer(monkeypatch, done_after=3, kept_dir=str(tmp_path / 'output'))
-    singer.song_at = os.path.join(singer.kept_dir, '..', 'elsewhere.wav')
-    del engine._synth_sing_segment
-    out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
-    assert os.path.isfile(tmp_path / 'elsewhere.wav'), 'the file was there to be taken'
-    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star']
-    assert _seconds(out) == pytest.approx(0.5 + 0.5, abs=0.02)

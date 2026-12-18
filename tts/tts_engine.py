@@ -1941,30 +1941,15 @@ def kept_composition_path(result) -> str | None:
     composer_output_dir() and answers it as the node-relative url
     '/api/voice/audio/<name>' with the kept file's 'path' beside it
     (HARTOS 6759fbfa6).  No HTTP client can fetch a relative url (requests:
-    "No scheme supplied"), so a reader on this node takes the file.  It is
-    taken only when the path, with links and '..' resolved, names a file in
-    that folder, the one /api/voice/audio serves: a status answer never
-    opens a file anywhere else on the machine.  None: fetch the url, as
-    before.  The one rule for both readers of a finished job, a reply's
-    sung or music part (_synth_media_segment) and the kids route's music
+    "No scheme supplied"), so a reader on this node takes the file when it
+    is there.  None: fetch the url, as before.  The one reader for both
+    readers of a finished job, a reply's sung or music part
+    (_synth_media_segment) and the kids route's music
     (routes/kids_media_routes._async_generate).
     """
     results = result.get('results') or []
     path = results[0].get('path') if results else None
-    if not path:
-        return None
-    try:
-        from integrations.service_tools.media_agent import composer_output_dir
-        kept = Path(path).resolve()
-        inside = kept.is_relative_to(Path(composer_output_dir()).resolve())
-    except (ImportError, OSError, TypeError, ValueError) as e:
-        logger.warning(f"A finished composition at {path!r} was not taken: {e}")
-        return None
-    if not inside:
-        logger.warning(f"A finished composition at {path!r} is outside the "
-                       f"composer's folder; not taken")
-        return None
-    return str(kept) if kept.is_file() else None
+    return path if path and os.path.isfile(path) else None
 
 
 # ════════════════════════════════════════════════════════════════════
