@@ -68,31 +68,21 @@ def _clean_registry(main_mod):
     _clear_sse_state(main_mod)
 
 
-@pytest.fixture(autouse=True)
-def _local_mode(monkeypatch):
-    """Unlock the endpoint's no-JWT local branch, REVERSIBLY.
-
-    Setting os.environ directly would leak NUNBA_BUNDLED into every
-    later test in a full-suite run and silently flip other tests'
-    view of `_is_local` — notably the three TestSSEEvents token tests
-    in test_flask_routes.py, which assert a 401 that only happens when
-    NOT local.  monkeypatch undoes it per test.
-    """
-    monkeypatch.setenv('NUNBA_BUNDLED', '1')
-
-
-def _open_stream(main_mod, uid, since=None, remote_addr='127.0.0.1'):
-    """Call the real SSE view and hand back its response generator.
+def _ask(main_mod, query, remote_addr='127.0.0.1'):
+    """The real SSE view's answer to one caller.
 
     Deliberately NOT via ``app.test_client()`` — the test client buffers
     the whole body and this endpoint streams forever.
     """
-    from urllib.parse import quote
-    query = f'user_id={uid}' + (f'&since={quote(since)}' if since else '')
     with main_mod.app.test_request_context(
-            f'/api/social/events/stream?{query}',
+            '/api/social/events/stream', query_string=query,
             environ_base={'REMOTE_ADDR': remote_addr}):
-        resp = main_mod.sse_event_stream()
+        return main_mod.sse_event_stream()
+
+
+def _open_stream(main_mod, uid, since=None):
+    """This machine's stream for ``uid``: the response generator."""
+    resp = _ask(main_mod, {'user_id': uid, **({'since': since} if since else {})})
     # A Flask view may return (body, status) on the auth-reject path.
     if isinstance(resp, tuple):
         pytest.fail(f"SSE view rejected the local request: {resp!r}")
@@ -344,20 +334,50 @@ class TestReplayWhatTheStreamMissed:
         assert len(main_mod._sse_history['u1']) == main_mod._SSE_HISTORY_LEN
 
 
-class TestReplayNeedsMoreThanAClaimedUserId:
-    """Review of b07e025f: bundled mode takes ?user_id= without a token, so
-    a LAN host could pull a user's last minute of frames by naming them."""
+class TestAnotherMachineNeedsTheSignIn:
+    """The stream carries a person's chat as it happens, and the desktop
+    answers on its network address too.  Naming a person is enough on this
+    machine only.  Measured 2026-12-16 on the installed build: a listener on
+    the network address, with no sign-in, that named a test account got 27 of
+    27 events of its turn, the words and the reply included.  The rule before
+    this one held back only the last minute's history (review of b07e025f)."""
 
-    def test_lan_host_without_token_gets_no_replay(self, main_mod):
-        gen = _open_stream(main_mod, 'u1')
-        cursor = _resume_id(_read_until_connected(gen)[-1])
-        gen.close()
-        main_mod.broadcast_sse_event('chat.response', {'text': 'private'}, user_id='u1')
+    LAN = '192.168.0.77'
 
-        gen = _open_stream(main_mod, 'u1', since=cursor, remote_addr='192.168.0.77')
-        frames = _read_until_connected(gen)
+    @pytest.fixture
+    def signed_in(self, monkeypatch):
+        """The resolver main.sse_event_stream asks, knowing one sign-in."""
+        from integrations.social import auth
+        monkeypatch.setattr(auth, 'user_id_for_token',
+                            lambda token: 'u2' if token == 'sign-in-of-u2' else None)
+
+    @pytest.mark.parametrize('query', [
+        {'user_id': 'u1'},
+        {'user_id': 'u1', 'since': 'deadbeef-1'},
+        {'user_id': 'u1', 'token': 'nobodys-sign-in'},
+        {},
+    ], ids=['names-a-person', 'asks-for-history', 'unknown-sign-in', 'names-nobody'])
+    def test_without_one_it_is_refused(self, main_mod, signed_in, query):
+        answer = _ask(main_mod, query, self.LAN)
+        if not isinstance(answer, tuple):
+            answer.response.close()
+            pytest.fail("another machine opened a live stream with no sign-in")
+        assert answer[1] == 401
+        assert not main_mod._sse_clients
+
+    def test_with_one_it_gets_that_persons_stream_and_history(self, main_mod, signed_in):
+        """Whoever else it names: the sign-in decides whose stream it is."""
+        main_mod.broadcast_sse_event('chat.response', {'text': 'for u1'}, user_id='u1')
+        main_mod.broadcast_sse_event('chat.response', {'text': 'for u2'}, user_id='u2')
+
+        gen = _ask(main_mod, {'token': 'sign-in-of-u2', 'user_id': 'u1',
+                              'since': 'deadbeef-1'}, self.LAN).response
+        body = ''.join(_read_until_connected(gen))
+        with main_mod._sse_lock:
+            whose = list(main_mod._sse_clients)
         gen.close()
-        assert len(frames) == 1 and 'private' not in ''.join(frames), frames
+        assert whose == ['u2']
+        assert 'for u2' in body and 'for u1' not in body, body
 
     def test_this_machine_still_gets_replay(self, main_mod):
         gen = _open_stream(main_mod, 'u1')
