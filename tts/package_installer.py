@@ -245,6 +245,21 @@ BACKEND_PACKAGES = _build_backend_packages_from_hartos()
 BACKEND_VENV_PACKAGES = _build_backend_venv_packages_from_hartos()
 
 
+def _tool_module_attr(engine: str, field: str):
+    """What ``engine``'s HARTOS registry spec names in ``field`` (its
+    tool_worker_attr or tool_placement), looked up on the spec's
+    tool_module; None when the spec names none or the module cannot be
+    imported.  The one resolver of those names (conf_1215 F-PLACE)."""
+    try:
+        spec = _hartos_engine_registry().get(engine)
+        name = getattr(spec, field, None) if spec else None
+        if name and spec.tool_module:
+            return getattr(importlib.import_module(spec.tool_module), name, None)
+    except Exception as exc:
+        logger.debug("no %s found for %s: %s", field, engine, exc)
+    return None
+
+
 # Boot-time wire: for every venv-eligible engine whose venv already
 # exists on disk (created by a prior install), point the HARTOS
 # ToolWorker's python_exe at the venv's python.  Without this the
@@ -259,14 +274,17 @@ def venv_engine_worker(engine: str):
     which points the same worker at audio.cpp's server, from
     _wire_existing_venv_workers below while this module is still loading
     (so it is defined above it)."""
-    try:
-        spec = _hartos_engine_registry().get(engine)
-        if spec and spec.tool_module and spec.tool_worker_attr:
-            return getattr(importlib.import_module(spec.tool_module),
-                           spec.tool_worker_attr, None)
-    except Exception as exc:
-        logger.debug("no worker found for %s: %s", engine, exc)
-    return None
+    return _tool_module_attr(engine, 'tool_worker_attr')
+
+
+def venv_engine_placement(engine: str) -> str | None:
+    """Where HARTOS runs ``engine``'s worker now: the answer of the function
+    its registry spec names in tool_placement (kokoro_tool.kokoro_placement:
+    'gpu', 'cpu', or None when it cannot tell); None for a spec that names
+    none.  The voice order asks it rather than re-deriving the rule, whose
+    copies drifted (conf_1215 F-PLACE; rv_471c A, rv_bea1 A2)."""
+    place = _tool_module_attr(engine, 'tool_placement')
+    return place() if place is not None else None
 
 
 def _wire_existing_venv_workers() -> None:

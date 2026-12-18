@@ -362,6 +362,10 @@ _optional_packages = [
     # inside a compiled module: traced only, crawl4ai never imported
     # (Windows build #49, 14 Dec 2026).
     "chardet",
+    # rich: crawl4ai imports rich.layout from a place the tracer did not
+    # follow: traced only, the frozen copy had no layout and crawl4ai still
+    # never imported (Windows build #52, 15 Dec 2026).
+    "rich",
     # app.py's native_camera_start/native_mic_start (WKWebView TCC fallback,
     # own process identity for camera/mic) — unlike Windows/Linux, macOS
     # doesn't exclude cv2 (no PIL.ImageGrab fallback available) and
