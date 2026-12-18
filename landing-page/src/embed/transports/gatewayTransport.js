@@ -161,7 +161,10 @@ export function createGatewayTransport({
     }
     fragmentsFromChatResponse(res).forEach((f) => sink.fragment(f));
     if (res.dynamic_layout) sink.layout(res.dynamic_layout, res.dynamic_data || res.layout_data || {});
-    if (!reply && !(res.ui_components || []).length) {
+    // `kept`: the message came while the agent was answering an earlier one.
+    // It is kept and answered with that turn, so its own reply has no words
+    // by design and nothing is said for it (owner 2026-12-15).
+    if (!reply && !res.kept && !(res.ui_components || []).length) {
       sink.message({text: "I didn't catch that. Could you say it another way?"});
     }
   }

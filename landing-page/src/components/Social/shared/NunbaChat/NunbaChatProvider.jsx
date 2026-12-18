@@ -277,8 +277,8 @@ export default function NunbaChatProvider({children}) {
   // currentAgent so the visible thread never jumps.
   const adoptedPromptIdRef = useRef(null);
   const [availableAgents, setAvailableAgents] = useState([]);
-  // The speaker starts from the same storage reading Demopage uses (consent
-  // granted AND the saved `tts_enabled` choice) and the choice is saved when
+  // The speaker starts from the same storage reading Demopage uses (on unless
+  // the person chose quiet or switched the speaker off) and the choice is saved when
   // the user changes it (effect below), so the panel does not fall silent
   // every session, and a speaker left on in Demopage is on here.
   const [ttsEnabled, setTtsEnabled] = useState(() =>
@@ -324,9 +324,8 @@ export default function NunbaChatProvider({children}) {
   // alias in the deps.
   //
   // Neither the stop nor the save runs on mount, only on a change: a save on
-  // mount would overwrite a stored 'true' with the false initialTtsEnabled
-  // returns while consent is not granted yet, and a stop on mount would pause
-  // the shared audio element for nothing.
+  // mount would write a choice the person never made, and a stop on mount
+  // would pause the shared audio element for nothing.
   const ttsEnabledRef = useRef(ttsEnabled);
   const ttsMountedRef = useRef(false);
   const stopTts = tts.stop;
@@ -878,6 +877,17 @@ export default function NunbaChatProvider({children}) {
           });
 
           const data = res.data || res || {};
+          // `kept`: the message came while the agent was answering an
+          // earlier one.  It is kept and answered with that turn, so its own
+          // reply has no words by design: no bubble, no fallback line and no
+          // voice, and the running turn stays the one whose clips play
+          // (owner 2026-12-15: the app speaks no canned line).  This send
+          // stops waiting.
+          if (data.kept) {
+            setIsLoading(false);
+            setIsTyping(false);
+            return;
+          }
           const reply =
             data.text ||
             data.response ||

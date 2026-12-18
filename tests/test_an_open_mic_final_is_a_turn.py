@@ -97,7 +97,25 @@ def test_a_reply_that_still_says_not_addressed_is_read_as_any_reply(client, hart
 # "send your message again".
 # ---------------------------------------------------------------------------
 KEPT_FINAL = {'text': '', 'response': '', 'kept': True,
-              'reason': 'heard while answering; answered next'}
+              'reason': 'received while answering an earlier message; answered with it'}
+
+
+def test_the_kept_reply_has_one_shape_whoever_writes_it(client, hartos, llama_up):
+    """Review rv_a14d F7: this route wrote the kept reply out twice (the
+    pass-through of HARTOS's and the copy of a running turn), with different
+    keys.  One builder writes both: the same keys, HARTOS's reason passed on,
+    and the agent on the pass-through."""
+    import routes.chatbot_routes as cr
+    _built(hartos.prompts_dir)
+    hartos.state['reply'] = dict(KEPT_FINAL)
+    passed_on = _turn(client, _rid('shape'), open_mic=True).get_json()
+    with client.application.app_context():
+        copy = cr._a_copy_answered_at_once('msg_1795671254000_copy01').get_json()
+    assert passed_on['reason'] == KEPT_FINAL['reason']
+    assert passed_on['text'] == passed_on['response'] == ''
+    assert set(passed_on) - {'agent_id'} == set(copy)
+    for key in ('kept', 'success', 'agent_type', 'source', 'text', 'response'):
+        assert passed_on[key] == copy[key], key
 
 
 class _LlamaReply:
