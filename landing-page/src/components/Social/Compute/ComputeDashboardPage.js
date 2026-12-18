@@ -39,12 +39,15 @@ export default function ComputeDashboardPage() {
         computeApi.impact(),
         computeApi.communityImpact(),
       ]);
+      // Each settled value is a response BODY (axiosFactory's interceptor
+      // returns response.data), and HARTOS answers all three with _ok,
+      // {success, data}: the payload is `.data`, one level.
       if (statusRes.status === 'fulfilled')
-        setStatus(statusRes.value?.data?.data || {});
+        setStatus(statusRes.value?.data || {});
       if (impactRes.status === 'fulfilled')
-        setImpact(impactRes.value?.data?.data || {});
+        setImpact(impactRes.value?.data || {});
       if (communityRes.status === 'fulfilled')
-        setCommunityImpact(communityRes.value?.data?.data || {});
+        setCommunityImpact(communityRes.value?.data || {});
     } catch (e) {
       /* graceful */
     }
