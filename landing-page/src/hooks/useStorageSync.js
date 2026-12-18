@@ -125,6 +125,56 @@ export async function restoreDesktopLogin(refused) {
   return true;
 }
 
+// The keyset of a cloud sign-in, as setAuthFromOtp writes it, so
+// readAuthSession resolves status='cloud' and the sidebar shows the email.
+// A cloud sign-in clears any guest identity and pending sentinels (same
+// mutual-exclusion contract as setAuthFromOtp).
+function writeCloudLogin(values) {
+  localStorage.setItem('access_token', values.access_token);
+  const enc_user = encrypt(String(values.user_id));
+  if (enc_user) localStorage.setItem('user_id', enc_user);
+  if (values.email) {
+    const enc_email = encrypt(String(values.email));
+    if (enc_email) localStorage.setItem('email_address', enc_email);
+  }
+  ['guest_mode', 'guest_user_id', 'guest_name',
+   'guest_name_verified', 'pending_cloud_user_id',
+   'pending_cloud_email'].forEach((k) => localStorage.removeItem(k));
+}
+
+/**
+ * A window left holding a guest token outside guest mode takes the
+ * desktop's cloud login.  Live 18 Dec: the packaged app's own WebKit store
+ * got a guest token on its first launch (15 Dec) but never guest_mode or
+ * the cloud user_id, so readAuthSession found neither a cloud nor a guest
+ * session ("Please login to talk to agent."), while user_data.json held
+ * the desktop's sign-in (17350).  The token in the window kept the hydrate
+ * below from ever running, and set_storage refuses the window's guest
+ * token over the login on file (6f7c787b), so neither side healed.  The
+ * desktop's login stays (owner 13 Dec); the window goes on with it.  A
+ * window in guest mode, or one whose desktop has no cloud login, is left
+ * alone.  Resolves true when the window took the desktop's login.
+ */
+async function adoptDesktopLoginOverStrayGuest(isCancelled) {
+  const tok = localStorage.getItem('access_token');
+  if (!isGuestJwt(tok) || localStorage.getItem('guest_mode') === 'true'
+      || localStorage.getItem('user_id')) return false;
+  const [user_id, access_token] = await Promise.all([
+    fetchStorageKey('user_id'), fetchStorageKey('access_token'),
+  ]);
+  if (isCancelled() || !user_id || !access_token || isGuestJwt(access_token)
+      || localStorage.getItem('access_token') !== tok) return false;
+  const email = await fetchStorageKey('email');
+  if (isCancelled() || localStorage.getItem('access_token') !== tok) return false;
+  writeCloudLogin({user_id, access_token, email});
+  try {
+    window.dispatchEvent(new CustomEvent('nunba:auth_changed', {
+      detail: {source: 'storage_desktop_login', user_id: String(user_id)},
+    }));
+  } catch (_e) { /* same-origin, never throws */ }
+  return true;
+}
+
 function setIfTruthy(key, value) {
   if (value) localStorage.setItem(key, String(value));
 }
@@ -224,6 +274,8 @@ export default function useStorageSync() {
         // Must run before the hart top-up below: a stale sealed flag would
         // both keep the ceremony gated off and get re-POSTed into the file.
         await consumeHartResetMarker();
+        if (cancelled) return;
+        await adoptDesktopLoginOverStrayGuest(() => cancelled);
         if (cancelled) return;
         const tok = localStorage.getItem('access_token');
         const guestTok = isGuestJwt(tok);
@@ -344,19 +396,7 @@ export default function useStorageSync() {
           // signin.  Mirror setAuthFromOtp's post-OTP keyset so
           // readAuthSession matches and the sidebar resolves the
           // email instead of falling to 'Account'.
-          localStorage.setItem('access_token', values.access_token);
-          const enc_user = encrypt(String(values.user_id));
-          if (enc_user) localStorage.setItem('user_id', enc_user);
-          if (values.email) {
-            const enc_email = encrypt(String(values.email));
-            if (enc_email) localStorage.setItem('email_address', enc_email);
-          }
-          // Cloud signin clears any prior guest identity + pending
-          // sentinels — same mutual-exclusion contract as
-          // setAuthFromOtp:349-351.
-          ['guest_mode', 'guest_user_id', 'guest_name',
-           'guest_name_verified', 'pending_cloud_user_id',
-           'pending_cloud_email'].forEach((k) => localStorage.removeItem(k));
+          writeCloudLogin(values);
         } else {
           // GUEST hydration OR partial-cloud-state (user_id known
           // but no access_token).  Write the guest keyset so
