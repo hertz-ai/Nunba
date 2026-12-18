@@ -20,6 +20,13 @@ def client():
     try:
         from main import app
         app.config['TESTING'] = True
+        # The social, upload, agent-engine and intelligence routes these
+        # tests call are HARTOS's, registered during its bootstrap; wait for
+        # the whole bootstrap to finish.  If it has not, the tests run anyway:
+        # the route tests then get 404s, and the ones that need a login skip
+        # with "Auth failed".
+        from tests.conftest import hartos_bootstrap_unfinished
+        hartos_bootstrap_unfinished()
         with app.test_client() as c:
             yield c
     except Exception as e:
