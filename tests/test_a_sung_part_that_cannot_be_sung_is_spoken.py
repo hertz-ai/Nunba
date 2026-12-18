@@ -174,23 +174,30 @@ POLL_STEP_S = 2  # the loop's own sleep between polls; the wait may end one step
 class _Singer:
     """media_agent as _synth_media_segment sees it.  The submit is queued (the
     real 'pending' answer); each poll answers 'processing' until ``done_after``
-    polls, then the real 'completed' answer with the file's url.
+    polls, then the real 'completed' answer: the song kept in the singer's
+    folder ``kept_dir`` (composer_output_dir()), named by the node's relative
+    url for it and the kept file's path (media_agent._keep_composition).
     ``loading_s``: the first job after a singer start.  AceStep loads its models
     on its own event loop and answers no status read until then, so a read
     waits until the load ends or its own timeout does, and a read that times
     out answers in the real one's shape for it (media_agent's except branch)."""
 
-    def __init__(self, monkeypatch, done_after=None, loading_s=0):
+    def __init__(self, monkeypatch, done_after=None, loading_s=0, kept_dir=None):
         import json
         import sys
         import time
         import types
+        from pathlib import Path
         self.polls, self.done_after = 0, done_after
         self.now = [1_000_000.0]
         self.loaded_at = self.now[0] + loading_s
+        # Where the finished song is kept and answered; a test may point it elsewhere.
+        self.kept_dir = kept_dir
+        self.song_at = os.path.join(kept_dir, 'song.wav') if kept_dir else None
         monkeypatch.setattr(time, 'time', lambda: self.now[0])
         monkeypatch.setattr(time, 'sleep', self._sleep)
         mod = types.ModuleType('integrations.service_tools.media_agent')
+        mod.composer_output_dir = lambda: Path(self.kept_dir)
         mod.MEDIA_FAILED_STATUSES = frozenset({'failed', 'error'})
         mod.generate_media = lambda **_kw: json.dumps({
             'status': 'pending', 'output_modality': 'audio_music',
@@ -204,9 +211,15 @@ class _Singer:
         from integrations.service_tools.vram_manager import vram_manager
         monkeypatch.setattr(vram_manager, 'detect_gpu',
                             lambda *a, **k: {'free_gb': 0.0, 'cuda_available': False})
-        # A finished file is fetched over HTTP: the bytes of a real WAV.
+        # A url is fetched by the real requests, which cannot fetch the node-relative
+        # url the real singer answers ("No scheme supplied", rv_sing2 P1).
         import requests
-        monkeypatch.setattr(requests, 'get', self._get)
+        real_get, self.fetched = requests.get, []
+
+        def _get(url, *a, **kw):
+            self.fetched.append(url)
+            return real_get(url, *a, **kw)
+        monkeypatch.setattr(requests, 'get', _get)
         self._json = json
 
     def _sleep(self, seconds=0, *_a, **_k):
@@ -227,23 +240,16 @@ class _Singer:
                 'error': "HTTPConnectionPool(host='127.0.0.1', port=1): Read timed out. "
                          f"(read timeout={timeout})"})
         if self.done_after is not None and self.polls >= self.done_after:
+            # media_agent._keep_composition: the song is copied into composer_output_dir()
+            # and answered as '/api/voice/audio/<name>' with the kept file's path.
+            os.makedirs(os.path.dirname(self.song_at), exist_ok=True)
+            _tone(self.song_at, 1.5)
             return self._json.dumps({
                 'task_id': task_id, 'status': 'completed', 'progress': 100,
-                'results': [{'type': 'audio', 'url': 'http://127.0.0.1:1/song.wav',
-                             'path': 'song.wav'}]})
+                'results': [{'type': 'audio',
+                             'url': f'/api/voice/audio/{os.path.basename(self.song_at)}',
+                             'path': self.song_at}]})
         return self._json.dumps({'task_id': task_id, 'status': 'processing', 'progress': 0})
-
-    def _get(self, url, **_kw):
-        import tempfile
-        from types import SimpleNamespace
-        tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
-        tmp.close()
-        _tone(tmp.name, 1.5)
-        with open(tmp.name, 'rb') as f:
-            data = f.read()
-        os.unlink(tmp.name)
-        return SimpleNamespace(raise_for_status=lambda: None,
-                               iter_content=lambda chunk_size=65536: [data])
 
 
 def _live_rtf():
@@ -312,10 +318,26 @@ def test_a_long_part_on_a_loading_singer_holds_no_longer_than_one_read(
 def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path, done_after):
     """The other side: a part made inside the time it takes to play is sung, not spoken.  Poll 8
     of a 15 s part is the loop's last look, one step past its deadline: it counts when the singer
-    answers within the time that was left before that look's 2 s sleep (here at once)."""
-    singer = _Singer(monkeypatch, done_after=done_after)
+    answers within the time that was left before that look's 2 s sleep (here at once).
+    rv_sing2 P1: the singer answers a finished song as the node's relative url beside the kept
+    file; the url's GET raised "No scheme supplied", so every song made in time was spoken."""
+    singer = _Singer(monkeypatch, done_after=done_after, kept_dir=str(tmp_path / 'output'))
     del engine._synth_sing_segment
     out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
     assert [t.strip() for t, _ in engine.spoken] == ['Listen.']
     assert singer.polls == done_after
     assert _seconds(out) == pytest.approx(0.5 + 1.5, abs=0.02)
+    assert singer.fetched == [], 'the song kept on this node is taken from it, not over HTTP'
+
+
+def test_a_song_answered_outside_the_singers_folder_is_not_taken(engine, monkeypatch, tmp_path):
+    """rv_sing2 P1's limit: a status answer names a file, and only a file inside the folder the
+    singer keeps its songs in (composer_output_dir) is opened.  Here the answer climbs out of
+    that folder with '..' to a file that is there: it is not taken, and the words are spoken."""
+    singer = _Singer(monkeypatch, done_after=3, kept_dir=str(tmp_path / 'output'))
+    singer.song_at = os.path.join(singer.kept_dir, '..', 'elsewhere.wav')
+    del engine._synth_sing_segment
+    out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
+    assert os.path.isfile(tmp_path / 'elsewhere.wav'), 'the file was there to be taken'
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star']
+    assert _seconds(out) == pytest.approx(0.5 + 0.5, abs=0.02)

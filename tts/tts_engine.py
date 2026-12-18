@@ -1934,6 +1934,39 @@ def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
             return False
 
 
+def kept_composition_path(result) -> str | None:
+    """The file a finished composition is kept in on this node, or None.
+
+    HARTOS media_agent keeps a finished AceStep composition in its
+    composer_output_dir() and answers it as the node-relative url
+    '/api/voice/audio/<name>' with the kept file's 'path' beside it
+    (HARTOS 6759fbfa6).  No HTTP client can fetch a relative url (requests:
+    "No scheme supplied"), so a reader on this node takes the file.  It is
+    taken only when the path, with links and '..' resolved, names a file in
+    that folder, the one /api/voice/audio serves: a status answer never
+    opens a file anywhere else on the machine.  None: fetch the url, as
+    before.  The one rule for both readers of a finished job, a reply's
+    sung or music part (_synth_media_segment) and the kids route's music
+    (routes/kids_media_routes._async_generate).
+    """
+    results = result.get('results') or []
+    path = results[0].get('path') if results else None
+    if not path:
+        return None
+    try:
+        from integrations.service_tools.media_agent import composer_output_dir
+        kept = Path(path).resolve()
+        inside = kept.is_relative_to(Path(composer_output_dir()).resolve())
+    except (ImportError, OSError, TypeError, ValueError) as e:
+        logger.warning(f"A finished composition at {path!r} was not taken: {e}")
+        return None
+    if not inside:
+        logger.warning(f"A finished composition at {path!r} is outside the "
+                       f"composer's folder; not taken")
+        return None
+    return str(kept) if kept.is_file() else None
+
+
 # ════════════════════════════════════════════════════════════════════
 # MAIN TTS ENGINE — multi-engine routing + pre-synth
 # ════════════════════════════════════════════════════════════════════
@@ -4857,11 +4890,23 @@ class TTSEngine:
                 input_text=text, duration=duration, style=genre)
             result = _json.loads(raw) if isinstance(raw, str) else raw
 
-            # Completed synchronously — URL may be top-level or inside results[]
-            url = (result.get('url') or result.get('audio_url')
-                   or (result.get('results', [{}])[0].get('url')
-                       if result.get('results') else None))
-            if result.get('status') == 'completed' and url:
+            def _take(done):
+                """A finished job's file into out_path: the file kept on this
+                node (kept_composition_path), else the answer's url.  None
+                when it names neither.  rv_sing2 P1: AceStep's finished song
+                is answered as '/api/voice/audio/<name>', the GET raised "No
+                scheme supplied", and every song made in time was spoken."""
+                kept = kept_composition_path(done)
+                if kept:
+                    import shutil
+                    shutil.copyfile(kept, out_path)
+                    return out_path
+                # URL may be top-level or inside results[]
+                url = (done.get('url') or done.get('audio_url')
+                       or (done.get('results', [{}])[0].get('url')
+                           if done.get('results') else None))
+                if not url:
+                    return None
                 # urllib.request.urlretrieve has NO timeout kwarg — a stuck
                 # remote URL hangs the chat hot path indefinitely (Gate 7
                 # banned pattern, same class as the wmic 27-min hang).
@@ -4874,6 +4919,10 @@ class TTSEngine:
                         if _chunk:
                             _of.write(_chunk)
                 return out_path
+
+            # Completed synchronously
+            if result.get('status') == 'completed' and (taken := _take(result)):
+                return taken
 
             # Async — poll until done, respecting ledger pause/cancel
             task_id = result.get('task_id') or result.get('pending_task_id')
@@ -4924,20 +4973,7 @@ class TTSEngine:
                     poll_raw = read_media_status(task_id, timeout=left)
                     poll = _json.loads(poll_raw) if isinstance(poll_raw, str) else poll_raw
                     if poll.get('status') == 'completed':
-                        dl_url = (poll.get('url') or poll.get('audio_url')
-                                  or (poll.get('results', [{}])[0].get('url')
-                                      if poll.get('results') else None))
-                        if dl_url:
-                            # See note above — urlretrieve cannot timeout.
-                            import requests as _req
-                            _resp = _req.get(dl_url, timeout=60, stream=True)
-                            _resp.raise_for_status()
-                            with open(out_path, 'wb') as _of:
-                                for _chunk in _resp.iter_content(chunk_size=65536):
-                                    if _chunk:
-                                        _of.write(_chunk)
-                            return out_path
-                        return None
+                        return _take(poll)
                     # check_media_status reports an AceStep failure as
                     # 'error' and a video sidecar's as 'failed'; testing
                     # only 'failed' polled every failed composition to the
