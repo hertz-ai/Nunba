@@ -4880,7 +4880,17 @@ class TTSEngine:
             ledger_task_id = kwargs.get('task_id')  # agent_ledger task
             if task_id:
                 import time as _t
-                deadline = _t.time() + 120
+
+                # A part is waited for no longer than it takes to play: this
+                # runs on the reply's one speech worker, and a maker slower
+                # than real time (HARTOS LIVE_RTF, what a live session needs)
+                # holds every reply after it.  Past that a sung part's words
+                # are spoken (_speak_unsung_words) and its making goes on for
+                # nobody.  Live 2026-12-18: a singer on the CPU that never
+                # finished held one sentence 219 s, 120 of them here.
+                from integrations.service_tools.vram_manager import LIVE_RTF
+                wait_s = duration / LIVE_RTF
+                deadline = _t.time() + wait_s
                 while _t.time() < deadline:
                     # Check ledger: paused tasks wait, cancelled tasks abort
                     if ledger_task_id:
@@ -4922,6 +4932,8 @@ class TTSEngine:
                     elif poll.get('status') in MEDIA_FAILED_STATUSES:
                         logger.warning(f"Media task failed: {poll.get('error')}")
                         return None
+                logger.info(f"Media task {task_id} not made within {wait_s:g} s "
+                            f"(a {duration} s part); not waited for")
         except Exception as e:
             logger.warning(f"Media gen ({modality}) failed: {e}")
         return None
