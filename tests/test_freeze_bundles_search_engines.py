@@ -101,3 +101,31 @@ def test_a_built_bundle_carries_the_modules_chardet_s_orchestrator_imports():
     assert {'binary', 'bom'} <= modules, (
         f"build/Nunba/lib/chardet/pipeline lacks {sorted({'binary', 'bom'} - modules)}: "
         "crawl4ai cannot import in Nunba.exe and every page read is the plain reader's")
+
+
+# rich, the next miss behind chardet (installed build #52, 15 Dec 2026).
+# With chardet whole, crawl4ai got one import further and stopped at "No
+# module named 'rich.layout'": crawl4ai imports rich.layout from a place the
+# tracer did not follow, so the traced copy in lib/ had 74 of rich's 100
+# modules and no layout, and lib/ is ahead of the full copy on the path.
+# Every page read still fell back to the plain reader.  The app's own
+# crawl4ai setup (HARTOS runtime_manager._pip_import_error) is what imports
+# crawl4ai in the running app and reports the reason; these pin the bundle.
+
+_RICH = os.path.join(_REPO, 'build', 'Nunba', 'lib', 'rich')
+
+
+@pytest.mark.parametrize('script', FREEZE_SCRIPTS)
+def test_every_freeze_script_bundles_rich_whole(script):
+    assert 'rich' in _named_packages(script), (
+        f"scripts/{script} does not name 'rich' as a package: the tracer "
+        "drops rich.layout, and crawl4ai cannot import in the frozen app")
+
+
+@pytest.mark.skipif(not os.path.isdir(_RICH),
+                    reason='no frozen bundle with rich at build/Nunba')
+def test_a_built_bundle_carries_the_rich_module_crawl4ai_imports():
+    modules = {n.split('.')[0] for n in os.listdir(_RICH)}
+    assert 'layout' in modules, (
+        "build/Nunba/lib/rich has no layout module: crawl4ai cannot import "
+        "in Nunba.exe and every page read is the plain reader's")

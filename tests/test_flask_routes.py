@@ -113,18 +113,25 @@ class TestAdminModels:
 # 5. SSE Events Endpoint
 # ==========================================================================
 class TestSSEEvents:
+    """Asked from another machine: this one needs no token, and the stream
+    it gets never ends."""
+
+    LAN = {'REMOTE_ADDR': '192.168.0.50'}
+
     def test_sse_requires_token(self, client):
-        resp = client.get('/api/social/events/stream')
+        resp = client.get('/api/social/events/stream', environ_base=self.LAN)
         assert resp.status_code == 401
         data = resp.get_json()
         assert 'error' in data or 'token' in str(data).lower()
 
     def test_sse_rejects_invalid_token(self, client):
-        resp = client.get('/api/social/events/stream?token=invalid')
+        resp = client.get('/api/social/events/stream?token=invalid',
+                          environ_base=self.LAN)
         assert resp.status_code in (401, 500)
 
     def test_sse_empty_token(self, client):
-        resp = client.get('/api/social/events/stream?token=')
+        resp = client.get('/api/social/events/stream?token=',
+                          environ_base=self.LAN)
         assert resp.status_code == 401
 
 
