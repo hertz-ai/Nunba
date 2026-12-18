@@ -169,7 +169,7 @@ build_exe_options = {
         "llama.llama_installer", "llama.llama_config", "llama.llama_health_endpoint",
         "desktop.tray_handler", "desktop.platform_utils", "tts.piper_tts",
         "tts.vibevoice_tts", "tts.tts_engine", "tts.package_installer", "desktop.ai_installer",
-        "desktop.crash_reporter", "desktop.config",
+        "desktop.crash_reporter", "desktop.config", "desktop.clipboard_monitor",
         "routes.hartos_backend_adapter",
         "desktop.ai_key_vault",
         # langchain_classic uses __getattr__ + create_importer for lazy imports.
