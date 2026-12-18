@@ -119,6 +119,11 @@ export function startLiveAvatar({streamUrl, seconds}) {
     // length (the model evicted or failed mid-reply): the caller then says the rest.
     const playedS = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
     const cut = played && totalS > 0 && playedS < totalS - CUT_SLACK_S;
+    // The face's end is logged beside its start ("[TTS] Face starts"), so the log says what
+    // was sounding when (owner 2026-12-18, two audio at once): how it ended and how far it got.
+    const how = {onEnd: 'ended', onFail: 'failed', onStop: 'stopped'}[which] || which;
+    console.log(`[TTS] Face ends ${streamUrl}: ${how}, played ${playedS.toFixed(2)} s`
+      + ` of ${Number(totalS || 0).toFixed(2)} s${played ? '' : ', never started'}`);
     if (video) {
       video.pause();
       video.muted = true; // the element goes back to the (silent) idle video
