@@ -7166,6 +7166,10 @@ def start_background_services():
 
 
 if __name__ == '__main__':
+    # Selector loops on Windows before any loop exists, so the server keeps
+    # listening when a client resets mid-accept (reason in the docstring).
+    from core.event_loop import use_selector_loop_policy
+    use_selector_loop_policy()
     try:
         # Log Python version and environment info
         logging.info(f"Python version: {sys.version}")
