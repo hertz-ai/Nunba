@@ -19,15 +19,42 @@ function transport(status = 200, body = {status: 'ok'}) {
     posted.push({url, init, body: JSON.parse(init.body)});
     return Promise.resolve({ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body)});
   };
+  // What the embed shows the person: every message the transport hands over.
+  const shown = [];
   const t = createGatewayTransport({
-    sink: {request: () => Promise.resolve({ok: true})},
+    sink: {
+      request: () => Promise.resolve({ok: true}),
+      message: (m) => { shown.push(m.text); },
+      fragment: () => {}, layout: () => {},
+    },
     gatewayUrl: '/agent',
     getToken: async () => 'tok-person',
     fetchImpl,
     realtime: {on: () => () => {}, off: () => {}},
   });
-  return {t, posted};
+  return {t, posted, shown};
 }
+
+// Owner 2026-12-15: a message sent while the agent is still answering an
+// earlier one is kept and answered with that turn.  /chat answers it at once
+// with no words and `kept: true`; the app says no sentence of its own.
+test('a message kept for the running turn shows nothing: no line and no fallback', async () => {
+  const {t, shown} = transport(200, {text: '', response: '', kept: true, success: true});
+  await t.send('and one more thing');
+  expect(shown).toEqual([]);
+});
+
+test('a reply with no words that is not kept still says it was not understood', async () => {
+  const {t, shown} = transport(200, {text: '', response: ''});
+  await t.send('hello');
+  expect(shown).toEqual(["I didn't catch that. Could you say it another way?"]);
+});
+
+test('a reply with words shows them', async () => {
+  const {t, shown} = transport(200, {text: 'Two apples are in your cart.'});
+  await t.send('what is in my cart');
+  expect(shown).toEqual(['Two apples are in your cart.']);
+});
 
 test("an ask's yes is its answer, sent with the ask's id and the person's token", async () => {
   const {t, posted} = transport(200, {status: 'ok', ask_id: ASK});
