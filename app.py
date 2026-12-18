@@ -36,6 +36,28 @@ import importlib.metadata as _md_safe
 import os
 import sys
 
+# Block user site-packages for every subprocess, unconditionally.
+# Rationale (2026-04-25 incident): a stale hevolve_backend-0.0.1.dev339
+# wheel had dropped a partial ``core/`` package at
+# ``%APPDATA%\Roaming\Python\Python312\site-packages\core`` two months
+# earlier.  Python's default sys.path puts that user-site AHEAD of
+# python-embed's own site-packages AND the freeze-bundled top-level
+# ``core/``, so ``import core`` bound to the 7-submodule stale copy
+# and every ``from core.gpu_tier import ...`` in main.py raised
+# ModuleNotFoundError in the running installed Nunba.exe.
+#
+# ``_isolate_frozen_imports()`` below scrubs sys.path correctly, but
+# it runs AFTER torch pre-warm and pycparser preload — so setting
+# PYTHONNOUSERSITE here (module top, before anything else) guarantees
+# every subprocess spawned from ANY point in app.py inherits the
+# user-site block, even if spawned before _isolate_frozen_imports()
+# fires.  The current interpreter's sys.path is still fixed by
+# _isolate_frozen_imports; this is purely a belt for children.
+# Kept above the early-boot crash logger and the macOS -c/-m shim below:
+# 780b4fb inserted the logger above this line, after which it no longer ran
+# "before anything else".  No test pins this placement.
+os.environ.setdefault('PYTHONNOUSERSITE', '1')
+
 
 # ── Early-boot crash logger ─────────────────────────────────────────
 # Witnessed 2026-05-14 (run 25852109063, 25853614289 build-macos):
@@ -159,25 +181,6 @@ if sys.platform == 'darwin' and len(sys.argv) > 1:
         sys.argv = [_shim_mod] + _shim_rest[2:]
         _runpy.run_module(_shim_mod, run_name='__main__', alter_sys=True)
         sys.exit(0)
-
-# Block user site-packages for every subprocess, unconditionally.
-# Rationale (2026-04-25 incident): a stale hevolve_backend-0.0.1.dev339
-# wheel had dropped a partial ``core/`` package at
-# ``%APPDATA%\Roaming\Python\Python312\site-packages\core`` two months
-# earlier.  Python's default sys.path puts that user-site AHEAD of
-# python-embed's own site-packages AND the freeze-bundled top-level
-# ``core/``, so ``import core`` bound to the 7-submodule stale copy
-# and every ``from core.gpu_tier import ...`` in main.py raised
-# ModuleNotFoundError in the running installed Nunba.exe.
-#
-# ``_isolate_frozen_imports()`` below scrubs sys.path correctly, but
-# it runs AFTER torch pre-warm and pycparser preload — so setting
-# PYTHONNOUSERSITE here (module top, before anything else) guarantees
-# every subprocess spawned from ANY point in app.py inherits the
-# user-site block, even if spawned before _isolate_frozen_imports()
-# fires.  The current interpreter's sys.path is still fixed by
-# _isolate_frozen_imports; this is purely a belt for children.
-os.environ.setdefault('PYTHONNOUSERSITE', '1')
 
 # PyTorch CUDA: expandable segments MUST be set before first `import torch`.
 # Frozen fixes below import langchain which can pull in torch transitively.
@@ -2296,8 +2299,8 @@ def _load_indicator():
     if indicator_module is not None:
         return
     try:
-        if sys.platform == 'darwin':
-            return  # macOS: NSWindow must be on main thread
+        # On macOS the module loads but builds no ribbon:
+        # desktop.indicator_window.initialize_indicator refuses there.
         indicator_module = importlib.import_module('desktop.indicator_window')
         INDICATOR_AVAILABLE = True
     except ImportError:
@@ -4956,10 +4959,9 @@ def check_existing_user_data():
         return "https://hevolve.hertzai.com/agents/Instructable-Agent?companion=true"
 
 def initialize_indicator(server_port=5000):
-    """Initialize the indicator window if available"""
-    import sys
-    if sys.platform == "darwin":
-        return  # NSWindow must be on main thread
+    """Initialize the indicator window if available.  On macOS
+    desktop.indicator_window.initialize_indicator itself builds nothing:
+    Tk must run on the main thread there."""
     if not INDICATOR_AVAILABLE:
         return False
 
@@ -5862,8 +5864,13 @@ def start_flask():
             if INDICATOR_AVAILABLE:
                 try:
                     text = (request.args.get('text') or '').strip()
-                    indicator_module.toggle_indicator(True, text=text or None)
-                    return jsonify({"success": True, "status": "showing"})
+                    # toggle_indicator answers whether the ribbon is up; on
+                    # macOS it builds none, and HARTOS's demonstration recorder
+                    # (integrations.vlm.activity_stream._ribbon) reads success
+                    # as "the owner can see the AI is in control".
+                    shown = indicator_module.toggle_indicator(True, text=text or None)
+                    return jsonify({"success": bool(shown),
+                                    "status": "showing" if shown else "not shown"})
                 except Exception as e:
                     return jsonify({"success": False, "error": str(e)})
             else:
@@ -5879,8 +5886,9 @@ def start_flask():
             _load_indicator()
             if INDICATOR_AVAILABLE:
                 try:
-                    indicator_module.toggle_indicator(False)
-                    return jsonify({"success": True, "status": "hidden"})
+                    still_up = indicator_module.toggle_indicator(False)
+                    return jsonify({"success": not still_up,
+                                    "status": "showing" if still_up else "hidden"})
                 except Exception as e:
                     return jsonify({"success": False, "error": str(e)})
             else:

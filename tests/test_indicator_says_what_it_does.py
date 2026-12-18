@@ -134,3 +134,84 @@ def test_source_guard_indicator_routes_are_loopback_or_token_only():
         decorators = [getattr(d, 'id', None) for d in fn.decorator_list]
         assert rule in decorators, (
             f'{name} does not carry {rule}: reachable by a LAN peer or a web page')
+
+
+@pytest.mark.parametrize('name', ['show_indicator_endpoint',
+                                  'hide_indicator_endpoint'])
+def test_source_guard_show_and_hide_report_what_the_ribbon_did(name):
+    """show and hide answer with toggle_indicator's own result, never a fixed
+    success: True.  On macOS no ribbon is built, and HARTOS's demonstration
+    recorder (integrations.vlm.activity_stream._ribbon) reads success as "the
+    owner can see the AI is in control" before it captures any input."""
+    fn = _route_handler(name)
+    fixed = [d for d in ast.walk(fn) if isinstance(d, ast.Dict)
+             for k, v in zip(d.keys, d.values)
+             if isinstance(k, ast.Constant) and k.value == 'success'
+             and isinstance(v, ast.Constant) and v.value is True]
+    assert not fixed, f'{name} reports success: True whatever the ribbon did'
+
+
+# What show and hide answer, through Flask's test client (review of #86,
+# 11 Dec).  app.py's own two handlers, compiled from its source by
+# tests/test_desktop_owner_identity._route_body (importing app.py boots the
+# desktop), behind their real routes.auth guard; only the ribbon module is
+# stood in, and toggle_indicator answers what each test says.
+
+@pytest.fixture
+def ribbon_routes():
+    """(client, answers, calls): answers[show] is what toggle_indicator(show)
+    returns, calls is every (show, text) it was asked."""
+    import flask
+
+    from tests.test_desktop_owner_identity import _route_body
+    answers, calls = {}, []
+
+    def toggle_indicator(show=True, server_port=5000, text=None):
+        calls.append((show, text))
+        return answers[show]
+
+    app = flask.Flask('desktop')
+    for name, rule in (('show_indicator_endpoint', '/indicator/show'),
+                       ('hide_indicator_endpoint', '/indicator/hide')):
+        ns = _route_body(name)
+        ns.update(request=flask.request, jsonify=flask.jsonify,
+                  _load_indicator=lambda: None, INDICATOR_AVAILABLE=True,
+                  indicator_module=types.SimpleNamespace(
+                      toggle_indicator=toggle_indicator))
+        app.add_url_rule(rule, name, ns[name], methods=['GET', 'OPTIONS'])
+    return app.test_client(), answers, calls
+
+
+def test_a_show_that_put_no_ribbon_up_answers_success_false(ribbon_routes):
+    """macOS builds no ribbon (indicator_window.initialize_indicator refuses
+    there), so toggle_indicator(True) answers False.  HARTOS's demonstration
+    recorder reads success as "the owner can see the AI is in control"
+    (activity_stream._ribbon) and must not start capturing on this answer."""
+    client, answers, calls = ribbon_routes
+    answers[True] = False
+
+    resp = client.get('/indicator/show?text=Recording your steps')
+
+    assert resp.status_code == 200
+    assert resp.get_json() == {'success': False, 'status': 'not shown'}
+    assert calls == [(True, 'Recording your steps')]
+
+
+def test_a_show_that_put_the_ribbon_up_answers_success_true(ribbon_routes):
+    client, answers, _calls = ribbon_routes
+    answers[True] = True
+
+    assert client.get('/indicator/show').get_json() == {
+        'success': True, 'status': 'showing'}
+
+
+@pytest.mark.parametrize('still_up,answer', [
+    (False, {'success': True, 'status': 'hidden'}),
+    (True, {'success': False, 'status': 'showing'}),
+])
+def test_hide_answers_whether_the_ribbon_went_down(ribbon_routes, still_up, answer):
+    client, answers, calls = ribbon_routes
+    answers[False] = still_up
+
+    assert client.get('/indicator/hide').get_json() == answer
+    assert calls == [(False, None)]
