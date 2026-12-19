@@ -78,7 +78,7 @@ def test_a_fresh_config_on_a_gpu_machine_says_gpu(vm, tmp_path):
     """The installer has not looked for its binary yet: it is asked to."""
     cfg, _ = _config(vm, tmp_path)
     assert cfg.installer.binary_supports_gpu is False
-    assert cfg.say_where_the_chat_model_goes() is True
+    assert cfg.say_where_the_chat_model_goes() == 'gpu'
     assert cfg.installer.looked == 1
     assert vm.llm_reserve_gb() == HELD
     with pytest.MonkeyPatch.context() as mp:
@@ -143,7 +143,7 @@ def test_boot_and_its_start_together_hold_until_boot_closes(vm, tmp_path):
     """main.py: said before any thread, then the boot thread's start, then
     the thread's own close."""
     cfg, seen = _config(vm, tmp_path)
-    assert cfg.say_where_the_chat_model_goes() is True      # boot
+    assert cfg.say_where_the_chat_model_goes() == 'gpu'      # boot
     assert cfg.start_server() is True                       # boot thread
     assert seen['held_during_start'] == HELD
     assert vm.llm_reserve_gb() == HELD                      # boot not closed
@@ -181,7 +181,7 @@ def test_a_close_that_cannot_read_the_placement_still_closes(vm, tmp_path):
     own try, so a failure there left the count of starts above 0 and the
     room held all session."""
     cfg, _ = _config(vm, tmp_path)
-    assert cfg.say_where_the_chat_model_goes() is True
+    assert cfg.say_where_the_chat_model_goes() == 'gpu'
     assert vm.llm_reserve_gb() == HELD
 
     def _blind():
@@ -274,7 +274,7 @@ def test_boots_close_builds_no_config_and_closes_once(vm, tmp_path):
 
     ns, _ = _boot_block(_factory, _init)
     assert vm.llm_reserve_gb() == HELD          # handed over, still owed
-    vm.llm_start_began(on_gpu=True)             # a second start under way
+    vm.llm_start_began(mode='gpu')             # a second start under way
     ns['_close_chat_model_boot'](False)
     ns['_close_chat_model_boot'](False)         # a second close is nothing
     assert built == [1]
@@ -294,7 +294,7 @@ def test_a_boot_close_whose_config_fails_still_tells_the_manager(vm, tmp_path):
     ns, _ = _boot_block(lambda: cfg, _init)
     assert vm.llm_reserve_gb() == HELD
 
-    def _broken(served):
+    def _broken(served, mode=None):
         raise RuntimeError('config gone')
 
     cfg._chat_model_start_ended = _broken
@@ -317,7 +317,7 @@ def test_an_older_manager_without_the_calls_is_left_alone(tmp_path):
     old = types.SimpleNamespace()
     cfg, _ = _config(old, tmp_path)
     cfg._do_start_server = lambda *a, **k: True
-    assert cfg.say_where_the_chat_model_goes() is False
+    assert cfg.say_where_the_chat_model_goes() is None
     cfg._chat_model_start_ended(True)
     assert cfg.start_server() is True
 
@@ -335,12 +335,12 @@ def _swap_helps(vm, need_gb, total_gb=8.0):
 def test_no_swap_when_the_held_room_alone_rules_the_voice_out(vm):
     """8 GB card, 4.3 GB held: 3.7 GB is all there can ever be, so a
     3.8 GB voice gains nothing from unloading another one."""
-    vm.llm_start_began(on_gpu=True)
+    vm.llm_start_began(mode='gpu')
     assert _swap_helps(vm, 3.8) is False
 
 
 def test_a_swap_is_still_tried_when_it_could_help(vm):
-    vm.llm_start_began(on_gpu=True)
+    vm.llm_start_began(mode='gpu')
     assert _swap_helps(vm, 3.0) is True
 
 
@@ -384,7 +384,7 @@ def _gate(vm, monkeypatch, need_gb, total_gb=8.0):
 def test_the_gate_unloads_nothing_when_the_held_room_rules_the_voice_out(
         vm, monkeypatch, caplog):
     import tts.tts_engine as te
-    vm.llm_start_began(on_gpu=True)
+    vm.llm_start_began(mode='gpu')
     with caplog.at_level('INFO', logger=te.logger.name):
         allowed, asked = _gate(vm, monkeypatch, 3.8)
     assert allowed is False
@@ -394,7 +394,7 @@ def test_the_gate_unloads_nothing_when_the_held_room_rules_the_voice_out(
 
 
 def test_the_gate_still_asks_for_an_unload_that_could_help(vm, monkeypatch):
-    vm.llm_start_began(on_gpu=True)
+    vm.llm_start_began(mode='gpu')
     vm.get_free_vram = lambda: 5.0          # 0.7 GB left beside the held room
     _, asked = _gate(vm, monkeypatch, 3.0)
     assert asked == ['a_voice']
@@ -413,7 +413,7 @@ def test_the_gate_reads_the_whole_room_while_the_chat_model_loads(vm):
     now).  The gate asks whether unloading could EVER make room beside the
     chat model, so it reads the whole room: a 3.8 GB voice on the 8 GB card
     is still not worth an unload.  Red with the gate on llm_reserve_gb."""
-    vm.llm_start_began(on_gpu=True)
+    vm.llm_start_began(mode='gpu')
     vm.llm_spawn_began(7.83)
     vm.get_free_vram = lambda: 4.99
     assert vm.llm_reserve_gb() < HELD
