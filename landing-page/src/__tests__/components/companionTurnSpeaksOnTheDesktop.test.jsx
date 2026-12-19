@@ -94,7 +94,9 @@ function desktopWindow() {
     ttsEnabledRef: {current: true},
     audioRef: {current: null},
     setIsPlayingResponse: () => {},
-    // A voice with no face takes the idle clip off the panel (#193): the page's onStart reads these.
+    // A voice with no face takes the idle clip off the panel (#193): the page's onStart calls its
+    // voiceTakesThePanel, which reads these (no panel here, so each does nothing).
+    voiceTakesThePanel: () => {},
     setVideoUrl: () => {},
     idleVideoUrlRef: {current: null},
     typeWithClip: () => {}, // #194: the typing follows the clips (demopageTypingFollowsTheVoice)
