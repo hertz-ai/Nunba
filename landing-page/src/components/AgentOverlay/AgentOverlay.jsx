@@ -2125,8 +2125,6 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   // cardsInChat: another agent's cards waiting for its chat to come to the
   // front (then they are its messages).
   const pendingRef = useRef([]);
-  const onInlineChatCardRef = useRef(onInlineChatCard);
-  onInlineChatCardRef.current = onInlineChatCard;
   const handleEventRef = useRef(null);
 
   // A card into the chat in front, as its message (Demopage's
@@ -2134,10 +2132,11 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
   // card (chatMessagesAfterCard, by msg_id), so the same ask sent again
   // reopens a card put off with "Not now", also after a reload, where a
   // memory of what was handed over here would have swallowed it (rv_36c0
-  // on 17a3d4e2, F1/F2).
+  // on 17a3d4e2, F1/F2).  The prop itself, never a copy of it: every reader
+  // (handleEvent, the chat-in-front effect) already re-forms when it changes.
   const toThisChat = useCallback((card) => {
-    if (onInlineChatCardRef.current) onInlineChatCardRef.current(card);
-  }, []);
+    if (onInlineChatCard) onInlineChatCard(card);
+  }, [onInlineChatCard]);
 
   // Another agent's card waits for its chat; unless quiet (an ask the person
   // just left, still open in that chat), a notification names the agent and
