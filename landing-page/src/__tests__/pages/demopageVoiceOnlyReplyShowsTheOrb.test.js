@@ -148,8 +148,7 @@ function desktopPanel({mediaMode = 'video', videoUrl = IDLE, idle = IDLE, speake
   // Its first frame plays on the layer (the layer's onPlaying).
   p.firstFrame = run(`${FACE_SEEN}\nreturn faceSeen;`, {
     setLiveFace: (f) => { p.liveFace = typeof f === 'function' ? f(p.liveFace) : f; },
-    setVideoUrl: scope.setVideoUrl, mediaModeRef: scope.mediaModeRef,
-    idleVideoUrlRef: scope.idleVideoUrlRef, faceShown,
+    setVideoUrl: scope.setVideoUrl, mediaMode, idleVideoUrl: idle, faceShown,
   });
   p.shows = () => shows(p);
   return p;
@@ -210,7 +209,7 @@ describe('#193 a voice-only reply in video mode shows the voice orb until a vide
     const setVideoUrl = (u) => { videoUrl = typeof u === 'function' ? u(videoUrl) : u; };
     run(IDLE_EFFECT(), {
       idleAgentKeyRef: {current: agentKey(AGENT)}, openedAgentKey: agentKey(FACE_B),
-      openedIdleLink: IDLE_B, mediaMode: 'video', idleVideoUrlRef: {current: IDLE},
+      openedIdleLink: IDLE_B, mediaMode: 'video', idleVideoUrl: IDLE,
       setIdleVideoUrl: () => {}, setVideoUrl,
     });
     expect(videoUrl).toBe(IDLE_B);
@@ -317,7 +316,7 @@ function chatPage(open) {
     if (next.some((d, i) => d !== deps[i])) {
       run(IDLE_EFFECT(), {
         idleAgentKeyRef: keyRef, openedAgentKey: next[0], openedIdleLink: next[1], mediaMode: 'video',
-        idleVideoUrlRef: {current: p.idleVideoUrl},
+        idleVideoUrl: p.idleVideoUrl,
         setIdleVideoUrl: (v) => { p.idleVideoUrl = v; },
         setVideoUrl,
       });
