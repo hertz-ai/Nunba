@@ -2554,14 +2554,17 @@ export default function AgentOverlay({ navigate, onInlineChatCard, cardsInChat =
       unsubAnswers.forEach((u) => u && u());
       if (unsubRead) unsubRead();
       if (unsubLater) unsubLater();
-      Object.values(timersRef.current).forEach(clearTimeout);
     };
   }, [handleEvent, settleAsks, dropAnswered, putOffHere, subscribe]);
 
-  // Put-off asks do not come back to a page that is gone.
+  // Put-off asks do not come back, and shown cards do not close themselves, on a page that is gone.
+  // Only leaving the page clears the cards' auto-dismiss timers: the subscription above runs again
+  // whenever a callback it reads changes (Demopage passes onInlineChatCard inline, so on every page
+  // render), and clearing them there left every notice up until closed by hand (hartos-d8 sweep 13).
   useEffect(() => () => {
     laterRef.current.forEach((held) => clearTimeout(held.timer));
     laterRef.current.clear();
+    Object.values(timersRef.current).forEach(clearTimeout);
   }, []);
 
   // An ask answered or dismissed from this window (its card, or its bubble
