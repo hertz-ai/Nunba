@@ -119,7 +119,7 @@ def test_a_start_that_raises_stops_holding_room(vm, tmp_path):
     with pytest.raises(RuntimeError):
         cfg.start_server()
     assert vm.llm_reserve_gb() == 0.0
-    assert vm._llm_starts == 0
+    assert not vm.start_under_way('llm_main')
 
 
 def test_a_start_that_waits_on_another_starter_closes_its_own_hold(vm, tmp_path):
@@ -134,7 +134,7 @@ def test_a_start_that_waits_on_another_starter_closes_its_own_hold(vm, tmp_path)
         mp.setattr(lc.time, 'sleep', lambda s: None)
         assert cfg.start_server() is True
     assert 'held_during_start' not in seen      # it never started one itself
-    assert vm._llm_starts == 0
+    assert not vm.start_under_way('llm_main')
     assert vm.llm_reserve_gb() == 0.0
     assert vm.llm_placement() == vmod.LLM_PLACEMENT_ON_GPU
 
