@@ -42,6 +42,7 @@ def _media_agent_stub(poll_status, calls):
 
     mod.generate_media = generate_media
     mod.check_media_status = check_media_status
+    mod.read_media_status = lambda task_id, timeout=30: check_media_status(task_id)
     mod.MEDIA_FAILED_STATUSES = frozenset({'failed', 'error'})
     return mod
 
