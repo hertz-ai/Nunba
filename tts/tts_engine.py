@@ -1934,6 +1934,24 @@ def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
             return False
 
 
+def kept_composition_path(result) -> str | None:
+    """The file a finished composition is kept in on this node, or None.
+
+    HARTOS media_agent keeps a finished AceStep composition in its
+    composer_output_dir() and answers it as the node-relative url
+    '/api/voice/audio/<name>' with the kept file's 'path' beside it
+    (HARTOS 6759fbfa6).  No HTTP client can fetch a relative url (requests:
+    "No scheme supplied"), so a reader on this node takes the file when it
+    is there.  None: fetch the url, as before.  The one reader for both
+    readers of a finished job, a reply's sung or music part
+    (_synth_media_segment) and the kids route's music
+    (routes/kids_media_routes._async_generate).
+    """
+    results = result.get('results') or []
+    path = results[0].get('path') if results else None
+    return path if path and os.path.isfile(path) else None
+
+
 # ════════════════════════════════════════════════════════════════════
 # MAIN TTS ENGINE — multi-engine routing + pre-synth
 # ════════════════════════════════════════════════════════════════════
@@ -4851,17 +4869,29 @@ class TTSEngine:
             pass
 
         try:
-            from integrations.service_tools.media_agent import MEDIA_FAILED_STATUSES, check_media_status, generate_media
+            from integrations.service_tools.media_agent import MEDIA_FAILED_STATUSES, generate_media, read_media_status
             raw = generate_media(
                 context=text, output_modality=modality,
                 input_text=text, duration=duration, style=genre)
             result = _json.loads(raw) if isinstance(raw, str) else raw
 
-            # Completed synchronously — URL may be top-level or inside results[]
-            url = (result.get('url') or result.get('audio_url')
-                   or (result.get('results', [{}])[0].get('url')
-                       if result.get('results') else None))
-            if result.get('status') == 'completed' and url:
+            def _take(done):
+                """A finished job's file into out_path: the file kept on this
+                node (kept_composition_path), else the answer's url.  None
+                when it names neither.  rv_sing2 P1: AceStep's finished song
+                is answered as '/api/voice/audio/<name>', the GET raised "No
+                scheme supplied", and every song made in time was spoken."""
+                kept = kept_composition_path(done)
+                if kept:
+                    import shutil
+                    shutil.copyfile(kept, out_path)
+                    return out_path
+                # URL may be top-level or inside results[]
+                url = (done.get('url') or done.get('audio_url')
+                       or (done.get('results', [{}])[0].get('url')
+                           if done.get('results') else None))
+                if not url:
+                    return None
                 # urllib.request.urlretrieve has NO timeout kwarg — a stuck
                 # remote URL hangs the chat hot path indefinitely (Gate 7
                 # banned pattern, same class as the wmic 27-min hang).
@@ -4875,23 +4905,40 @@ class TTSEngine:
                             _of.write(_chunk)
                 return out_path
 
+            # Completed synchronously
+            if result.get('status') == 'completed' and (taken := _take(result)):
+                return taken
+
             # Async — poll until done, respecting ledger pause/cancel
             task_id = result.get('task_id') or result.get('pending_task_id')
             ledger_task_id = kwargs.get('task_id')  # agent_ledger task
             if task_id:
                 import time as _t
 
-                # A part is waited for no longer than it takes to play: this
-                # runs on the reply's one speech worker, and a maker slower
-                # than real time (HARTOS LIVE_RTF, what a live session needs)
-                # holds every reply after it.  Past that a sung part's words
-                # are spoken (_speak_unsung_words) and its making goes on for
-                # nobody.  Live 2026-12-18: a singer on the CPU that never
-                # finished held one sentence 219 s, 120 of them here.
+                # This poll ends within one poll step of the time the part
+                # takes to play: it runs on the reply's one speech worker, and
+                # a maker slower than real time (HARTOS LIVE_RTF, what a live
+                # session needs) holds every reply after it.  Past that a sung
+                # part's words are spoken (_speak_unsung_words) and its making
+                # goes on for nobody.  Live 2026-12-18: a singer on the CPU
+                # that never finished held one sentence 219 s, 120 of them here.
+                # Each status read gets at most the time that was left when the
+                # loop chose to look (rv_sing F1), and never more than a read's
+                # own limit in HARTOS (rv_sing2 R1): the first job after a
+                # singer start answers no read until AceStep has loaded its
+                # models, and the read's own 30 s held a 15 s part 32 s.  A read
+                # cut short answers 'unreachable', an 'error', so the part ends
+                # as it does at the deadline.  The last look, one 2 s step past
+                # the deadline, counts only when the singer answers within the
+                # time that was left before that step (rv_sing2 N1).
+                # Not bounded here: the submit before this loop.  A sung part's
+                # start and submit wait HARTOS SING_START_WAIT_S; a <music>
+                # part has no words, so it still waits the whole singer start
+                # and a 120 s submit (media_agent _generate_audio_music).
                 from integrations.service_tools.vram_manager import LIVE_RTF
                 wait_s = duration / LIVE_RTF
                 deadline = _t.time() + wait_s
-                while _t.time() < deadline:
+                while (left := deadline - _t.time()) > 0:
                     # Check ledger: paused tasks wait, cancelled tasks abort
                     if ledger_task_id:
                         try:
@@ -4908,23 +4955,10 @@ class TTSEngine:
                         except Exception:
                             pass
                     _t.sleep(2)
-                    poll_raw = check_media_status(task_id)
+                    poll_raw = read_media_status(task_id, timeout=left)
                     poll = _json.loads(poll_raw) if isinstance(poll_raw, str) else poll_raw
                     if poll.get('status') == 'completed':
-                        dl_url = (poll.get('url') or poll.get('audio_url')
-                                  or (poll.get('results', [{}])[0].get('url')
-                                      if poll.get('results') else None))
-                        if dl_url:
-                            # See note above — urlretrieve cannot timeout.
-                            import requests as _req
-                            _resp = _req.get(dl_url, timeout=60, stream=True)
-                            _resp.raise_for_status()
-                            with open(out_path, 'wb') as _of:
-                                for _chunk in _resp.iter_content(chunk_size=65536):
-                                    if _chunk:
-                                        _of.write(_chunk)
-                            return out_path
-                        return None
+                        return _take(poll)
                     # check_media_status reports an AceStep failure as
                     # 'error' and a video sidecar's as 'failed'; testing
                     # only 'failed' polled every failed composition to the
