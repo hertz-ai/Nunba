@@ -37,6 +37,10 @@ const _particles = Array.from({ length: 40 }, () => ({
 // Hero fade-out length: the #hero-section opacity transition and the moment its
 // infinite animations stop (they kept running at opacity 0 behind the chat).
 const HERO_FADE_MS = 2000;
+// The hero has one timeline (heroPhase): 'shown', then 'fading' (the opacity fade-out, its
+// infinite animations still running), then 'gone' (behind the chat, animations stopped, #275).
+// It leaves once: the welcome's end and the crossfade both say so, and a later say changes nothing.
+const heroFadesOut = (phase) => (phase === 'shown' ? 'fading' : phase);
 
 // Shared style fragments
 const hartGreetingStyle = (mobile) => ({
@@ -76,7 +80,8 @@ const AgentPage = () => {
     const { agentData: initialAgentData } = location.state || {};
     const [agentData, setAgentData] = useState(initialAgentData || defaultAgentData);
     const [error, setError] = useState(null);
-    const [heroVisible, setHeroVisible] = useState(true);
+    const [heroPhase, setHeroPhase] = useState('shown');
+    const heroVisible = heroPhase === 'shown';
     const [demoReady, setDemoReady] = useState(false);
     const mountTimeRef = React.useRef(Date.now());
     const [screenWidth, setScreenWidth] = useState(window.innerWidth);
@@ -194,7 +199,7 @@ const AgentPage = () => {
             if (cancelled) return;
             setShowWelcome(false);
             setWelcomeDone(true);
-            setHeroVisible(false);
+            setHeroPhase(heroFadesOut);
             setDemoReady(true);
             requestAnimationFrame(() => setHeroEntrance(true));
         };
@@ -304,18 +309,17 @@ const AgentPage = () => {
     useEffect(() => {
         if (!demoReady) return;
         const delay = Math.max(0, 2000 - (Date.now() - mountTimeRef.current));
-        const t = setTimeout(() => setHeroVisible(false), delay);
+        const t = setTimeout(() => setHeroPhase(heroFadesOut), delay);
         return () => clearTimeout(t);
     }, [demoReady]);
 
     // The hero stays on screen until its fade-out ends; only then do its
     // infinite animations (particleFloat, heroFloat) stop.
-    const [heroOnScreen, setHeroOnScreen] = useState(true);
     useEffect(() => {
-        if (heroVisible) { setHeroOnScreen(true); return undefined; }
-        const t = setTimeout(() => setHeroOnScreen(false), HERO_FADE_MS);
+        if (heroPhase !== 'fading') return undefined;
+        const t = setTimeout(() => setHeroPhase('gone'), HERO_FADE_MS);
         return () => clearTimeout(t);
-    }, [heroVisible]);
+    }, [heroPhase]);
 
     // ── HART ONBOARDING GATE ──
     if (!hartSealed) {
@@ -522,7 +526,7 @@ const AgentPage = () => {
         : 'audio';
     const showHeroAvatar = _mediaMode === 'video';
     const heroProps = { heroName, heroDesc, heroImg, hartName, heroEntrance };
-    const heroAnimating = heroVisible || heroOnScreen;
+    const heroAnimating = heroPhase !== 'gone';
 
     return (
         <div className="relative h-screen">

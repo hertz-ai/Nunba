@@ -73,7 +73,7 @@ describe('#230: the open page reads its agent list again', () => {
     const shown = {video: null};
     run(IDLE_EFFECT, {
       idleAgentKeyRef: {current: agentKey(cut1)}, openedAgentKey: agentKey(got.current),
-      openedIdleLink: idleLinkOf(got.current), mediaMode: 'video', idleVideoUrlRef: {current: null},
+      openedIdleLink: idleLinkOf(got.current), mediaMode: 'video', idleVideoUrl: null,
       setIdleVideoUrl: () => {},
       setVideoUrl: (f) => { shown.video = typeof f === 'function' ? f(shown.video) : f; },
     });
