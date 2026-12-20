@@ -1046,55 +1046,37 @@ class LlamaConfig:
         except Exception:
             logger.debug("projector share not recorded", exc_info=True)
 
-    def say_where_the_chat_model_goes(self) -> bool:
+    def say_where_the_chat_model_goes(self) -> str | None:
         """Tell the shared VRAM manager a start of the chat model is under
-        way, whether it lands on the GPU, and in which run mode
-        (_chat_run_mode): the room held is that mode's need.  On the GPU,
-        room is held for it until the start ends, so a voice or a face that
-        asks first does not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a
+        way, in its run mode (_chat_run_mode): a mode on the GPU holds that
+        mode's need until the start ends, so a voice or a face that asks
+        first does not take it (live 28 Nov 2026 19:51 IST, 8 GB card: a
         3.8 GB voice was placed on the GPU six seconds before the two
-        llama-servers).  True when it was said: _chat_model_start_ended is
-        then owed once."""
+        llama-servers).  Returns the mode said, None when nothing was said:
+        _chat_model_start_ended is then owed once, with that mode (#324: the
+        start says its mode once; where it goes follows from it)."""
         vm = self._get_vram_manager()
         if vm is None or not hasattr(vm, 'llm_start_began'):
-            return False
+            return None
         try:
             mode = self._chat_run_mode(self._chat_model_goes_to_gpu())
-            vm.llm_start_began(mode in CHAT_MODES_ON_GPU, mode=mode)
-            return True
+            vm.llm_start_began(mode)
+            return mode
         except Exception:
             logger.debug("chat model placement not said", exc_info=True)
-            return False
+            return None
 
-    def _chat_model_start_ended(self, started: bool) -> None:
-        """Close one say_where_the_chat_model_goes.  The manager ends the
-        hold when the last start under way has ended, whatever the ledger
-        row says."""
+    def _chat_model_start_ended(self, started: bool, mode: str | None = None) -> None:
+        """Close one say_where_the_chat_model_goes: ``mode`` is the mode it
+        said and returned.  The manager ends the hold when the last start
+        under way has ended, whatever the ledger row says."""
         vm = self._get_vram_manager()
         if vm is None or not hasattr(vm, 'llm_start_ended'):
             return
-        # Where it landed is read first and apart: a failure to read it must
-        # never keep the close from reaching the manager, or the count of
-        # starts under way never returns to 0 and the room stays held for
-        # the whole session (review of 479c110b).
-        on_gpu = False
         try:
-            on_gpu = bool(started) and self._chat_run_mode(
-                self._chat_model_goes_to_gpu()) in CHAT_MODES_ON_GPU
+            vm.llm_start_ended(bool(started), mode=mode)
         except Exception:
-            # An ordinary failure to read the placement ends here, so the
-            # manager is told once, below, and no caller's fallback tells it
-            # a second time and ends another start's hold (rv_stt3 on
-            # 5e843c95).  Only an interrupt goes on past the finally.
-            logger.warning("chat model placement not read at its end",
-                           exc_info=True)
-        finally:
-            # Whatever the read did, the manager is told the start ended.
-            try:
-                vm.llm_start_ended(bool(started), on_gpu=on_gpu)
-            except Exception:
-                logger.warning("chat model placement not closed",
-                               exc_info=True)
+            logger.warning("chat model placement not closed", exc_info=True)
 
     def _moe_args(self, model_path) -> list:
         """llama.cpp flags placing a mixture of experts' experts in RAM.
@@ -2622,7 +2604,7 @@ class LlamaConfig:
             return started
         finally:
             if said:
-                self._chat_model_start_ended(started)
+                self._chat_model_start_ended(started, said)
 
     def _wait_for_start_under_way(self, done=None) -> str:
         """Wait out a start another starter has under way: the one lock
