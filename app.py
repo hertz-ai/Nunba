@@ -7110,7 +7110,7 @@ def start_flask():
             # `ValueError: signal only works in main thread of the main
             # interpreter`.  On Windows the asyncio policy first tries
             # `loop.add_signal_handler` (raises NotImplementedError on
-            # ProactorEventLoop), then falls back to `signal.signal`
+            # every Windows loop, selector or Proactor), then falls back to `signal.signal`
             # which then raises ValueError -> hypercorn aborts.
             #
             # In a desktop GUI app the signal handlers are dead code
@@ -7181,7 +7181,7 @@ def start_flask():
             # server thread:
             #   * ImportError      - hypercorn not installed.
             #   * NotImplementedError - asyncio.add_signal_handler() on
-            #     Windows ProactorEventLoop in a non-main thread.
+            #     any Windows loop (selector or Proactor) in a non-main thread.
             #   * ValueError       - hypercorn's worker_serve calls
             #     signal.signal() which raises "signal only works in
             #     main thread of the main interpreter" because
@@ -10274,6 +10274,10 @@ def _show_splash():
 
 
 if __name__ == "__main__":
+    # Selector loops on Windows before any loop exists, so :5000 keeps
+    # listening when a client resets mid-accept (reason in the docstring).
+    from core.event_loop import use_selector_loop_policy
+    use_selector_loop_policy()
     logger.info("[STARTUP] __main__ block entered")
     _startup_phase = 'pre_splash'
 
