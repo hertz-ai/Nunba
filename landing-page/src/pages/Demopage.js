@@ -2322,7 +2322,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   useEffect(() => {
     const switched = idleAgentKeyRef.current !== openedAgentKey;
     idleAgentKeyRef.current = openedAgentKey;
-    const previousIdle = idleVideoUrlRef.current;
+    // The idle clip this render has: its copy (idleVideoUrlRef) is written by an effect declared below this
+    // one, so in this commit the copy still held the clip before the last (#324).  Not a dependency: the
+    // panel follows the open agent and its link, not every write of the idle state.
+    const previousIdle = idleVideoUrl;
     const shown = mediaMode === 'video' ? openedIdleLink : null;
     setIdleVideoUrl(openedIdleLink);
     setVideoUrl((current) => (switched || !current || current === previousIdle ? shown : current));
@@ -2626,7 +2629,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
         // after the voice, until a reply comes with its face (startFace) or the agent or mode
         // changes (#193; owner 11-30 "play audio visualiser ... until a video frame arrives";
         // Android 1709a76c7 + d3e196d07).  Only the panel: the person's mode stays.
-        setVideoUrl((v) => (v === idleVideoUrlRef.current ? null : v));
+        voiceTakesThePanel();
         typeWithClip(data); // #194: its line types to the end of these words
       },
       onEnd: () => {
@@ -2653,6 +2656,10 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // bundle arrives on both the WAMP and the SSE path, so it is deduped by URL like the
   // audio player. A bundle without a stream, a browser that cannot play it, or a stream
   // that fails to start plays the reply's audio exactly as before (playPushedTts).
+  // The mode and the idle clip (idleVideoUrlRef, below) for code made once and run later: playReply, which the
+  // mount-once WAMP and SSE handlers keep from the first render; voiceTakesThePanel, from playPushedTts's
+  // voice start; and a face's end.  They read the copies, as playPushedTts reads ttsEnabledRef.  Code the
+  // page renders anew reads mediaMode and idleVideoUrl themselves, never the copies (#324).
   const mediaModeRef = useRef(mediaMode);
   useEffect(() => { mediaModeRef.current = mediaMode; }, [mediaMode]);
   const liveAvatarRef = useRef(null);
@@ -2660,6 +2667,15 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // sentence brings one stream for all its sentences (#121), and SSE and WAMP bring each twice.
   const replyFacesRef = useRef(new Map());
   const idleVideoUrlRef = useRef(null);
+  // A voice with no face takes the idle clip off the panel, so the voice orb shows and holds (#193).
+  // One rule for both voices: the pushed clip's start (onStart above) and the page's own voice, which
+  // speaks a reply itself when no push connection carries one (audit 18 Dec: that voice left the idle
+  // clip on and no orb showed).  Only the idle clip: a face on the panel stays.
+  const voiceTakesThePanel = useCallback(
+    () => setVideoUrl((v) => (v === idleVideoUrlRef.current ? null : v)), []);
+  useEffect(() => {
+    if (tts.isSpeaking) voiceTakesThePanel();
+  }, [tts.isSpeaking, voiceTakesThePanel]);
   useEffect(() => { idleVideoUrlRef.current = idleVideoUrl; }, [idleVideoUrl]);
   // #194 review: a face reply types with its face, as a heard one types with its clips.  The face
   // layer says where it is (its timeupdate, ``t`` seconds into the reply); the piece it is saying
@@ -2682,7 +2698,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
   // panel (2.1 s and 3.6 s on #37, 8-9 Dec), and the face's end still fades onto the clip (#185).
   const faceSeen = () => {
     setLiveFace(faceShown);
-    if (mediaModeRef.current === 'video') setVideoUrl((v) => v || idleVideoUrlRef.current);
+    if (mediaMode === 'video') setVideoUrl((v) => v || idleVideoUrl);
   };
   // #229 (build #38 walk, Sky Helper): the panel's clip (videoUrl) whose first frame has played.
   // The panel leaves the orb for a clip only then: a clip's new <video> is empty until that frame,
@@ -4020,7 +4036,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
     // a failed clip goes back to the idle face (utils/idleFace).
     const next = afterVideoError({
       failedSrc: e.target.src,
-      idleUrl: idleVideoUrlRef.current,
+      idleUrl: idleVideoUrl,
       failedIdle: failedIdleUrlsRef.current,
     });
     if (next.clearIdle) setIdleVideoUrl(null);
@@ -4039,7 +4055,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       // clip only restarts.
       const ended = e && e.target;
       const idleLooped = Boolean(ended)
-        && sameMediaUrl(ended.currentSrc || ended.src, idleVideoUrlRef.current);
+        && sameMediaUrl(ended.currentSrc || ended.src, idleVideoUrl);
       // #222: the idle clip's own end plays it again in place.  The reload below (src + load())
       // emptied the panel for a moment at every loop (owner, 8 Dec, build #37); play() on an
       // ended clip starts it from frame 0 with its last frame still on screen, and fires 'play'
@@ -5234,7 +5250,7 @@ const ChatInterface = ({agentData, embeddedMode, onReady, chatActive = true}) =>
       const el = videoRef.current;
       // The idle clip restarts under a live face (#129): its few seconds are not the reply's
       // length, which the subtitle types over.  (A live face plays on its own layer, never here.)
-      if (!sameMediaUrl(el.currentSrc || el.src, idleVideoUrlRef.current)) setDuration(el.duration);
+      if (!sameMediaUrl(el.currentSrc || el.src, idleVideoUrl)) setDuration(el.duration);
       handlePlay();
     }
   };
