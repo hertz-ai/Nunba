@@ -124,8 +124,8 @@ function panel({videoUrl = null, idle = IDLE, mediaMode = 'video', seen = videoU
   const faceSeen = run(`${FACE_SEEN}\nreturn faceSeen;`, {
     setLiveFace: (f) => { p.liveFace = typeof f === 'function' ? f(p.liveFace) : f; },
     setVideoUrl: (u) => { p.videoUrl = typeof u === 'function' ? u(p.videoUrl) : u; },
-    mediaModeRef: {current: mediaMode},
-    idleVideoUrlRef: {current: idle},
+    mediaMode,
+    idleVideoUrl: idle,
     faceShown,
   });
   // startFace's own step for the layer (setLiveFace({url, shown: false})).

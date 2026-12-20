@@ -42,7 +42,6 @@ function page(liveAvatarRef) {
     setAnimatingMessageIndex() {},
     setAudioUrl() {},
     idleVideoUrl: IDLE,
-    idleVideoUrlRef: {current: IDLE},
     sameMediaUrl,
     idleLinkOf: () => IDLE,
     currentAgent: null,
@@ -155,7 +154,7 @@ describe("the idle clip's metadata is not the reply's length", () => {
       videoRef: {current: el},
       setDuration: (d) => calls.duration.push(d),
       handlePlay: () => { calls.plays += 1; },
-      idleVideoUrlRef: {current: IDLE},
+      idleVideoUrl: IDLE,
       sameMediaUrl,
     };
     const names = Object.keys(scope);
