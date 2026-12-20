@@ -854,12 +854,14 @@ def _say_chat_model_boot() -> bool:
     try:
         from llama.llama_config import LlamaConfig
         cfg = LlamaConfig()
-        said = bool(cfg.say_where_the_chat_model_goes())
+        said = cfg.say_where_the_chat_model_goes()
         if said:
-            # The close uses the config that said it: it never has to build
-            # one, so a build that fails later cannot lose the close.
+            # The close uses the config that said it, and the mode it said: it
+            # never has to build one, so a build that fails later cannot lose
+            # the close.
             _chat_model_boot['config'] = cfg
-        return said
+            _chat_model_boot['mode'] = said
+        return bool(said)
     except Exception:
         logging.warning("chat model placement not said at boot: no GPU room "
                         "is held for it until its own start says so",
@@ -875,7 +877,7 @@ def _close_chat_model_boot(served: bool) -> None:
     if not owed:
         return
     try:
-        _chat_model_boot['config']._chat_model_start_ended(served)
+        _chat_model_boot['config']._chat_model_start_ended(served, _chat_model_boot['mode'])
     except Exception:
         logging.warning("chat model boot hold not closed by its config; "
                         "telling the manager directly", exc_info=True)
@@ -885,7 +887,7 @@ def _close_chat_model_boot(served: bool) -> None:
         # landed, and measured free VRAM shows a model that did load.
         try:
             from integrations.service_tools.vram_manager import vram_manager
-            vram_manager.llm_start_ended(False)
+            vram_manager.llm_start_ended(False, mode=_chat_model_boot['mode'])
         except Exception:
             logging.warning("chat model boot hold not closed", exc_info=True)
 
@@ -902,7 +904,7 @@ def _platform_init_then_close_boot():
 
 
 _chat_model_boot_lock = threading.Lock()
-_chat_model_boot = {'owed': False, 'handed_over': False, 'config': None}
+_chat_model_boot = {'owed': False, 'handed_over': False, 'config': None, 'mode': None}
 _chat_model_boot['owed'] = _say_chat_model_boot()
 
 try:
@@ -7166,6 +7168,10 @@ def start_background_services():
 
 
 if __name__ == '__main__':
+    # Selector loops on Windows before any loop exists, so the server keeps
+    # listening when a client resets mid-accept (reason in the docstring).
+    from core.event_loop import use_selector_loop_policy
+    use_selector_loop_policy()
     try:
         # Log Python version and environment info
         logging.info(f"Python version: {sys.version}")

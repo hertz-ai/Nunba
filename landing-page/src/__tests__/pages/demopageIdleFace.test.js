@@ -44,7 +44,7 @@ describe('Demopage idle face (page level)', () => {
     const failed = new Set();
     const handler = run(ERROR_HANDLER, {
       afterVideoError,
-      idleVideoUrlRef: {current: IDLE_A},
+      idleVideoUrl: IDLE_A,
       liveAvatarRef: {current: null},
       failedIdleUrlsRef: {current: failed},
       setIdleVideoUrl: (v) => calls.idle.push(v),
@@ -67,7 +67,7 @@ describe('Demopage idle face (page level)', () => {
     const keyRef = {current: lastKey};
     run(IDLE_EFFECT, {
       idleAgentKeyRef: keyRef, openedAgentKey: key, openedIdleLink: link, mediaMode: mode,
-      idleVideoUrlRef: {current: lastIdle},
+      idleVideoUrl: lastIdle,
       setIdleVideoUrl: (v) => out.idle.push(v),
       setVideoUrl: (f) => { out.video = typeof f === 'function' ? f(out.video) : f; },
     });
