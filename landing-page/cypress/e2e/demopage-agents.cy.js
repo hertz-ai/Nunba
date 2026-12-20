@@ -553,4 +553,51 @@ describe('Demopage - idle clip and face layers in Chrome (#229, #129)', () => {
         .to.have.length(0);
     });
   });
+
+  // #193, audit 18 Dec: a reply the PAGE says itself (no push connection, so its own voice speaks the
+  // reply: shouldSpeakLocalReply) took the idle clip off nothing: the clip stayed and no orb showed,
+  // while a pushed voice (ttsClipPlayer onStart) did.  One rule for both voices: a voice with no face
+  // shows the voice orb in the panel.
+  it('#193 a reply the page says itself shows the voice orb in place of the idle clip', () => {
+    stubFaceAgent();
+    cy.intercept('POST', '**/chat', {
+      statusCode: 200,
+      body: {text: 'Rainbows come from sunlight bending in rain drops.', source: 'local', success: true},
+    }).as('saidTurn');
+    // The page's own voice is there (useTTS.checkStatus; without it a headless Chrome has no voice,
+    // so the page never says the reply), and says 4 s of silence, as the #194 specs serve their clips.
+    cy.intercept('GET', '**/tts/status', {statusCode: 200, body: {available: true, installed_voices: []}});
+    cy.intercept('POST', '**/synthesize*', {fixture: 'silence-194.wav,null',
+      headers: {'content-type': 'audio/wav', 'cache-control': 'no-store'}}).as('pageVoice');
+    cy.visit('/local', {timeout: 60000, failOnStatusCode: false, onBeforeLoad: seedFaceAgent});
+    cy.wait('@facePrompts', {timeout: 60000});
+    cy.wait('@idleClip', {timeout: 60000});
+    const orbShown = (panel) => {
+      const c = panel && panel.querySelector('canvas');
+      const b = c && c.getBoundingClientRect();
+      return Boolean(b && b.width > 0 && b.height > 0);
+    };
+    // Before the turn: the idle clip is in, fully, and the orb has left its panel.
+    cy.get(`video[src*="${IDLE_SRC}"]`, {timeout: 30000}).should(($v) => {
+      const v = $v[0];
+      expect(v.readyState, 'the idle clip has a frame').to.be.at.least(2);
+      expect(parseFloat(v.ownerDocument.defaultView.getComputedStyle(v).opacity), 'the idle clip is in')
+        .to.equal(1);
+      expect(orbShown(v.parentElement), 'the orb before the turn').to.equal(false);
+    }).then(($v) => {
+      $v[0].ownerDocument.defaultView.__cy193panel = $v[0].parentElement;
+    });
+    cy.get('textarea', {timeout: 30000}).first().type('tell me about rainbows{enter}', {force: true});
+    cy.wait('@saidTurn', {timeout: 60000});
+    cy.wait('@pageVoice', {timeout: 60000});
+    // While the page says it: the orb shows in the same panel and the idle clip is not shown.
+    cy.window({timeout: 15000}).should((win) => {
+      const panel = win.__cy193panel;
+      expect(panel && panel.isConnected, 'the media panel is still on the page').to.equal(true);
+      expect(orbShown(panel), 'the voice orb shows while the page says the reply').to.equal(true);
+      const clip = panel.querySelector(`video[src*="${IDLE_SRC}"]`);
+      const op = clip ? parseFloat(win.getComputedStyle(clip).opacity) : 0;
+      expect(op, 'the idle clip is off the panel').to.be.lessThan(1);
+    });
+  });
 });
