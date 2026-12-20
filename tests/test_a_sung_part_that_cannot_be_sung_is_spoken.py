@@ -174,32 +174,52 @@ POLL_STEP_S = 2  # the loop's own sleep between polls; the wait may end one step
 class _Singer:
     """media_agent as _synth_media_segment sees it.  The submit is queued (the
     real 'pending' answer); each poll answers 'processing' until ``done_after``
-    polls, then the real 'completed' answer with the file's url."""
+    polls, then the real 'completed' answer: the song kept in the singer's
+    folder ``kept_dir`` (composer_output_dir()), named by the node's relative
+    url for it and the kept file's path (media_agent._keep_composition).
+    ``loading_s``: the first job after a singer start.  AceStep loads its models
+    on its own event loop and answers no status read until then, so a read
+    waits until the load ends or its own timeout does, and a read that times
+    out answers in the real one's shape for it (media_agent's except branch)."""
 
-    def __init__(self, monkeypatch, done_after=None):
+    def __init__(self, monkeypatch, done_after=None, loading_s=0, kept_dir=None):
         import json
         import sys
         import time
         import types
+        from pathlib import Path
         self.polls, self.done_after = 0, done_after
         self.now = [1_000_000.0]
+        self.loaded_at = self.now[0] + loading_s
+        # Where the finished song is kept and answered; a test may point it elsewhere.
+        self.kept_dir = kept_dir
+        self.song_at = os.path.join(kept_dir, 'song.wav') if kept_dir else None
         monkeypatch.setattr(time, 'time', lambda: self.now[0])
         monkeypatch.setattr(time, 'sleep', self._sleep)
         mod = types.ModuleType('integrations.service_tools.media_agent')
+        mod.composer_output_dir = lambda: Path(self.kept_dir)
         mod.MEDIA_FAILED_STATUSES = frozenset({'failed', 'error'})
         mod.generate_media = lambda **_kw: json.dumps({
             'status': 'pending', 'output_modality': 'audio_music',
             'task_id': 'acestep_t1', 'poll_tool': 'check_media_status',
             'message': 'Music generation started.', 'model_used': 'acestep'})
-        mod.check_media_status = self._poll
+        # The agent's tool takes only the task id and reads with its own 30 s.
+        mod.check_media_status = lambda task_id: self._poll(task_id)
+        mod.read_media_status = self._poll
         monkeypatch.setitem(sys.modules, 'integrations.service_tools.media_agent', mod)
         # No GPU is asked anything (the segment's compute note reads it).
         from integrations.service_tools.vram_manager import vram_manager
         monkeypatch.setattr(vram_manager, 'detect_gpu',
                             lambda *a, **k: {'free_gb': 0.0, 'cuda_available': False})
-        # A finished file is fetched over HTTP: the bytes of a real WAV.
+        # A url is fetched by the real requests, which cannot fetch the node-relative
+        # url the real singer answers ("No scheme supplied", rv_sing2 P1).
         import requests
-        monkeypatch.setattr(requests, 'get', self._get)
+        real_get, self.fetched = requests.get, []
+
+        def _get(url, *a, **kw):
+            self.fetched.append(url)
+            return real_get(url, *a, **kw)
+        monkeypatch.setattr(requests, 'get', _get)
         self._json = json
 
     def _sleep(self, seconds=0, *_a, **_k):
@@ -208,26 +228,28 @@ class _Singer:
     def waited(self):
         return self.now[0] - 1_000_000.0
 
-    def _poll(self, task_id):
+    def _poll(self, task_id, timeout=30):
+        # The real read never waits longer than its own limit, whatever time the caller has
+        # (media_agent.STATUS_READ_TIMEOUT_S, rv_sing2 R1).
+        timeout = min(timeout, 30)
         self.polls += 1
+        self.now[0] += min(max(self.loaded_at - self.now[0], 0), timeout)
+        if self.now[0] < self.loaded_at:
+            return self._json.dumps({
+                'status': 'error', 'unreachable': True,
+                'error': "HTTPConnectionPool(host='127.0.0.1', port=1): Read timed out. "
+                         f"(read timeout={timeout})"})
         if self.done_after is not None and self.polls >= self.done_after:
+            # media_agent._keep_composition: the song is copied into composer_output_dir()
+            # and answered as '/api/voice/audio/<name>' with the kept file's path.
+            os.makedirs(os.path.dirname(self.song_at), exist_ok=True)
+            _tone(self.song_at, 1.5)
             return self._json.dumps({
                 'task_id': task_id, 'status': 'completed', 'progress': 100,
-                'results': [{'type': 'audio', 'url': 'http://127.0.0.1:1/song.wav',
-                             'path': 'song.wav'}]})
+                'results': [{'type': 'audio',
+                             'url': f'/api/voice/audio/{os.path.basename(self.song_at)}',
+                             'path': self.song_at}]})
         return self._json.dumps({'task_id': task_id, 'status': 'processing', 'progress': 0})
-
-    def _get(self, url, **_kw):
-        import tempfile
-        from types import SimpleNamespace
-        tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
-        tmp.close()
-        _tone(tmp.name, 1.5)
-        with open(tmp.name, 'rb') as f:
-            data = f.read()
-        os.unlink(tmp.name)
-        return SimpleNamespace(raise_for_status=lambda: None,
-                               iter_content=lambda chunk_size=65536: [data])
 
 
 def _live_rtf():
@@ -260,11 +282,49 @@ def test_a_slow_singers_words_are_spoken_once_and_soon(engine, monkeypatch, tmp_
         f"the sung part held the reply {singer.waited():.0f} s")
 
 
-def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path):
-    """The other side: a part made inside the time it takes to play is sung, not spoken."""
-    singer = _Singer(monkeypatch, done_after=3)
+def test_a_singer_loading_its_models_holds_a_part_no_longer_than_it_takes_to_play(
+        engine, monkeypatch, tmp_path):
+    """rv_sing F1.  The first job after a singer start is queued at once, then AceStep loads its
+    models and answers no status read for minutes, so each read waited its own 30 s past the
+    part's deadline.  Probe: a 15 s part held the speech worker 32 s.  Live on build #56: a job
+    accepted at 08:40:01.675 had its words spoken at 08:40:38.243."""
+    singer = _Singer(monkeypatch, loading_s=300)
+    del engine._synth_sing_segment
+    out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
+    assert singer.waited() <= 15 / _live_rtf() + POLL_STEP_S, (
+        f"a singer loading its models held a 15 s part {singer.waited():.0f} s")
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star'], (
+        'the words are spoken, once')
+    assert out and os.path.isfile(out)
+
+
+def test_a_long_part_on_a_loading_singer_holds_no_longer_than_one_read(
+        engine, monkeypatch, tmp_path):
+    """rv_sing2 R1.  A part longer than one status read (the tag's cap is 120 s): before F1 its
+    first read on a loading singer gave up at 30 s and the part ended at 32 s; F1 handed that
+    read all 120 s and the reply waited 122.4 s.  A read stays a read: the part ends at its
+    first failed read, as it did."""
+    singer = _Singer(monkeypatch, loading_s=600)
+    del engine._synth_sing_segment
+    out = _say(engine, 'Listen. <sing duration="120">Twinkle twinkle little star</sing>', tmp_path)
+    assert singer.waited() <= 30 + POLL_STEP_S, (
+        f"a singer loading its models held a 120 s part {singer.waited():.0f} s")
+    assert [t.strip() for t, _ in engine.spoken] == ['Listen.', 'Twinkle twinkle little star'], (
+        'the words are spoken, once')
+    assert out and os.path.isfile(out)
+
+
+@pytest.mark.parametrize('done_after', [3, 8])
+def test_a_singer_that_keeps_up_still_sings(engine, monkeypatch, tmp_path, done_after):
+    """The other side: a part made inside the time it takes to play is sung, not spoken.  Poll 8
+    of a 15 s part is the loop's last look, one step past its deadline: it counts when the singer
+    answers within the time that was left before that look's 2 s sleep (here at once).
+    rv_sing2 P1: the singer answers a finished song as the node's relative url beside the kept
+    file; the url's GET raised "No scheme supplied", so every song made in time was spoken."""
+    singer = _Singer(monkeypatch, done_after=done_after, kept_dir=str(tmp_path / 'output'))
     del engine._synth_sing_segment
     out = _say(engine, 'Listen. <sing duration="15">Twinkle twinkle little star</sing>', tmp_path)
     assert [t.strip() for t, _ in engine.spoken] == ['Listen.']
-    assert singer.polls == 3
+    assert singer.polls == done_after
     assert _seconds(out) == pytest.approx(0.5 + 1.5, abs=0.02)
+    assert singer.fetched == [], 'the song kept on this node is taken from it, not over HTTP'

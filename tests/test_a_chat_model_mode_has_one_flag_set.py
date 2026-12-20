@@ -270,9 +270,10 @@ def test_the_start_says_its_mode_to_the_vram_manager(tmp_path, monkeypatch):
     cfg.config = {'run_mode': 'cpu_projector'}
     cfg._get_vram_manager = lambda: vm
     cfg._chat_model_goes_to_gpu = lambda: True
-    assert cfg.say_where_the_chat_model_goes() is True
+    said = cfg.say_where_the_chat_model_goes()
+    assert said == 'cpu_projector'
     assert vm.llm_reserve_gb() == pytest.approx(vmod.VRAM_BUDGETS['llm_main'][0] - 0.84)
-    cfg._chat_model_start_ended(True)
+    cfg._chat_model_start_ended(True, said)
     assert vm.llm_mode() == 'cpu_projector'
 
 
