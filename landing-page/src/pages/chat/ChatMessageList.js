@@ -57,6 +57,19 @@ export const ASSISTANT_MD_OPTS = {
 // on the `content` string lets prior bubbles skip the re-parse entirely (the
 // dominant streaming cost).  ONE canonical assistant-markdown renderer — both
 // branches below use it (no parallel <Markdown> for assistant content).
+// Owner 18 Dec: "escape and make em not crash when cant render".  Every row of the chat sits in the shared
+// ErrorBoundary, not only a reply's text (audit 18 Dec: the card rows were left out): a card that cannot draw
+// (a plan step whose description came as an object, a field of the wrong shape) shows the message's own words,
+// and the rows around it and the page stay.  `row` is what the row's branch drew, keyed as before.  Rows are
+// keyed by their place (plan-card-<index>), so the boundary is reset by its message (rv_d1df F1): a healthy
+// message that moves into a broken one's place draws as itself.
+const drawSafely = (message, row) => (row ? (
+  <ErrorBoundary key={row.key} resetKey={message} variant="silent" fallback={typeof message.content === 'string'
+    ? <div className="whitespace-pre-wrap">{message.content}</div> : null}>
+    {row}
+  </ErrorBoundary>
+) : row);
+
 const AssistantMarkdown = React.memo(function AssistantMarkdown({content}) {
   // A reply that cannot be drawn shows its own words as plain text; the page and the other
   // messages stay (owner 18 Dec: "make em not crash when cant render").
@@ -362,7 +375,7 @@ const ChatMessageList = ({
     // anywhere also narrows table columns until short words split (rv_L1211 F2).
     <div className="w-full px-3 py-4 space-y-6 break-words" role="log" aria-live="polite"
       aria-label="Chat messages">
-      {drawOrder.map(([message, index]) => {
+      {drawOrder.map(([message, index]) => drawSafely(message, (() => {
         if (message.type === 'thinking_container') {
           if (!showThinkingTraces) return null;  // #508 — toggle OFF: hide collapsible
           return (
@@ -1014,7 +1027,7 @@ const ChatMessageList = ({
               )}
           </div>
         );
-      })}
+      })()))}
 
       <ThinkingHourglassRow
         isRequestInFlight={isRequestInFlight}

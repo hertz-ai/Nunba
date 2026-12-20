@@ -252,6 +252,8 @@ describe("the page's barge-in on a reply spoken sentence by sentence", () => {
       replyFacesRef: {current: new Map()},
       liveAvatarRef: {current: null},
       idleVideoUrlRef: {current: '/idle.mp4'},
+      // The page's onStart calls voiceTakesThePanel (#193); with setVideoUrl a no-op it does nothing.
+      voiceTakesThePanel: () => {},
     };
     const names = Object.keys(scope);
     // eslint-disable-next-line no-new-func
