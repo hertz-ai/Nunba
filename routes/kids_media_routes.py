@@ -469,6 +469,8 @@ def _async_generate(job_id, media_type, prompt, style, cache_path, sha, classifi
                 check_media_status,
                 generate_media,
             )
+
+            from tts.tts_engine import kept_composition_path
         except ImportError as e:
             logger.error(f"media capability unavailable for {job_id}: {e}")
             with _jobs_lock:
@@ -491,7 +493,7 @@ def _async_generate(job_id, media_type, prompt, style, cache_path, sha, classifi
         if status == 'completed':
             results = started.get('results') or []
             result_url = results[0].get('url') if results else None
-            result_path = results[0].get('path') if results else None
+            result_path = kept_composition_path(started)
         elif status == 'pending':
             task_id = started.get('task_id', '')
             deadline = time.time() + _GENERATION_TIMEOUT_SECONDS
@@ -502,7 +504,7 @@ def _async_generate(job_id, media_type, prompt, style, cache_path, sha, classifi
                     results = progress.get('results') or []
                     result_url = (progress.get('url')
                                   or (results[0].get('url') if results else None))
-                    result_path = results[0].get('path') if results else None
+                    result_path = kept_composition_path(progress)
                     break
                 if progress.get('status') in MEDIA_FAILED_STATUSES:
                     logger.warning(
@@ -517,8 +519,9 @@ def _async_generate(job_id, media_type, prompt, style, cache_path, sha, classifi
             # The capability keeps a composition on this node and reports
             # its path beside a node-relative url (HARTOS 6759fbfa6); a
             # relative url is nothing requests.get can fetch, so the file
-            # itself is taken when it is here.
-            if result_path and os.path.isfile(result_path):
+            # itself is taken when it is here, and only from the composer's
+            # folder (kept_composition_path, the one rule).
+            if result_path:
                 import shutil
                 os.makedirs(os.path.dirname(cache_path) or '.', exist_ok=True)
                 shutil.copyfile(result_path, cache_path)
