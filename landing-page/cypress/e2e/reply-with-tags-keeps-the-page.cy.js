@@ -54,4 +54,31 @@ describe('A reply that carries tags keeps the page', () => {
     cy.get('body').should('not.contain', 'Something went wrong');
     cy.get('param, parameter').should('not.exist');
   });
+
+  // Audit 18 Dec: the morning's guard covered a reply's text, not the card rows.  A plan whose step
+  // description comes as an object (the model's JSON, not a string) made React refuse it (#31) and
+  // took the page.  Every row now sits in the shared ErrorBoundary: the card shows its own words.
+  it('a plan card that cannot draw shows its words, and the page stays', () => {
+    stubApis();
+    cy.intercept('POST', '**/chat', {
+      statusCode: 200,
+      body: {
+        text: 'Here is my proposed plan:', agent_status: 'Plan Mode', success: true,
+        agent_id: 'local_assistant', agent_type: 'local', source: 'llama',
+        agentic_plan: {steps: [{step_num: 1, description: {text: 'Find the ball'}}]},
+      },
+    }).as('postPlan');
+    localStorage.removeItem('active_agent_id');
+    localStorage.setItem('hart_sealed', 'true');
+    localStorage.setItem('hart_name', 'CypressTest');
+    localStorage.setItem('guest_mode', 'true');
+    localStorage.setItem('guest_user_id', 'cypress_user_001');
+    cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
+    cy.wait('@getPrompts', {timeout: 300000});
+    cy.get('textarea', {timeout: 300000}).first().type('Plan it{enter}', {force: true});
+    cy.wait('@postPlan', {timeout: 60000});
+    cy.contains('Here is my proposed plan:', {timeout: 60000});
+    cy.get('body').should('not.contain', 'Something went wrong');
+    cy.get('textarea').first().should('be.visible');
+  });
 });
