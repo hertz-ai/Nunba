@@ -528,8 +528,16 @@ jobs:
         env:
           CI: true
 
+      # always(), not failure(): a shard stopped at timeout-minutes is
+      # CANCELLED, so failure() skipped this step and the screenshots of the
+      # tests that ate the 45 min were thrown away (all 4 shards of #96's
+      # run, 2026-12-21).  A screenshot is written the moment a test fails,
+      # so it is the only evidence left of the spec that was cut off.  On a
+      # green shard there is usually nothing to upload and the step only
+      # warns; a test that passed on retry, or a spec that calls
+      # cy.screenshot itself, still leaves a small artifact.
       - name: Upload Cypress screenshots
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cypress-screenshots-shard${{ matrix.shard }}
@@ -541,6 +549,12 @@ jobs:
         with:
           name: cypress-reports-shard${{ matrix.shard }}
           path: landing-page/cypress/reports/
+          # The reporter saves each finished spec's results, failure messages
+          # included, to cypress/reports/.jsons/ and builds the HTML only when
+          # the whole run ends.  A cancelled shard never ends, and upload-artifact
+          # skips dot-folders by default, so it uploaded "No files were found"
+          # (#96's run, 2026-12-21).
+          include-hidden-files: true
 
       - name: Stop Flask backend
         if: always()
@@ -729,8 +743,9 @@ jobs:
         shell: bash
         run: tail -150 flask.log || true
 
+      # always(), for the same reason as the ubuntu shards above.
       - name: Upload Cypress screenshots
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cypress-screenshots-windows-smoke
@@ -742,6 +757,7 @@ jobs:
         with:
           name: cypress-reports-windows-smoke
           path: landing-page/cypress/reports/
+          include-hidden-files: true  # per-spec results, see the ubuntu shards
 
       - name: Stop Flask backend
         if: always()
