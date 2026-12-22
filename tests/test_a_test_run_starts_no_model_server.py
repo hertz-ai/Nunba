@@ -20,8 +20,11 @@ tests/hermetic_run.install() sets, for the whole process (tests/conftest.py
 calls it at import; a runner that loads no conftest.py calls it itself):
   - an audit hook, on every event through which Python starts a program,
     that refuses every start of llama-server, whichever class, shell or
-    launcher it goes through, and (unless NUNBA_TEST_INSTALLED_APP=1) every
-    start of the installed Nunba and every stop of Nunba by name;
+    launcher it goes through, every real HARTOS model worker (a voice,
+    whisper; unless NUNBA_VENV_REAL_PARLER=1), every pip install into the
+    person's home, and
+    (unless NUNBA_TEST_INSTALLED_APP=1) every start of the installed Nunba and
+    every stop of Nunba by name;
   - the app's own switches that keep main from booting a model;
   - NUNBA_TEST_HOME, a private folder that llama.llama_installer.home_dir
     returns in place of the person's home.
@@ -1014,3 +1017,220 @@ def test_source_guard_llama_asks_for_home_in_one_place():
                 direct.append((source.name, node.lineno, 'os.path.expanduser()'))
 
     assert direct == [], f'llama/ names the home folder itself: {direct}'
+
+
+# ---------------------------------------------------------------------------
+# Nothing pip-installed into the person's home
+# ---------------------------------------------------------------------------
+# CI runs 49358419161, 49737722691 and 49740216792 (macOS): tests that reach
+# tts_engine._synthesize_with_fallback started real cosyvoice, mms_tts and
+# chatterbox_ml workers; each died on a missing package, and HARTOS
+# gpu_worker's self-heal ran `pip install --target ~/.nunba/site-packages`
+# for transformers and chatterbox-tts in the runner's real home (chatterbox-tts
+# 0.1.7 pins torch 2.6.0, which then broke every later `import torch`).  On a
+# person's machine that folder is the installed Nunba's own packages.
+
+_PERSONS_SITE = os.path.join(os.path.expanduser('~'), '.nunba', 'site-packages')
+
+INSTALLS_INTO_THE_HOME = [
+    # gpu_worker._install_async's shape, for a python-embed worker.
+    [sys.executable, '-m', 'pip', 'install', '--no-build-isolation', '--progress-bar', 'off',
+     '--disable-pip-version-check', '--no-warn-script-location',
+     '--target', _PERSONS_SITE, 'transformers'],
+    # tts.package_installer._run_pip's shape.
+    [sys.executable, '-m', 'pip', 'install', '--constraint', 'c.txt',
+     '--target', _PERSONS_SITE, '--no-build-isolation', 'chatterbox-tts'],
+    [sys.executable, '-u', '-m', 'pip', 'install', f'--target={_PERSONS_SITE}', 'x'],
+    [sys.executable, '-m', 'pip', 'install', '-t', _PERSONS_SITE, 'x'],
+    ['pip', 'install', '--target', _PERSONS_SITE, 'x'],
+    ['pip3.12', '--disable-pip-version-check', 'install', '--target', _PERSONS_SITE, 'x'],
+    [sys.executable, '-m', 'pip', 'install', '--user', 'x'],
+    [sys.executable, '-m', 'pip', 'install', '--prefix', os.path.expanduser('~'), 'x'],
+    ['cmd', '/c', 'pip', 'install', '--target', _PERSONS_SITE, 'x'],
+    ['sh', '-c', f'cd /tmp && pip install --target {_PERSONS_SITE} x'],
+]
+if sys.platform == 'win32':
+    # A string with no shell is a command line only on Windows.  On POSIX it is
+    # one program name, which cannot run at all (macOS run 49759067481).
+    INSTALLS_INTO_THE_HOME.append(
+        f'"{sys.executable}" -m pip install --target "{_PERSONS_SITE}" x')
+
+
+@pytest.mark.parametrize('command', INSTALLS_INTO_THE_HOME, ids=lambda c: repr(c)[-70:])
+def test_a_pip_install_into_the_persons_home_never_reaches_the_operating_system(
+        command, handed_to_the_os):
+    refusal = _try_to_start(command)
+
+    assert handed_to_the_os == [], (
+        "a test process handed a pip install into the person's home to the operating system")
+    assert isinstance(refusal, OSError), refusal
+    assert '_run_pip' in str(refusal), 'the refusal must say how a test checks an install'
+
+
+def _installs_elsewhere(tmp_path):
+    return [
+        [sys.executable, '-m', 'pip', 'install', '--target', str(tmp_path / 'site'), 'x'],
+        [sys.executable, '-m', 'pip', 'install', f'--target={tmp_path}', 'x'],
+        [sys.executable, '-m', 'pip', 'install', '--help'],
+        [sys.executable, '-m', 'pip', 'download', '-d', _PERSONS_SITE, 'x'],
+        [sys.executable, '-m', 'pip', 'list', '--path', _PERSONS_SITE],
+        [sys.executable, '-c', f'print("pip install --target {_PERSONS_SITE}")'],
+        ['git', 'log', '--grep', f'pip install --target {_PERSONS_SITE}'],
+    ]
+
+
+@pytest.mark.parametrize('index', range(7))
+def test_every_other_pip_run_starts_as_before(index, tmp_path, handed_to_the_os):
+    """An install into a test's own folder (the temp folder, which on Windows
+    sits inside the person's profile), and pip runs that install nothing."""
+    command = _installs_elsewhere(tmp_path)[index]
+
+    refusal = _try_to_start(command)
+
+    assert refusal is None, command
+    assert len(handed_to_the_os) == 1
+
+
+def test_an_install_through_the_shell_flag_or_os_system_is_refused(handed_to_the_os):
+    refusal = _try_to_start(f'pip install --target "{_PERSONS_SITE}" x', shell=True)
+    assert handed_to_the_os == []
+    assert isinstance(refusal, OSError), refusal
+    with pytest.raises(OSError):
+        sys.audit('os.system', 'pip install --user x')
+
+
+def test_the_home_is_the_one_the_run_started_in(tmp_path, monkeypatch, handed_to_the_os):
+    """A test that points HOME at its own folder installs there as before,
+    and the person's home stays refused."""
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    assert _try_to_start([sys.executable, '-m', 'pip', 'install', '--target',
+                          str(tmp_path / '.nunba' / 'site-packages'), 'x']) is None
+    assert isinstance(_try_to_start(INSTALLS_INTO_THE_HOME[0]), OSError)
+    assert len(handed_to_the_os) == 1
+
+
+# ---------------------------------------------------------------------------
+# No real voice or model worker
+# ---------------------------------------------------------------------------
+# Every HARTOS ToolWorker (the TTS voices, whisper, speaker turns) starts its
+# model as `python -u -m integrations.service_tools.gpu_worker <tool> [variant]`
+# (gpu_worker.ToolWorker._get_or_start -> GPUWorker._spawn).  CI runs
+# 49779256400, 49783954113 and 49786034495 (macOS): /chat's background TTS
+# thread `nunba-tts`, the kids-tts-quick thread and three routing tests walked
+# tts_engine's fallback ladder into real cosyvoice, mms_tts and chatterbox
+# workers; their self-heal is what pip-installed torch into the runner's home.
+# A thread left behind by a test cannot be patched by that test.
+
+_DISPATCHER = 'integrations.service_tools.gpu_worker'
+_VENV_PYTHON = os.path.join(os.path.expanduser('~'), 'Documents', 'Nunba', 'data', 'venvs',
+                            'f5', 'Scripts', 'python.exe')
+
+# The one test that starts a real worker on purpose, J219, with its shape:
+# Indic Parler through the dispatcher, under that voice's own venv python.
+_J219_START = [_VENV_PYTHON.replace('f5', 'indic_parler'), '-u', '-m', _DISPATCHER,
+               'integrations.service_tools.indic_parler_tool']
+
+
+@pytest.fixture
+def no_real_worker_asked(monkeypatch):
+    monkeypatch.delenv('NUNBA_VENV_REAL_PARLER', raising=False)
+
+
+MODEL_WORKER_STARTS = [
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.cosyvoice_tool'],
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.chatterbox_tool', 'ml'],
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.whisper_tool'],
+    [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.audio.speaker_turns'],
+    [_VENV_PYTHON, '-u', '-m', _DISPATCHER, 'integrations.service_tools.f5_tts_tool'],
+    [sys.executable, '-u', '-m', _DISPATCHER],
+    ['sh', '-c', f'exec python3 -u -m {_DISPATCHER} integrations.service_tools.mms_tts_tool'],
+    _J219_START,
+]
+
+
+@pytest.mark.parametrize('command', MODEL_WORKER_STARTS, ids=lambda c: repr(c)[-60:])
+def test_a_real_model_worker_never_reaches_the_operating_system(
+        command, handed_to_the_os, no_real_worker_asked):
+    refusal = _try_to_start(command)
+
+    assert handed_to_the_os == [], (
+        'a test process handed a real model worker start to the operating system')
+    assert isinstance(refusal, OSError), refusal
+    assert '_test_echo_worker' in str(refusal), (
+        'the refusal must name the stand-in a test may start')
+    assert 'NUNBA_VENV_REAL_PARLER=1' in str(refusal), (
+        'the refusal must name the switch that starts one on purpose')
+
+
+def test_the_stand_in_worker_and_runs_that_only_name_the_dispatcher_start_as_before(
+        handed_to_the_os):
+    for command in (
+            [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools._test_echo_worker'],
+            [sys.executable, '-m', 'pytest', 'tests/unit/test_gpu_worker.py'],
+            [sys.executable, '-c', f'import {_DISPATCHER}'],
+            ['grep', _DISPATCHER, 'gui_app.log']):
+        assert _try_to_start(command) is None, command
+    assert len(handed_to_the_os) == 4
+
+
+def test_a_voice_worker_start_fails_as_a_failed_start(handed_to_the_os, no_real_worker_asked):
+    """GPUWorker.start, as the ladder reaches it: the refusal is the OSError a
+    Popen that fails raises, which ToolWorker's cold start passes on and the
+    ladder counts as that voice's failure; nothing reaches the system."""
+    from integrations.service_tools.gpu_worker import GPUWorker
+
+    worker = GPUWorker(name='mms_tts', module=_DISPATCHER,
+                       args=['integrations.service_tools.mms_tts_tool'],
+                       python_exe=sys.executable, startup_timeout=5)
+    with pytest.raises(OSError):
+        worker.start()
+    assert handed_to_the_os == []
+    assert not worker.is_alive()
+
+
+# J219 (tests/journey/test_J219_indic_synth_via_venv_e2e.py) installs Indic
+# Parler's 3.5 GB and speaks through the real dispatcher, only when the
+# operator sets NUNBA_VENV_REAL_PARLER=1 on a workstation.  The refusal above
+# must not stop that run: the same switch lets a real worker start, as
+# NUNBA_TEST_INSTALLED_APP=1 lets the installed app start, and nothing else.
+
+@pytest.mark.parametrize('command', MODEL_WORKER_STARTS, ids=lambda c: repr(c)[-60:])
+def test_asked_for_a_real_worker_it_goes_through(command, handed_to_the_os, monkeypatch):
+    monkeypatch.setenv('NUNBA_VENV_REAL_PARLER', '1')
+
+    refusal = _try_to_start(command)
+
+    assert refusal is None, refusal
+    assert len(handed_to_the_os) == 1
+
+
+@pytest.mark.parametrize('value', ['0', 'true', 'yes', ' '])
+def test_only_the_exact_switch_asks_for_a_real_worker(value, handed_to_the_os, monkeypatch):
+    monkeypatch.setenv('NUNBA_VENV_REAL_PARLER', value)
+
+    refusal = _try_to_start(_J219_START)
+
+    assert handed_to_the_os == []
+    assert isinstance(refusal, OSError), refusal
+
+
+def test_asking_for_a_real_worker_asks_for_nothing_else(handed_to_the_os, monkeypatch, not_asked):
+    """A model server, an install into the person's home and the installed
+    app stay refused with the worker switch on."""
+    monkeypatch.setenv('NUNBA_VENV_REAL_PARLER', '1')
+
+    for command in (['llama-server', '--port', '8082'], INSTALLS_INTO_THE_HOME[0],
+                    ['taskkill', '/F', '/IM', 'Nunba.exe']):
+        assert isinstance(_try_to_start(command), OSError), command
+    assert handed_to_the_os == []
+
+
+def test_source_guard_j219_and_the_hook_read_one_switch():
+    helper = _hermetic_run()
+    assert getattr(helper, 'REAL_WORKER_SWITCH', None) == 'NUNBA_VENV_REAL_PARLER', (
+        'tests/hermetic_run.py names no switch for a real worker')
+    j219 = (PROJECT_ROOT / 'tests' / 'journey' / 'test_J219_indic_synth_via_venv_e2e.py')
+    assert f'os.environ.get("{helper.REAL_WORKER_SWITCH}")' in j219.read_text(encoding='utf-8'), (
+        'J219 no longer opts in through the switch the hook reads')
