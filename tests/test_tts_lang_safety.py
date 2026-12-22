@@ -112,6 +112,17 @@ def test_normalize_lang():
 # ---------------------------------------------------------------------------
 # 1. _synthesize_with_fallback behavior — build a minimal fake engine
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_verdicts_from_earlier_tests(monkeypatch):
+    """Each test starts with no saved import checks.  The ladder leaves out
+    a voice whose packages an earlier test found not importing
+    (TTSEngine._import_check_cache) unless a handshake of it passed: on CI,
+    where parler_tts does not import, Indic Parler was left out and these
+    tests read None.  Handshake verdicts are cleared for every test in
+    tests/conftest.py."""
+    monkeypatch.setattr(TTSEngine, '_import_check_cache', {})
+
+
 def _make_stub_engine(active_backend=BACKEND_COSYVOICE3):
     """Construct a TTSEngine instance without running __init__ (which
     imports torch / loads GPU backends).  We only need the attributes
@@ -186,15 +197,12 @@ def test_tamil_with_indic_parler_uses_indic_parler():
         raise RuntimeError(f"{name} not available")
 
     # Indic Parler is venv-backed; "fits" includes a venv this interpreter
-    # runs, which the ladder asks the venv layer before starting it.  The
-    # class-wide import-check cache starts empty: a "parler_tts does not
-    # import" left by an earlier test would drop Indic Parler before it is
-    # asked (Windows CI, run 47710153497).  "Fits" is the test's, not this
-    # PC's free VRAM: at 1.6 GB free the filter dropped Indic Parler.
+    # runs, which the ladder asks the venv layer before starting it.  "Fits"
+    # is the test's, not this PC's free VRAM: at 1.6 GB free the filter
+    # dropped Indic Parler.
     with patch.object(engine, '_create_backend', side_effect=_create), \
             patch('tts.backend_venv.is_venv_healthy', return_value=True), \
-            patch('tts.tts_engine._free_vram_gb', return_value=None), \
-            patch.object(TTSEngine, '_import_check_cache', {}):
+            patch('tts.tts_engine._free_vram_gb', return_value=None):
         result = engine._synthesize_with_fallback(
             text="வணக்கம்",
             output_path="/tmp/out.wav",
@@ -220,8 +228,7 @@ def test_hindi_with_indic_parler_uses_indic_parler():
 
     with patch.object(engine, '_create_backend', side_effect=_create), \
             patch('tts.backend_venv.is_venv_healthy', return_value=True), \
-            patch('tts.tts_engine._free_vram_gb', return_value=None), \
-            patch.object(TTSEngine, '_import_check_cache', {}):
+            patch('tts.tts_engine._free_vram_gb', return_value=None):
         result = engine._synthesize_with_fallback(
             text="नमस्ते",
             output_path="/tmp/out.wav",

@@ -7,6 +7,7 @@
  * server copy (/conversation) still held its pairs, newest first, with re-posted
  * pairs and empty ('', '') rows from the card-only saves.
  */
+import { apiCache } from '../../services/apiCache';
 import {
   forgetServerHistory,
   holdsAgentChat,
@@ -16,7 +17,6 @@ import {
   restoreServerHistory,
   SERVER_HISTORY_LIMIT,
 } from '../serverChatHistory';
-import { apiCache } from '../../services/apiCache';
 
 // restoreServerHistory reads through the page's one cache: every test starts with none.
 beforeEach(() => apiCache.clearAll());
