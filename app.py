@@ -5786,6 +5786,29 @@ def _dynamic_wsgi_app(environ, start_response):
     return app_for_caller(environ, flask_app, gui_app)(environ, start_response)
 
 
+def _hypercorn_serve_kwargs(stop_event=None):
+    """Extra kwargs for hypercorn's ``serve`` in start_flask's ``_hc_runner``.
+
+    start_flask runs in the NunbaGUI thread.  Without a shutdown_trigger,
+    hypercorn's ``worker_serve`` installs signal handlers through
+    ``loop.add_signal_handler``; off the main thread that raises
+    NotImplementedError on Windows (hypercorn falls back to signal.signal)
+    but RuntimeError ("set_wakeup_fd only works in main thread") on
+    macOS/Linux, which hypercorn does not catch: Hypercorn died, Waitress
+    took over, and ws://<desktop>/peer_link answered 401 from Flask, so no
+    phone ever held a PeerLink to this desktop.  Off the main thread this
+    returns a trigger so hypercorn installs no signal handlers at all (they
+    are dead code in a GUI app).  In the app the trigger never fires: the
+    process ends through the tray / window-close path, as before.  Tests
+    pass ``stop_event`` and set it to stop the server.  On the main thread
+    it returns ``{}`` and hypercorn keeps its own signal handling.
+    """
+    import asyncio
+    if threading.current_thread() is threading.main_thread():
+        return {}
+    return {'shutdown_trigger': (stop_event or asyncio.Event()).wait}
+
+
 def start_flask():
     """Start the Flask server in a separate thread.
 
@@ -7117,10 +7140,15 @@ def start_flask():
             # anyway: pywebview owns the main thread, the user shuts
             # down via the tray icon / window-close callback (which
             # routes through `desktop.tray_handler`), and POSIX signals
-            # never fire on a frozen Win32 GUI app.  So patch
-            # `signal.signal` to silently no-op when called from a
-            # non-main thread — hypercorn's signal-install becomes a
-            # no-op, and the rest of `worker_serve` proceeds normally.
+            # never fire on a frozen Win32 GUI app.  Hypercorn itself no
+            # longer reaches its signal-install here: off the main thread
+            # `_hc_runner` hands it a shutdown trigger
+            # (_hypercorn_serve_kwargs), which skips that code on every
+            # OS.  What this patch still guards is any OTHER
+            # `signal.signal` call made from this thread (a library
+            # imported below, a later hypercorn change): it degrades to
+            # the default disposition instead of raising ValueError and
+            # dropping :5000 to Waitress.
             #
             # Scope: the patch is applied BEFORE hypercorn imports and
             # is intentionally left in place for the lifetime of the
@@ -7167,23 +7195,10 @@ def start_flask():
                 _loop = asyncio.get_running_loop()
                 _loop.set_default_executor(ThreadPoolExecutor(
                     max_workers=_worker_threads, thread_name_prefix='nunba'))
-                # The signal.signal patch above only covers Windows, where
-                # hypercorn's loop.add_signal_handler raises
-                # NotImplementedError and it falls back to signal.signal.
-                # On macOS/Linux add_signal_handler raises RuntimeError
-                # ("set_wakeup_fd only works in main thread"), which
-                # hypercorn does not catch: Hypercorn died, Waitress took
-                # over, and ws://<desktop>/peer_link answered 401 from
-                # Flask, so no phone ever held a PeerLink to this desktop.
-                # Off the main thread, hand hypercorn a shutdown trigger
-                # so it installs no signal handlers at all (they are dead
-                # code here, see above).  It never fires: the process ends
-                # through the tray / window-close path, as before.
-                if _th_check.current_thread() is _th_check.main_thread():
-                    await _hcserve(_asgi_app, _hc_config)
-                else:
-                    await _hcserve(_asgi_app, _hc_config,
-                                   shutdown_trigger=asyncio.Event().wait)
+                # Off the main thread hypercorn gets a shutdown trigger so
+                # it installs no signal handlers (_hypercorn_serve_kwargs).
+                await _hcserve(_asgi_app, _hc_config,
+                               **_hypercorn_serve_kwargs())
 
             logger.info(
                 f"Starting Hypercorn (ASGI) on 0.0.0.0:{args.port} "
