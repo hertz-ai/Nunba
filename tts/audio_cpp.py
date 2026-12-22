@@ -235,10 +235,15 @@ class AudioCppInstaller(LlamaInstaller):
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json_write(str(path), record)
 
-    def find_server(self) -> str | None:
-        """audiocpp_server where try_download_prebuilt put it, or None."""
+    def server_path(self) -> Path:
+        """Where try_download_prebuilt puts audiocpp_server on this OS."""
         exe = 'audiocpp_server.exe' if 'windows' in self.os_name else 'audiocpp_server'
-        path = self.install_dir / 'build' / 'bin' / 'Release' / exe
+        return self.install_dir / 'build' / 'bin' / 'Release' / exe
+
+    def find_server(self) -> str | None:
+        """server_path() once try_download_prebuilt has put the server there,
+        else None."""
+        path = self.server_path()
         return str(path) if path.is_file() else None
 
 
@@ -247,14 +252,19 @@ def _engine_id(backend: str) -> str:
     return registry_engine_id(backend)
 
 
+def espeak_library_name() -> str:
+    """The eSpeak-ng library file espeakng_loader ships on this OS."""
+    if sys.platform == 'win32':
+        return 'espeak-ng.dll'
+    return 'libespeak-ng.dylib' if sys.platform == 'darwin' else 'libespeak-ng.so'
+
+
 def _espeak(engine: str) -> tuple[str, str] | None:
     """(library, data folder) of the eSpeak-ng that ``engine``'s own venv got
     from Nunba's setup, or None when it has none."""
     from core.venv_paths import venv_site_packages
     root = Path(venv_site_packages(engine)) / 'espeakng_loader'
-    lib = root / ('espeak-ng.dll' if sys.platform == 'win32'
-                  else 'libespeak-ng.dylib' if sys.platform == 'darwin'
-                  else 'libespeak-ng.so')
+    lib = root / espeak_library_name()
     data = root / 'espeak-ng-data'
     if lib.is_file() and (data / 'phontab').is_file():
         return str(lib), str(data)

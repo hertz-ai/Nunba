@@ -9,10 +9,11 @@
  * not cached").  #230 must not come back: a re-read that has to see an agent
  * built since (All Agents opened) asks the server, not the cache.
  */
-import axios from 'axios';
 
 import {apiCache} from '../../services/apiCache';
 import {chatApi, mailerApi} from '../../services/socialApi';
+
+import axios from 'axios';
 
 jest.mock('axios', () =>
   jest.requireActual('../../testSupport/axiosWire').wireAxios()
