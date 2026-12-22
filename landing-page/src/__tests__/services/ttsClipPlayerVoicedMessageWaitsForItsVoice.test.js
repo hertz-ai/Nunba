@@ -25,6 +25,11 @@
  * does), with the real clip player, guards and turn record; the realtime service
  * is the real one over a fake EventSource.
  */
+const {repeatsShownMessage} = require('../../constants/chatBubble');
+const clipPlayer = require('../../services/ttsClipPlayer');
+const {rememberOwnTurn} = require('../../utils/chatRetry');
+const guards = require('../../utils/ttsGuards');
+
 const fs = require('fs');
 const path = require('path');
 
@@ -36,11 +41,6 @@ const BRANCH = (() => {
   if (b < 0) throw new Error('the end of the text-only branch was not found');
   return SRC.slice(a, b);
 })();
-
-const guards = require('../../utils/ttsGuards');
-const {rememberOwnTurn} = require('../../utils/chatRetry');
-const {repeatsShownMessage} = require('../../constants/chatBubble');
-const clipPlayer = require('../../services/ttsClipPlayer');
 
 function audioElement() {
   return {
