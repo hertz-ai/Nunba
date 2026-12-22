@@ -15,8 +15,8 @@
  * needs `window`; rv_page's run of an `@jest-environment node` version failed to load), and ESLint
  * runs where it is built to run.
  */
-const path = require('path');
 const {spawnSync} = require('child_process');
+const path = require('path');
 
 const LANDING = path.join(__dirname, '..', '..', '..');
 const PAGE = path.join(__dirname, '..', '..', 'pages', 'Demopage.js');

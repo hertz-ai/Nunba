@@ -55,8 +55,8 @@ function fakeNetwork(config) {
 // createApiClient copies axios.defaults when a client is made, so the fake
 // network goes in before any module that creates one is loaded.
 axios.defaults.adapter = fakeNetwork;
-const {createApiClient} = require('../../services/axiosFactory');
 const {SocialProvider} = require('../../contexts/SocialContext');
+const {createApiClient} = require('../../services/axiosFactory');
 
 let banners;
 const onBanner = (ev) => banners.push(ev.detail);

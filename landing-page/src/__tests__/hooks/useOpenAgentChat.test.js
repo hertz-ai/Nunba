@@ -10,11 +10,12 @@
  * question is there: AgentOverlay moves an agent's open asks into its chat
  * when that chat is in front.
  */
-import React from 'react';
+import useOpenAgentChat, {OPEN_AGENT_CHAT_EVENT} from '../../hooks/useOpenAgentChat';
+
 import {render, act} from '@testing-library/react';
+import React from 'react';
 import {MemoryRouter, useLocation} from 'react-router-dom';
 
-import useOpenAgentChat, {OPEN_AGENT_CHAT_EVENT} from '../../hooks/useOpenAgentChat';
 
 let where = null;
 function Page() {
