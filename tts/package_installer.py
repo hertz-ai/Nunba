@@ -1960,40 +1960,58 @@ def _install_gpu_torch_holding_lock(progress_cb: Callable | None) -> tuple[bool,
         if os.path.isdir(_torch_c_fb):
             shutil.rmtree(_torch_c_fb, ignore_errors=True)
 
-        # Ensure user site-packages is on sys.path BEFORE python-embed
-        ensure_user_site_on_path()
+        # Make the new torch the one this session imports.
+        _activate_installed_torch(progress_cb)
+    return ok, msg
 
-        # Add torch/lib to DLL search path (Windows — needed for CUDA DLLs)
-        _torch_lib = os.path.join(_user_sp, 'torch', 'lib')
-        if os.path.isdir(_torch_lib) and sys.platform == 'win32':
-            try:
-                os.add_dll_directory(_torch_lib)
-            except Exception:
-                pass
-            os.environ['PATH'] = _torch_lib + os.pathsep + os.environ.get('PATH', '')
 
-        # Invalidate cached import checks
-        _invalidate_import_cache()
+def _activate_installed_torch(progress_cb: Callable | None) -> None:
+    """Make the torch just installed in ~/.nunba/site-packages the one this
+    process imports: the user site goes first on sys.path, its torch/lib
+    joins the DLL search path on Windows, the import caches are cleared, and
+    every torch module is dropped from sys.modules and torch imported again.
 
-        # Force-reload torch in current session
-        _torch_mods = [k for k in sys.modules if k == 'torch' or k.startswith('torch.')]
-        for k in _torch_mods:
-            del sys.modules[k]
+    Its own step so a test that fakes a successful pip can leave it out.  Run
+    there, it imported whatever real torch was on the path a second time over
+    the torch._C already loaded ("function '_has_torch_function' already has
+    a docstring"), swallowed that, and left torch._C without torch for the
+    rest of the run: the 19 macOS setup errors in test_gpu_path_synthetic.
+    """
+    _user_sp = get_user_site_packages()
+
+    # Ensure user site-packages is on sys.path BEFORE python-embed
+    ensure_user_site_on_path()
+
+    # Add torch/lib to DLL search path (Windows — needed for CUDA DLLs)
+    _torch_lib = os.path.join(_user_sp, 'torch', 'lib')
+    if os.path.isdir(_torch_lib) and sys.platform == 'win32':
         try:
-            import torch
-            if torch.cuda.is_available():
-                logger.info(f"CUDA torch active in current session: {torch.cuda.get_device_name(0)}")
-                if progress_cb:
-                    progress_cb(f"CUDA PyTorch ready — {torch.cuda.get_device_name(0)}")
-            else:
-                logger.warning("CUDA torch installed but not available in current session (may need restart)")
-                if progress_cb:
-                    progress_cb("CUDA PyTorch installed — will activate on next start")
-        except Exception as e:
-            logger.warning(f"torch reload after CUDA install failed: {e}")
+            os.add_dll_directory(_torch_lib)
+        except Exception:
+            pass
+        os.environ['PATH'] = _torch_lib + os.pathsep + os.environ.get('PATH', '')
+
+    # Invalidate cached import checks
+    _invalidate_import_cache()
+
+    # Force-reload torch in current session
+    _torch_mods = [k for k in sys.modules if k == 'torch' or k.startswith('torch.')]
+    for k in _torch_mods:
+        del sys.modules[k]
+    try:
+        import torch
+        if torch.cuda.is_available():
+            logger.info(f"CUDA torch active in current session: {torch.cuda.get_device_name(0)}")
+            if progress_cb:
+                progress_cb(f"CUDA PyTorch ready — {torch.cuda.get_device_name(0)}")
+        else:
+            logger.warning("CUDA torch installed but not available in current session (may need restart)")
             if progress_cb:
                 progress_cb("CUDA PyTorch installed — will activate on next start")
-    return ok, msg
+    except Exception as e:
+        logger.warning(f"torch reload after CUDA install failed: {e}")
+        if progress_cb:
+            progress_cb("CUDA PyTorch installed — will activate on next start")
 
 
 # ── A CUDA ctranslate2 install that failed is not retried every boot ──────────
