@@ -12,7 +12,8 @@
  *   - a refusal with no JSON body still says its status;
  *   - the writes do not touch the read cache.
  */
-import axios from 'axios';
+import {apiCache} from '../../services/apiCache';
+import {startCheckout} from '../../services/planCheckout';
 import {
   SESSION,
   signIn,
@@ -21,8 +22,8 @@ import {
   postsTo,
   leaveApp,
 } from '../../testSupport/checkoutKit';
-import {startCheckout} from '../../services/planCheckout';
-import {apiCache} from '../../services/apiCache';
+
+import axios from 'axios';
 
 jest.mock('axios', () =>
   jest.requireActual('../../testSupport/axiosWire').wireAxios()
