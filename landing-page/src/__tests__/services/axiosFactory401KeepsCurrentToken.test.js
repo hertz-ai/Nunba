@@ -9,9 +9,10 @@
  * after the restore signed the window out again.  A request that sent no
  * token, or an older one, says nothing about the token the page holds now.
  */
+import {createApiClient} from '../../services/axiosFactory';
+
 import axios from 'axios';
 
-import {createApiClient} from '../../services/axiosFactory';
 
 const CURRENT = 'current-token';
 
