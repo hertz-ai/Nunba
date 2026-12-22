@@ -50,7 +50,7 @@ function _isLikelyEnglish(text) {
  *
  * @param {Object} options
  * @param {boolean} options.enabled - Whether TTS is enabled (default: true)
- * @param {string}  options.voiceId - Server voice preset ID (default: 'en_US-amy-medium')
+ * @param {string}  options.voiceId - Server voice preset ID (default: none, the server picks)
  * @param {number}  options.speed   - Server speech speed (default: 1.0)
  * @param {boolean} options.autoSpeak - Auto-speak new messages (default: true)
  * @returns {Object} TTS controls and state
@@ -58,7 +58,10 @@ function _isLikelyEnglish(text) {
 export function useTTS(options = {}) {
   const {
     enabled = true,
-    voiceId = 'en_US-amy-medium',
+    // No invented voice (#305): a line names a voice only when one was chosen;
+    // with none the server's own rule picks the active engine's voice.  Piper's
+    // 'en_US-amy-medium' sent to Kokoro made audio.cpp answer 500 (15 Dec).
+    voiceId = null,
     speed = 1.0,
     autoSpeak = true,
   } = options;
@@ -387,7 +390,8 @@ export function useTTS(options = {}) {
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             text,
-            voice_id: opts.voiceId || currentVoice,
+            // undefined drops the key from the JSON: no voice was chosen.
+            voice_id: opts.voiceId || currentVoice || undefined,
             speed: opts.speed || speed,
             language: lang,
           }),
@@ -405,6 +409,9 @@ export function useTTS(options = {}) {
         const url = URL.createObjectURL(blob);
         if (audioRef.current) {
           audioRef.current.src = url;
+          // The page's own voice uses the element the pushed clips use, outside the clip
+          // player: its start is logged beside theirs (a blob url, never its words).
+          console.log('[TTS] Page voice starts:', url);
           try {
             await audioRef.current.play();
           } catch (playErr) {

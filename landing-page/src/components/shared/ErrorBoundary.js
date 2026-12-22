@@ -29,6 +29,10 @@ const glass = {
  * - "page"    — full-page fallback with back + retry buttons
  * - "section" — inline card fallback (for wrapping individual sections)
  * - "silent"  — logs error, renders nothing (for non-critical widgets)
+ *
+ * A `fallback` prop, when given, is drawn instead of the variant's own.
+ * A `resetKey` prop names what the boundary draws: when it changes, a caught error is let go and the new content
+ * is drawn (a chat row keyed by its place in the list gets another message there; rv_d1df F1).
  */
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -67,7 +71,13 @@ export default class ErrorBoundary extends React.Component {
     }
   }
 
-  componentDidUpdate() {
+  componentDidUpdate(prevProps, prevState) {
+    // What it draws changed: the error was the old content's.  prevState.hasError: not in the update that
+    // caught it, so content that throws again is caught once and stays caught until it changes again.
+    if (this.state.hasError && prevState.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({hasError: false, error: null, errorPath: null});
+      return;
+    }
     // Auto-recover when route changes (user navigated away from broken page)
     if (
       this.state.hasError &&
@@ -97,6 +107,11 @@ export default class ErrorBoundary extends React.Component {
   render() {
     if (!this.state.hasError) {
       return this.props.children;
+    }
+
+    // A caller's own stand-in for what failed (a chat message shows its words as plain text).
+    if (this.props.fallback !== undefined) {
+      return this.props.fallback;
     }
 
     const variant = this.props.variant || 'page';

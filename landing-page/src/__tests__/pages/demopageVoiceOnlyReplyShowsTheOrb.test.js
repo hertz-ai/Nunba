@@ -73,6 +73,10 @@ function shows(s) {
 
 const PLAYER = `${cut('  const playPushedTts = useCallback((data, {startAt} = {}) => {', '\n  }, []);')}
   }, []);`;
+// The page's one rule for a voice with no face (#193, audit 18 Dec): the pushed clip's start and the
+// page's own voice both call it.
+const TAKES_THE_PANEL = cut('  const voiceTakesThePanel = useCallback(',
+  '\n  useEffect(() => {\n    if (tts.isSpeaking) voiceTakesThePanel();');
 const FACE = `${cut('  const startFace = useCallback((data, stream) => {', '\n  }, [playPushedTts]);')}
   }, [playPushedTts]);`;
 // The face layer's first frame (#229: the idle clip goes back under the face here, not at its start).
@@ -120,6 +124,7 @@ function desktopPanel({mediaMode = 'video', videoUrl = IDLE, idle = IDLE, speake
     setMediaMode: noModeSwitch,
     changeMediaMode: noModeSwitch,
   };
+  scope.voiceTakesThePanel = run(`${TAKES_THE_PANEL}\nreturn voiceTakesThePanel;`, scope);
   const playPushedTts = run(`${PLAYER}\nreturn playPushedTts;`, scope);
   const startFace = run(`${FACE}\nreturn startFace;`, {
     ...scope,
@@ -143,8 +148,7 @@ function desktopPanel({mediaMode = 'video', videoUrl = IDLE, idle = IDLE, speake
   // Its first frame plays on the layer (the layer's onPlaying).
   p.firstFrame = run(`${FACE_SEEN}\nreturn faceSeen;`, {
     setLiveFace: (f) => { p.liveFace = typeof f === 'function' ? f(p.liveFace) : f; },
-    setVideoUrl: scope.setVideoUrl, mediaModeRef: scope.mediaModeRef,
-    idleVideoUrlRef: scope.idleVideoUrlRef, faceShown,
+    setVideoUrl: scope.setVideoUrl, mediaMode, idleVideoUrl: idle, faceShown,
   });
   p.shows = () => shows(p);
   return p;
@@ -205,7 +209,7 @@ describe('#193 a voice-only reply in video mode shows the voice orb until a vide
     const setVideoUrl = (u) => { videoUrl = typeof u === 'function' ? u(videoUrl) : u; };
     run(IDLE_EFFECT(), {
       idleAgentKeyRef: {current: agentKey(AGENT)}, openedAgentKey: agentKey(FACE_B),
-      openedIdleLink: IDLE_B, mediaMode: 'video', idleVideoUrlRef: {current: IDLE},
+      openedIdleLink: IDLE_B, mediaMode: 'video', idleVideoUrl: IDLE,
       setIdleVideoUrl: () => {}, setVideoUrl,
     });
     expect(videoUrl).toBe(IDLE_B);
@@ -290,6 +294,7 @@ function chatPage(open) {
       messages: [{type: 'user', content: 'hello'}],
       logger: {log: () => {}},
       stopLiveAvatar: () => { p.stops += 1; },
+      setUploadedImage: () => {},
       setVideoUrl,
       setCurrentAgent: (v) => { p.open = v; },
       saveMessagesToStorage: () => {},
@@ -311,7 +316,7 @@ function chatPage(open) {
     if (next.some((d, i) => d !== deps[i])) {
       run(IDLE_EFFECT(), {
         idleAgentKeyRef: keyRef, openedAgentKey: next[0], openedIdleLink: next[1], mediaMode: 'video',
-        idleVideoUrlRef: {current: p.idleVideoUrl},
+        idleVideoUrl: p.idleVideoUrl,
         setIdleVideoUrl: (v) => { p.idleVideoUrl = v; },
         setVideoUrl,
       });
