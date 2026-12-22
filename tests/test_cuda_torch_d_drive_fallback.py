@@ -24,6 +24,7 @@ surface touched).
 from __future__ import annotations
 
 import os
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -80,8 +81,12 @@ class CudaTorchDDriveFallbackTests(unittest.TestCase):
                                 # The build comes from the shared choice
                                 # (gpu_torch_builds) for the bundled torch
                                 # version; both are given here, so no index
-                                # is read.
+                                # is read.  _activate_installed_torch is
+                                # left out: the pip here is fake, so there
+                                # is no new torch to make live, and running
+                                # it re-imports this process's real torch.
                                 with patch("os.makedirs"), \
+                                        patch.object(pi, "_activate_installed_torch"), \
                                         patch.object(pi, "_make_private_d_drive_site",
                                                      return_value=private), \
                                         patch.object(pi, "_bundled_torch_version",
@@ -174,6 +179,29 @@ class CudaTorchDDriveFallbackTests(unittest.TestCase):
 
         self.assertFalse(ok)
         self.assertEqual(len(calls), 1, "no install into a shared D: folder")
+
+    def test_a_faked_install_leaves_this_processs_torch_and_path_alone(self):
+        """The fake pip here reports success, and install_gpu_torch then made
+        the "installed" torch live in this process: it put the faked user
+        site on sys.path, deleted every torch module from sys.modules and
+        imported torch again.  On macOS CI a real torch sits in
+        ~/.nunba/site-packages, so that import ran torch's __init__ a second
+        time over the torch._C already loaded ("function '_has_torch_function'
+        already has a docstring"); the error was swallowed and torch._C was
+        left without torch, so every later `import torch` in the run failed
+        the same way: the 19 setup errors in test_gpu_path_synthetic (probe
+        run 49735074927)."""
+        def torch_modules():
+            return {k: v for k, v in sys.modules.items()
+                    if k == 'torch' or k.startswith('torch.')}
+
+        torch_before, path_before = torch_modules(), list(sys.path)
+        _calls, ok, _msg = self._install_with_runs(
+            [(True, "Successfully installed torch-2.4.0+cu124")])
+
+        self.assertTrue(ok)
+        self.assertEqual(sys.path, path_before)
+        self.assertEqual(torch_modules(), torch_before)
 
 if __name__ == "__main__":
     unittest.main()
