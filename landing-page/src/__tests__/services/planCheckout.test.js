@@ -1,16 +1,4 @@
 /* eslint-disable no-script-url -- the javascript: URLs are the attack input these tests prove is refused */
-import axios from 'axios';
-import {
-  SESSION,
-  TX,
-  PAY_URL,
-  signIn,
-  httpError,
-  routeAxios,
-  postsTo,
-  asApp,
-  leaveApp,
-} from '../../testSupport/checkoutKit';
 import {
   startCheckout,
   planIsFreeTrial,
@@ -22,6 +10,19 @@ import {
   fetchPlans,
   seatsLabel,
 } from '../../services/planCheckout';
+import {
+  SESSION,
+  TX,
+  PAY_URL,
+  signIn,
+  httpError,
+  routeAxios,
+  postsTo,
+  asApp,
+  leaveApp,
+} from '../../testSupport/checkoutKit';
+
+import axios from 'axios';
 
 jest.mock('axios', () =>
   jest.requireActual('../../testSupport/axiosWire').wireAxios()
