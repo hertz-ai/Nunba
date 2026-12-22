@@ -21,7 +21,8 @@ calls it at import; a runner that loads no conftest.py calls it itself):
   - an audit hook, on every event through which Python starts a program,
     that refuses every start of llama-server, whichever class, shell or
     launcher it goes through, every real HARTOS model worker (a voice,
-    whisper), every pip install into the person's home, and
+    whisper; unless NUNBA_VENV_REAL_PARLER=1), every pip install into the
+    person's home, and
     (unless NUNBA_TEST_INSTALLED_APP=1) every start of the installed Nunba and
     every stop of Nunba by name;
   - the app's own switches that keep main from booting a model;
@@ -1115,6 +1116,17 @@ _DISPATCHER = 'integrations.service_tools.gpu_worker'
 _VENV_PYTHON = os.path.join(os.path.expanduser('~'), 'Documents', 'Nunba', 'data', 'venvs',
                             'f5', 'Scripts', 'python.exe')
 
+# The one test that starts a real worker on purpose, J219, with its shape:
+# Indic Parler through the dispatcher, under that voice's own venv python.
+_J219_START = [_VENV_PYTHON.replace('f5', 'indic_parler'), '-u', '-m', _DISPATCHER,
+               'integrations.service_tools.indic_parler_tool']
+
+
+@pytest.fixture
+def no_real_worker_asked(monkeypatch):
+    monkeypatch.delenv('NUNBA_VENV_REAL_PARLER', raising=False)
+
+
 MODEL_WORKER_STARTS = [
     [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.cosyvoice_tool'],
     [sys.executable, '-u', '-m', _DISPATCHER, 'integrations.service_tools.chatterbox_tool', 'ml'],
@@ -1123,11 +1135,13 @@ MODEL_WORKER_STARTS = [
     [_VENV_PYTHON, '-u', '-m', _DISPATCHER, 'integrations.service_tools.f5_tts_tool'],
     [sys.executable, '-u', '-m', _DISPATCHER],
     ['sh', '-c', f'exec python3 -u -m {_DISPATCHER} integrations.service_tools.mms_tts_tool'],
+    _J219_START,
 ]
 
 
 @pytest.mark.parametrize('command', MODEL_WORKER_STARTS, ids=lambda c: repr(c)[-60:])
-def test_a_real_model_worker_never_reaches_the_operating_system(command, handed_to_the_os):
+def test_a_real_model_worker_never_reaches_the_operating_system(
+        command, handed_to_the_os, no_real_worker_asked):
     refusal = _try_to_start(command)
 
     assert handed_to_the_os == [], (
@@ -1135,6 +1149,8 @@ def test_a_real_model_worker_never_reaches_the_operating_system(command, handed_
     assert isinstance(refusal, OSError), refusal
     assert '_test_echo_worker' in str(refusal), (
         'the refusal must name the stand-in a test may start')
+    assert 'NUNBA_VENV_REAL_PARLER=1' in str(refusal), (
+        'the refusal must name the switch that starts one on purpose')
 
 
 def test_the_stand_in_worker_and_runs_that_only_name_the_dispatcher_start_as_before(
@@ -1148,7 +1164,7 @@ def test_the_stand_in_worker_and_runs_that_only_name_the_dispatcher_start_as_bef
     assert len(handed_to_the_os) == 4
 
 
-def test_a_voice_worker_start_fails_as_a_failed_start(handed_to_the_os):
+def test_a_voice_worker_start_fails_as_a_failed_start(handed_to_the_os, no_real_worker_asked):
     """GPUWorker.start, as the ladder reaches it: the refusal is the OSError a
     Popen that fails raises, which ToolWorker's cold start passes on and the
     ladder counts as that voice's failure; nothing reaches the system."""
@@ -1161,3 +1177,49 @@ def test_a_voice_worker_start_fails_as_a_failed_start(handed_to_the_os):
         worker.start()
     assert handed_to_the_os == []
     assert not worker.is_alive()
+
+
+# J219 (tests/journey/test_J219_indic_synth_via_venv_e2e.py) installs Indic
+# Parler's 3.5 GB and speaks through the real dispatcher, only when the
+# operator sets NUNBA_VENV_REAL_PARLER=1 on a workstation.  The refusal above
+# must not stop that run: the same switch lets a real worker start, as
+# NUNBA_TEST_INSTALLED_APP=1 lets the installed app start, and nothing else.
+
+@pytest.mark.parametrize('command', MODEL_WORKER_STARTS, ids=lambda c: repr(c)[-60:])
+def test_asked_for_a_real_worker_it_goes_through(command, handed_to_the_os, monkeypatch):
+    monkeypatch.setenv('NUNBA_VENV_REAL_PARLER', '1')
+
+    refusal = _try_to_start(command)
+
+    assert refusal is None, refusal
+    assert len(handed_to_the_os) == 1
+
+
+@pytest.mark.parametrize('value', ['0', 'true', 'yes', ' '])
+def test_only_the_exact_switch_asks_for_a_real_worker(value, handed_to_the_os, monkeypatch):
+    monkeypatch.setenv('NUNBA_VENV_REAL_PARLER', value)
+
+    refusal = _try_to_start(_J219_START)
+
+    assert handed_to_the_os == []
+    assert isinstance(refusal, OSError), refusal
+
+
+def test_asking_for_a_real_worker_asks_for_nothing_else(handed_to_the_os, monkeypatch, not_asked):
+    """A model server, an install into the person's home and the installed
+    app stay refused with the worker switch on."""
+    monkeypatch.setenv('NUNBA_VENV_REAL_PARLER', '1')
+
+    for command in (['llama-server', '--port', '8082'], INSTALLS_INTO_THE_HOME[0],
+                    ['taskkill', '/F', '/IM', 'Nunba.exe']):
+        assert isinstance(_try_to_start(command), OSError), command
+    assert handed_to_the_os == []
+
+
+def test_source_guard_j219_and_the_hook_read_one_switch():
+    helper = _hermetic_run()
+    assert getattr(helper, 'REAL_WORKER_SWITCH', None) == 'NUNBA_VENV_REAL_PARLER', (
+        'tests/hermetic_run.py names no switch for a real worker')
+    j219 = (PROJECT_ROOT / 'tests' / 'journey' / 'test_J219_indic_synth_via_venv_e2e.py')
+    assert f'os.environ.get("{helper.REAL_WORKER_SWITCH}")' in j219.read_text(encoding='utf-8'), (
+        'J219 no longer opts in through the switch the hook reads')

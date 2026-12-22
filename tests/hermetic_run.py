@@ -14,9 +14,10 @@ process:
   - an audit hook, on every event through which Python starts a program
     (subprocess.Popen, _winapi.CreateProcess, os.system, os.startfile,
     os.spawn*, os.posix_spawn, os.exec*), refuses every start of llama-server,
-    every start of a real HARTOS model worker (a voice, whisper, speaker
-    turns: `python -m integrations.service_tools.gpu_worker <tool>`; the
-    stand-in _test_echo_worker still starts), every pip install into the
+    unless NUNBA_VENV_REAL_PARLER=1 every start of a real HARTOS model worker
+    (a voice, whisper, speaker turns: `python -m
+    integrations.service_tools.gpu_worker <tool>`; the stand-in
+    _test_echo_worker still starts), every pip install into the
     person's home (--target, -t, --prefix or --root inside it, or --user),
     and, unless NUNBA_TEST_INSTALLED_APP=1, every start of the installed Nunba
     and every stop of Nunba by name;
@@ -215,6 +216,14 @@ def _starts_a_model_worker(command, shell=False) -> bool:
     return False
 
 
+# The one switch that lets a test start a REAL model worker on purpose: the
+# operator's opt-in for tests/journey/test_J219_indic_synth_via_venv_e2e.py,
+# which reads the same name (Indic Parler installed and spoken through the
+# dispatcher, on a workstation, never on CI).  It asks for nothing else: a
+# model server, an install into the home and the installed app stay refused.
+REAL_WORKER_SWITCH = 'NUNBA_VENV_REAL_PARLER'
+
+
 # The one switch a test file sets to work on the INSTALLED app on purpose
 # (tests/test_pywebview_background_start.py reads the same name).
 INSTALLED_APP_SWITCH = 'NUNBA_TEST_INSTALLED_APP'
@@ -362,13 +371,15 @@ def _refuse_what_a_test_run_must_not_start(event, args):
             f'a test run does not start a real model server ({shown!r}, '
             f'{event}).  To check a start, replace subprocess.Popen in the '
             'test with a double (unittest.mock.patch) and read its calls.')
-    if any(_starts_a_model_worker(line, shell) for line, shell in lines):
+    if os.environ.get(REAL_WORKER_SWITCH, '').strip() != '1' and any(
+            _starts_a_model_worker(line, shell) for line, shell in lines):
         raise ModelServerStartRefused(
             f'a test run does not start a real model worker ({shown!r}, '
             f'{event}): it loads a model and, missing a package, pip-installs '
             "it.  Fake the voice (tts.tts_engine.synthesize_text, or the "
             "engine's _speak_with_active_engine) or the tool in the test, or "
-            'start the stand-in integrations.service_tools._test_echo_worker.')
+            'start the stand-in integrations.service_tools._test_echo_worker; '
+            f'set {REAL_WORKER_SWITCH}=1 to start one on purpose.')
     if any(_installs_into_the_home(line, shell) for line, shell in lines):
         raise InstallIntoTheHomeRefused(
             f"a test run does not pip-install into the person's home ({shown!r}, "
