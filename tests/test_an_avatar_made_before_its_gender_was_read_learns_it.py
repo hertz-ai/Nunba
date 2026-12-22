@@ -32,9 +32,9 @@ REAL_GENDER_QUESTION = True
 def node(tmp_path, monkeypatch):
     """This node's DB and upload store in tmp_path; the image model is a stand-in that records
     each question; background work runs at start(); HARTOS's remembered lookup is a list."""
+    from core import teacher_avatar
     from flask import Flask
 
-    from core import teacher_avatar
     from routes import db_routes, upload_routes
     monkeypatch.setattr(db_routes, 'DB_PATH', tmp_path / 'nunba_db.sqlite')
     db_routes._init_db()
