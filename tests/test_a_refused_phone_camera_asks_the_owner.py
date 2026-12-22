@@ -55,6 +55,10 @@ def chat(tmp_path, monkeypatch):
     # The route's own clock with no wait: cr.time is the process's one time module, and a sleep
     # taken out of it is taken from every background thread too (they spin; CI, 22 Dec).
     monkeypatch.setattr(cr, 'time', SimpleNamespace(**{**vars(time), 'sleep': lambda s: None}))
+    # The reply is not spoken.  Real, _fire_nunba_tts's nunba-tts thread
+    # outlived the turn and spoke 'Hello!' into the next test's stand-in voices
+    # (macOS CI run 49803268501, test_a_reply_keeps_its_voice_through_a_model_load).
+    monkeypatch.setattr(cr, '_fire_nunba_tts', lambda *a, **k: None)
     asks = []
 
     def ask_owner(consent_type, reason='', prompt_id=None, *, turn_user=None):
