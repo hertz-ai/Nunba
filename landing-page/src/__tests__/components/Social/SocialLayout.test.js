@@ -256,6 +256,43 @@ describe('SocialLayout navigation', () => {
     );
   });
 
+  describe('the role badge follows the access level', () => {
+    function renderSignedInAs(role) {
+      return renderWithProviders(
+        <SocialLayout>
+          <div>Body</div>
+        </SocialLayout>,
+        {
+          socialContextValue: {
+            accessTier: role,
+            isAuthenticated: true,
+            currentUser: {id: 'u1', role},
+            resonance: {level: 0},
+          },
+        }
+      );
+    }
+
+    /* 2026-11-17 live check: a desktop owner signed in with a Hevolve
+     * account whose role is "student" saw every member item but no badge. */
+    it('shows MEMBER for a signed-in role that is no access tier', () => {
+      renderSignedInAs('student');
+      expect(nav().getByText('MEMBER')).toBeInTheDocument();
+    });
+
+    it('keeps the tier badge for a real tier', () => {
+      renderSignedInAs('regional');
+      expect(nav().getByText('REGIONAL')).toBeInTheDocument();
+    });
+
+    it('shows no badge to an anonymous visitor', () => {
+      renderAs('anonymous');
+      for (const label of ['MEMBER', 'GUEST', 'REGIONAL', 'CENTRAL']) {
+        expect(screen.queryByText(label)).toBeNull();
+      }
+    });
+  });
+
   it('renders its children', () => {
     renderAs('central');
     expect(screen.getByTestId('page-body')).toBeInTheDocument();
