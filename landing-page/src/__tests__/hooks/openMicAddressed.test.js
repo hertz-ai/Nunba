@@ -33,14 +33,14 @@
  *
  *   npx react-scripts test --watchAll=false src/__tests__/hooks/openMicAddressed.test.js
  */
-const speechHook = require('../../hooks/useSpeechRecognition');
-
-const {micTurnText, OPEN_MIC_CUE} = speechHook;
-const {EMPTY_REPLY_REASON} = require('../../utils/chatRetry');
 const {repeatsShownMessage} = require('../../constants/chatBubble');
+const speechHook = require('../../hooks/useSpeechRecognition');
+const {EMPTY_REPLY_REASON} = require('../../utils/chatRetry');
 
 const fs = require('fs');
 const path = require('path');
+
+const {micTurnText, OPEN_MIC_CUE} = speechHook;
 
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');
@@ -165,7 +165,6 @@ function webSpeechMic(unprompted, { agentSpeaking = false } = {}) {
 }
 
 const OPEN_MIC = true;
-const CLICKED = false;
 // What the person is typing in the chat box while the open mic hears the room.
 const TYPED = 'what I am typing';
 
@@ -361,7 +360,7 @@ describe('an open-mic final is a turn like a typed one (owner 2026-11-30 / 12-01
     // eslint-disable-next-line no-new-func
     new Function(...names, block)(...names.map((n) => scope[n]));
     // The reply bubble's clock is the only thing that differs run to run.
-    const rows = messages.map(({ timestamp, ...row }) => row);
+    const rows = messages.map(({ timestamp: _clock, ...row }) => row);
     return { rows, taken, logs: page.logs };
   }
 
