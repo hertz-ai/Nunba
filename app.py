@@ -1591,13 +1591,31 @@ if getattr(sys, 'frozen', False):
     # Fix: test torch import in a subprocess (python-embed/python.exe) first.
     # If the subprocess crashes, we apply the stub without ever loading the
     # broken DLL in-process. Subprocess crash → exit code != 0 → safe fallback.
+    # A torch that loaded at an earlier start is not tested again while its
+    # files are the same (desktop.torch_check; #318: 5.1 s of a 28.6 s start).
+    # tests/test_the_torch_check_runs_once_per_install.py runs this block, cut
+    # from the next line to where the stub is installed.
     _torch_safe = False
+    _torch_mark = None
     try:
         _torch_test_exe = os.path.join(
             os.path.dirname(os.path.abspath(sys.executable)),
             'python-embed', 'python.exe'
         )
-        if os.path.isfile(_torch_test_exe):
+        if os.path.isfile(_torch_test_exe) and not _HERMETIC_GATE:
+            try:
+                from desktop.torch_check import stamp as _torch_stamp
+                from desktop.torch_check import take_pass as _torch_take_pass
+                _torch_mark = _torch_stamp()
+                _torch_safe = _torch_take_pass(_torch_mark)
+                if _torch_safe:
+                    _trace("torch subprocess not needed: these torch files loaded before")
+            except Exception as _mark_e:
+                _torch_safe = False
+                _trace(f"torch check memory unusable, testing as before: {_mark_e!r}")
+        if _torch_safe:
+            pass
+        elif os.path.isfile(_torch_test_exe):
             import subprocess as _sub_torch
             _torch_env = os.environ.copy()
             # Ensure user site-packages (CUDA torch) is discoverable — except in
@@ -1669,6 +1687,12 @@ if getattr(sys, 'frozen', False):
                 except Exception as _spec_exc:
                     _trace(f"torch.__spec__ patch failed: {_spec_exc}")
             del _torch_real
+            if _torch_mark:
+                try:
+                    from desktop.torch_check import remember_pass as _torch_remember
+                    _torch_remember(_torch_mark)
+                except Exception as _mark_e:
+                    _trace(f"torch check not remembered: {_mark_e!r}")
         except (ImportError, ModuleNotFoundError) as _torch_ie:
             # A failed in-process import is NOT "torch absent".  CPython
             # removes sys.modules['torch'] on the way out but KEEPS every
@@ -4236,10 +4260,11 @@ if getattr(args, 'setup_ai', False):
                 # Force install (don't re-scan for endpoints)
                 success, results = installer.install_all(skip_endpoint_scan=True)
 
-            # Clear external LLM setting since we installed bundled
+            # The saved AI server choice is the setup's to change: it moves to
+            # local AI only once the bundled model is on disk
+            # (llama_config.initialize_llama_on_first_run), so a failed
+            # download keeps the person's own server (rv_e0d8 F1).
             config = LlamaConfig()
-            config.config["use_external_llm"] = False
-            config.config.pop("external_llm_endpoint", None)
             config.mark_first_run_complete()
             config._save_config()
 
@@ -4816,7 +4841,11 @@ def _refresh_sibling_deps(app_dir):
 
 
 def _import_main_app():
-    """Import main.py and configure CORS. Called from __main__ AFTER splash is visible."""
+    """Import main.py. Called from __main__ AFTER splash is visible.
+
+    Which web pages may read the app is main.py's one rule
+    (_is_allowed_origin).  Nothing here adds an answer of its own: the copies
+    this file had told every website it may (measured 2026-12-16)."""
     global flask_app, _startup_phase
 
     _startup_phase = 'importing_main'
@@ -4877,60 +4906,8 @@ def _import_main_app():
         ).start()
     _startup_phase = 'main_imported'
 
-    # Configure CORS properly for hevolve domains
-    from flask_cors import CORS
-
-    cors_config = {
-        "origins": [
-            "https://hevolve.ai",
-            "https://www.hevolve.ai",
-            "https://hevolve.hertzai.com",
-            "https://hertzai.com",
-            "https://www.hertzai.com",
-            "https://www.hevolve.hertzai.com",
-            "http://localhost:*",
-            "http://127.0.0.1:*"
-        ],
-        "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        "allow_headers": [
-            "Content-Type",
-            "Authorization",
-            "Access-Control-Allow-Credentials",
-            "Access-Control-Allow-Origin",
-            "Access-Control-Allow-Headers",
-            "Access-Control-Allow-Methods"
-        ],
-        "supports_credentials": True,
-        "max_age": 3600
-    }
-
-    CORS(flask_app, **cors_config)
-
-    @flask_app.after_request
-    def after_request(response):
-        origin = request.headers.get('Origin')
-        allowed_origins = [
-            'https://hevolve.ai',
-            'https://www.hevolve.ai',
-            'https://hertzai.com',
-            'https://www.hertzai.com',
-            'https://hevolve.hertzai.com',
-            'https://www.hevolve.hertzai.com'
-        ]
-        if origin and (origin in allowed_origins or
-                      'localhost' in origin or
-                      '127.0.0.1' in origin):
-            response.headers['Access-Control-Allow-Origin'] = origin
-        else:
-            response.headers['Access-Control-Allow-Origin'] = '*'
-        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
-        response.headers['Access-Control-Allow-Credentials'] = 'true'
-        response.headers['Access-Control-Max-Age'] = '3600'
-        return response
-
     _startup_phase = 'module_ready'
-    logger.info("Successfully imported main.py Flask application with CORS configured")
+    logger.info("Successfully imported main.py Flask application")
 
 def check_existing_user_data():
     """Check for existing user data and update URL if all required data is present"""
@@ -5822,36 +5799,8 @@ def start_flask():
         logger.info("flask_app not ready yet — serving dynamic dispatcher (gui_app until main.py loads)")
         _serving_app = gui_app
     try:
-        # Add CORS preflight handler for all routes
-        # Use _serving_app (gui_app when flask_app is None, flask_app when ready)
-        @_serving_app.before_request
-        def handle_preflight():
-            if request.method == "OPTIONS":
-                response = jsonify({"status": "ok"})
-                origin = request.headers.get('Origin')
-
-                # Allow requests from hevolve domains and localhost
-                allowed_origins = [
-                    'https://hevolve.ai',
-                    'https://www.hevolve.ai',
-                    'https://hevolve.hertzai.com',
-                    'https://www.hevolve.hertzai.com'
-                ]
-
-                if origin and (origin in allowed_origins or
-                              'localhost' in origin or
-                              '127.0.0.1' in origin):
-                    response.headers['Access-Control-Allow-Origin'] = origin
-                else:
-                    response.headers['Access-Control-Allow-Origin'] = '*'
-
-                response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-                response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With'
-                response.headers['Access-Control-Allow-Credentials'] = 'true'
-                response.headers['Access-Control-Max-Age'] = '3600'
-
-                return response
-
+        # The routes below go on _serving_app: gui_app while flask_app is
+        # None, flask_app once main.py has loaded.
         # Add hide to tray endpoint
         @_serving_app.route('/hide_to_tray', methods=['GET', 'OPTIONS'])
         def hide_to_tray_endpoint():
@@ -6186,8 +6135,8 @@ def start_flask():
                     # the user wants to"; the person switches from this
                     # desktop's own page).  Live 12-08 22:14:45 on #37, its
                     # post switched 10202 to 10077 and stranded 10202's
-                    # login.  Any site can read this answer, so it names no
-                    # account.
+                    # login.  The hevolve.ai page reads this answer, so it
+                    # names no account.
                     if _account_on_file and _from_another_site():
                         logger.info(
                             "user_data.json kept: a sign-in post from another "
@@ -7161,7 +7110,7 @@ def start_flask():
             # `ValueError: signal only works in main thread of the main
             # interpreter`.  On Windows the asyncio policy first tries
             # `loop.add_signal_handler` (raises NotImplementedError on
-            # ProactorEventLoop), then falls back to `signal.signal`
+            # every Windows loop, selector or Proactor), then falls back to `signal.signal`
             # which then raises ValueError -> hypercorn aborts.
             #
             # In a desktop GUI app the signal handlers are dead code
@@ -7248,7 +7197,7 @@ def start_flask():
             # server thread:
             #   * ImportError      - hypercorn not installed.
             #   * NotImplementedError - asyncio.add_signal_handler() on
-            #     Windows ProactorEventLoop in a non-main thread.
+            #     any Windows loop (selector or Proactor) in a non-main thread.
             #   * ValueError       - hypercorn's worker_serve calls
             #     signal.signal() which raises "signal only works in
             #     main thread of the main interpreter" because
@@ -10341,6 +10290,10 @@ def _show_splash():
 
 
 if __name__ == "__main__":
+    # Selector loops on Windows before any loop exists, so :5000 keeps
+    # listening when a client resets mid-accept (reason in the docstring).
+    from core.event_loop import use_selector_loop_policy
+    use_selector_loop_policy()
     logger.info("[STARTUP] __main__ block entered")
     _startup_phase = 'pre_splash'
 
