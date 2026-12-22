@@ -232,3 +232,19 @@ test('a pending guest refresh cannot overwrite completed email login', async () 
   expect(localStorage.getItem('access_token')).toBe('email-token');
   expect(localStorage.getItem('guest_mode')).toBeNull();
 });
+
+test('a pending guest refresh cannot overwrite a token the window took meanwhile', async () => {
+  // restoreDesktopLogin writes only access_token; guest_name stays as it was.
+  localStorage.setItem('guest_name', 'Old.Guest');
+  let complete;
+  let started;
+  const requestStarted = new Promise(resolve => { started = resolve; });
+  mockGuestRegister.mockImplementation(() => new Promise(resolve => { complete = resolve; started(); }));
+  const refresh = silentGuestRefresh();
+  await requestStarted;
+  localStorage.setItem('access_token', 'desktop-token');
+  complete({data: {user: {id: 'guest-old'}, token: 'old-guest-token'}});
+  expect(await refresh).toBeNull();
+  expect(localStorage.getItem('access_token')).toBe('desktop-token');
+  expect(localStorage.getItem('guest_user_id')).toBeNull();
+});
