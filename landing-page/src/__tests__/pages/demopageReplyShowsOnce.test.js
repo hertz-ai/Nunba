@@ -19,13 +19,13 @@
  * list, with the real rule (constants/chatBubble.repeatsShownMessage, the
  * mirror of the tablet's ChatBubble.shouldDrop) and the real chat.new filter.
  */
-const fs = require('fs');
-const path = require('path');
-
 const {repeatsShownMessage} = require('../../constants/chatBubble');
 const {isRemoteChatTurn} = require('../../services/realtimeService');
-const guards = require('../../utils/ttsGuards');
 const {rememberOwnTurn, promoteHeardTurn} = require('../../utils/chatRetry');
+const guards = require('../../utils/ttsGuards');
+
+const fs = require('fs');
+const path = require('path');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8');
 
