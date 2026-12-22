@@ -595,7 +595,9 @@ def _normalize_lang(lang: str | None) -> str:
 def _speech_costs_read(raw: dict) -> dict:
     """tts_state.json's 'speech_cost' (TTSEngine.record_speech_cost), whole
     rows only: {voice: {language: {device: {per_call_s, per_char_s,
-    audio_per_char_s, at}}}}, each figure a number of zero or more."""
+    audio_per_char_s, at, on}}}}, each figure a number of zero or more;
+    'on' is the install it was measured on (_install_fingerprint), None on
+    a row from before rows carried it (rv_305n m1)."""
     figures = ('per_call_s', 'per_char_s', 'audio_per_char_s')
     kept: dict = {}
     for backend, langs in raw.items():
@@ -607,7 +609,10 @@ def _speech_costs_read(raw: dict) -> dict:
                     continue
                 kept.setdefault(str(backend), {}).setdefault(str(lang), {})[str(device)] = {
                     **{k: float(v) for k, v in zip(figures, values)},
-                    'at': row.get('at') if isinstance(row.get('at'), (int, float)) else None}
+                    'at': row.get('at') if isinstance(row.get('at'), (int, float)) else None,
+                    # The install it was measured on, as a demotion keeps it in
+                    # 'probed_on' (_speech_cost_measured_here).
+                    'on': row.get('on') if isinstance(row.get('on'), str) else None}
     return kept
 
 
@@ -907,7 +912,7 @@ def _falls_behind_playback(backend: str) -> bool:
         rows = [(devices or {}).get('cpu')
                 for devices in (engine._speech_cost.get(backend) or {}).values()]
     return any(row['per_call_s'] + row['per_char_s'] * n > row['audio_per_char_s'] * n
-               for row in rows if row)
+               for row in rows if _speech_cost_measured_here(backend, row))
 
 
 def _registry_key_to_catalog_id(registry_key: str) -> str:
@@ -1161,32 +1166,21 @@ def _filter_ladder_by_vram_budget(prefs: list[str]) -> list[str]:
     # reorders on the next read too.
     on_audio_cpp = frozenset(be for be in prefs if _speaks_through_audio_cpp(be))
     behind = frozenset(be for be in on_audio_cpp if _falls_behind_playback(be))
-    # Those on a GPU build (the install record's AUDIOCPP_BACKEND) that run on
-    # the GPU: HARTOS starts them there exactly when vram_manager.can_fit says
-    # so (kokoro_tool._kokoro_placement, the test _fits_now asks too), so they
-    # fit as they are whatever their CPU speed.  can_fit counts the voice's own
-    # booking and the room held for a chat model that is starting, which
-    # free_gb does not (rv_471c A).  A running worker keeps its placement for
-    # its life, so one already on the CPU (placed there on a full card, or
-    # fallen back from a failed GPU start) has no room whatever can_fit says
-    # now (rv_bea1 A2).  In the key, so an upgrade, a change of room or a new
-    # worker reorders on the next read (rv_2848 F4).
-    from tts import audio_cpp
-    on_gpu_build = [be for be in on_audio_cpp
-                    if ((audio_cpp.runtime(be) or {}).get('AUDIOCPP_BACKEND') or 'cpu') != 'cpu']
+    # Those HARTOS runs on the GPU fit as they are, whatever their CPU speed.
+    # Where it runs one is HARTOS's own answer, the function the voice's
+    # registry spec names in tool_placement (kokoro_tool.kokoro_placement: a
+    # running worker where it was placed, else its GPU build when
+    # vram_manager.can_fit has its room), never a copy here: this order
+    # re-derived that rule and drifted twice (rv_471c A, rv_bea1 A2;
+    # conf_1215 F-PLACE).  A spec that names none, or an answer other than
+    # 'gpu', has no GPU room, and nothing is derived in its place.  In the
+    # key, so an upgrade, a change of room or a new worker reorders on the
+    # next read (rv_2848 F4).
     gpu_room = frozenset()
-    if on_gpu_build:
-        from integrations.service_tools.vram_manager import vram_manager
-        from tts.package_installer import registry_engine_id, venv_engine_worker
-
-        def _runs_on_gpu(be: str) -> bool:
-            tool = TTSEngine._get_vram_tool_name(be)
-            if not tool or not vram_manager.can_fit(tool):
-                return False
-            worker = venv_engine_worker(registry_engine_id(be))
-            return not (worker is not None and worker.is_alive()
-                        and worker.run_mode == 'cpu')
-        gpu_room = frozenset(be for be in on_gpu_build if _runs_on_gpu(be))
+    if on_audio_cpp:
+        from tts.package_installer import registry_engine_id, venv_engine_placement
+        gpu_room = frozenset(be for be in on_audio_cpp
+                             if venv_engine_placement(registry_engine_id(be)) == 'gpu')
     cache_key = (_vram_cache_bucket(free_gb), tuple(prefs), on_cpu_torch,
                  on_audio_cpp, behind, gpu_room)
     cached = _LADDER_FILTER_CACHE.get(cache_key)
@@ -1865,6 +1859,21 @@ def _audio_cpp_set_up_since(seen: str | None, now_on_disk: str) -> bool:
     return bool(audio) and f'|audiocpp:{audio}' not in (seen or '')
 
 
+def _speech_cost_measured_here(backend: str, row) -> bool:
+    """``row`` (a speech_cost row, record_speech_cost) was measured on what is
+    installed for ``backend`` now.  A voice set up since to speak through
+    audio.cpp, or given another audio.cpp build, runs on another runtime than
+    the one measured, by the rule a demotion earned on the old runtime follows
+    (_audio_cpp_set_up_since): its old figures are not its speed.  #305: the
+    5 Dec kokoro/en/cpu row of the Python pipeline (real time) stood as the
+    speed of audio.cpp's CPU build, 1.95x slower than real time on a loaded
+    CPU, so the handshake never measured again and Kokoro kept its place."""
+    if not row:
+        return False
+    now_on_disk = _install_fingerprint(backend, TTSEngine._get_required_package(backend))
+    return not _audio_cpp_set_up_since(row.get('on'), now_on_disk)
+
+
 def _venv_install_fingerprint(backend: str, required_pkg: str | None) -> str:
     """_install_fingerprint's venv part: the package folder's and its
     site-packages' modification stamps, or ''."""
@@ -1923,6 +1932,24 @@ def _probe_backend_runnable(backend: str, required_pkg: str) -> bool:
             return importlib.util.find_spec(required_pkg) is not None
         except Exception:
             return False
+
+
+def kept_composition_path(result) -> str | None:
+    """The file a finished composition is kept in on this node, or None.
+
+    HARTOS media_agent keeps a finished AceStep composition in its
+    composer_output_dir() and answers it as the node-relative url
+    '/api/voice/audio/<name>' with the kept file's 'path' beside it
+    (HARTOS 6759fbfa6).  No HTTP client can fetch a relative url (requests:
+    "No scheme supplied"), so a reader on this node takes the file when it
+    is there.  None: fetch the url, as before.  The one reader for both
+    readers of a finished job, a reply's sung or music part
+    (_synth_media_segment) and the kids route's music
+    (routes/kids_media_routes._async_generate).
+    """
+    results = result.get('results') or []
+    path = results[0].get('path') if results else None
+    return path if path and os.path.isfile(path) else None
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -2099,7 +2126,9 @@ class TTSEngine:
             from core.user_lang import get_preferred_lang
             _persisted = get_preferred_lang()
             if _persisted and len(_persisted) >= 2:
-                self._language = _persisted[:2]
+                # The whole code, as core.user_lang saves it: two letters of
+                # 'kok' (Konkani) are 'ko', Korean.
+                self._language = _persisted
                 logger.info(f"TTS init: using persisted language '{self._language}'")
         except Exception as _lang_exc:
             logger.warning("TTS init: core.user_lang unavailable (%s); "
@@ -2166,6 +2195,30 @@ class TTSEngine:
         registry = _get_engine_registry()
         spec = registry.get(key)
         return spec.vram_key if spec else None
+
+    @classmethod
+    def _books_gpu_room(cls, backend: str) -> bool:
+        """Whether a switch to ``backend`` books GPU room here, and so unloads
+        the other voices that do (_switch_backend): it has a VRAM budget, a
+        VRAM tool name that is not empty ('' is the registry's "no budget",
+        DviTTS-Nano's, a CPU voice; Piper has none), and it does not speak
+        through audio.cpp, whose server HARTOS places and books
+        (kokoro_tool.kokoro_placement; rv_daf4 F1-F3).  The one test
+        set_language, _switch_backend and main.py's warm-up ask (conf_1215
+        F-265: it was written out at each of them).  Until 15 Dec it asked
+        "not None", so a switch to DviTTS-Nano for a Hindi reply's words
+        unloaded mms_tts and the active Kokoro (rv_jvtts)."""
+        return bool(cls._get_vram_tool_name(backend)) and not _speaks_through_audio_cpp(backend)
+
+    @classmethod
+    def _switch_unloads(cls, new_backend: str, backend: str, active: str | None) -> bool:
+        """Whether a switch to ``new_backend``, made while ``active`` is the voice up,
+        unloads ``backend``: a switch to a voice that books GPU room unloads the active
+        voice, whatever its budget, and every other voice that books room.  The one test
+        _switch_backend and main.py's warm-up ask (conf_1217 F-N1: the warm-up wrote the
+        active-voice leg out for one position)."""
+        return (cls._books_gpu_room(new_backend) and backend != new_backend
+                and (backend == active or cls._books_gpu_room(backend)))
 
     @classmethod
     def _get_lifecycle_name(cls, backend: str) -> str | None:
@@ -3745,7 +3798,8 @@ class TTSEngine:
             return False
         import time as _time
         row = {'per_call_s': float(per_call_s), 'per_char_s': float(per_char_s),
-               'audio_per_char_s': float(audio_per_char_s), 'at': _time.time()}
+               'audio_per_char_s': float(audio_per_char_s), 'at': _time.time(),
+               'on': _install_fingerprint(backend, self._get_required_package(backend))}
         with self._state_lock:
             self._speech_cost.setdefault(backend, {}).setdefault(
                 _normalize_lang(language), {})[device] = row
@@ -3764,7 +3818,12 @@ class TTSEngine:
         with self._state_lock:
             devices = ((self._speech_cost.get(backend) or {})
                        .get(_normalize_lang(language)) or {})
-            row = devices.get(device) if device else next(iter(devices.values()), None)
+            rows = [devices.get(device)] if device else list(devices.values())
+        # Only a row measured on what is installed now is the voice's speed
+        # (#305); with none, the voice is unmeasured, and the boot warm-up
+        # measures it again on the device it speaks on then
+        # (measure_voice_if_unmeasured; rv_305n m3).
+        row = next((r for r in rows if _speech_cost_measured_here(backend, r)), None)
         return dict(row) if row else None
 
     def speech_cost(self, text) -> dict | None:
@@ -4201,6 +4260,14 @@ class TTSEngine:
         """Legacy: select backend for current language."""
         return self._select_backend_for_language(self._language)
 
+    def _holds_language(self, language: str) -> bool:
+        """Whether set_language(``language``) changes nothing: it is the language
+        set and a voice is active.  The engine starts holding the desktop's
+        language with no voice active, so that language's first call still
+        starts one (#310).
+        The one test set_language and main.py's warm-up ask (conf_1217 F-N1)."""
+        return language == self._language and self._active_backend != BACKEND_NONE
+
     def set_language(self, language: str):
         """Set the language for engine routing.
 
@@ -4209,7 +4276,10 @@ class TTSEngine:
         no thread starvation, no request blocking.
 
         Returns the voice chosen for ``language`` (None when it is the
-        language already set): the line that asked speaks with it (#261).
+        language already set and a voice is up): the line that asked speaks
+        with it (#261).  The engine starts holding the desktop's language with
+        no voice up, so that language's first call does choose and start one
+        (#310: a desktop that speaks one language started none at boot).
 
         J214 (2026-04-18 live audit): the newly-selected backend is
         pinned against eviction via the lifecycle's temporary pin
@@ -4222,23 +4292,23 @@ class TTSEngine:
         Tamil conversation — the exact warmth-is-wasted bug the J214
         gap named.
         """
-        if language == self._language:
+        if self._holds_language(language):
             return
         self._language = language
         new_backend = self._select_backend_for_language(language)
         # #242: a voice still loading is let go when the language chosen needs
         # another GPU voice, as _switch_backend lets go the voices it unloads for
-        # one (its pin yields to no pressure), with _switch_backend's own test:
-        # a VRAM tool name, and not a voice on audio.cpp (rv_daf4 F1).  For Piper
+        # one (its pin yields to no pressure), with _switch_backend's own test,
+        # _switch_unloads (rv_daf4 F1; rv_7866 N1), the loading voice taken as
+        # the active one.  For Piper
         # and a voice on audio.cpp it stays kept: the load still ends and the
         # voice stays up, as for a Tamil reply's English words.  The voice
         # chosen is pinned even when it is the active one already.
         loading = getattr(self, '_pending_backend', None)
         self._pin_active_tts_backend(
             new_backend,
-            unloaded=[loading] if (loading and loading != new_backend and
-                                   self._get_vram_tool_name(new_backend) is not None
-                                   and not _speaks_through_audio_cpp(new_backend)) else ())
+            unloaded=[loading] if (loading and self._switch_unloads(
+                new_backend, loading, loading)) else ())
         if new_backend != self._active_backend:
             if new_backend in self._backends:
                 # Already loaded — switch immediately
@@ -4284,8 +4354,9 @@ class TTSEngine:
         the GPU voice stays pinned: a Tamil reply's English words in
         Piper's voice unpinned mms_tts, and its worker stopped 300 s
         later (tablet walk 10 Dec, 04:55:54 -> 05:00:54).  Unpinning the
-        voice left instead missed Tamil -> English -> Hindi, where the
-        voice left is Piper and the switch unloads mms_tts.
+        voice left instead missed Tamil -> English -> a Hindi voice with a
+        GPU budget, where the voice left is Piper and the switch unloads
+        mms_tts (DviTTS-Nano books none and unloads nothing, rv_jvtts).
         No pressure path takes a pinned voice (owner 12-08: a start or
         swap for a use sets a temporary pin, as the face's #220).  The
         keep was ``pressure_evict_only``, which yields to memory pressure;
@@ -4356,15 +4427,13 @@ class TTSEngine:
         wherever HARTOS places a GPU build), unloads nothing and books nothing
         here, so switching back costs no reload."""
         active = self._active_backend
-        needs_gpu = (self._get_vram_tool_name(new_backend) is not None
-                     and not _speaks_through_audio_cpp(new_backend))
+        needs_gpu = self._books_gpu_room(new_backend)
         # A copy: a synth thread can add a fallback engine to _backends
         # while this switch runs on its own thread (review of 3ebaee4f).
         # An idle voice on audio.cpp holds no room this engine booked (rv_daf4
         # F3): it stays, as Piper does; the active voice still goes.
-        to_unload = [b for b in list(self._backends) if needs_gpu and b != new_backend
-                     and (b == active or (self._get_vram_tool_name(b) is not None
-                                          and not _speaks_through_audio_cpp(b)))]
+        to_unload = [b for b in list(self._backends)
+                     if self._switch_unloads(new_backend, b, active)]
         for old in to_unload:
             old_inst = self._backends.pop(old, None)
             if old_inst:
@@ -4800,17 +4869,29 @@ class TTSEngine:
             pass
 
         try:
-            from integrations.service_tools.media_agent import MEDIA_FAILED_STATUSES, check_media_status, generate_media
+            from integrations.service_tools.media_agent import MEDIA_FAILED_STATUSES, generate_media, read_media_status
             raw = generate_media(
                 context=text, output_modality=modality,
                 input_text=text, duration=duration, style=genre)
             result = _json.loads(raw) if isinstance(raw, str) else raw
 
-            # Completed synchronously — URL may be top-level or inside results[]
-            url = (result.get('url') or result.get('audio_url')
-                   or (result.get('results', [{}])[0].get('url')
-                       if result.get('results') else None))
-            if result.get('status') == 'completed' and url:
+            def _take(done):
+                """A finished job's file into out_path: the file kept on this
+                node (kept_composition_path), else the answer's url.  None
+                when it names neither.  rv_sing2 P1: AceStep's finished song
+                is answered as '/api/voice/audio/<name>', the GET raised "No
+                scheme supplied", and every song made in time was spoken."""
+                kept = kept_composition_path(done)
+                if kept:
+                    import shutil
+                    shutil.copyfile(kept, out_path)
+                    return out_path
+                # URL may be top-level or inside results[]
+                url = (done.get('url') or done.get('audio_url')
+                       or (done.get('results', [{}])[0].get('url')
+                           if done.get('results') else None))
+                if not url:
+                    return None
                 # urllib.request.urlretrieve has NO timeout kwarg — a stuck
                 # remote URL hangs the chat hot path indefinitely (Gate 7
                 # banned pattern, same class as the wmic 27-min hang).
@@ -4824,13 +4905,40 @@ class TTSEngine:
                             _of.write(_chunk)
                 return out_path
 
+            # Completed synchronously
+            if result.get('status') == 'completed' and (taken := _take(result)):
+                return taken
+
             # Async — poll until done, respecting ledger pause/cancel
             task_id = result.get('task_id') or result.get('pending_task_id')
             ledger_task_id = kwargs.get('task_id')  # agent_ledger task
             if task_id:
                 import time as _t
-                deadline = _t.time() + 120
-                while _t.time() < deadline:
+
+                # This poll ends within one poll step of the time the part
+                # takes to play: it runs on the reply's one speech worker, and
+                # a maker slower than real time (HARTOS LIVE_RTF, what a live
+                # session needs) holds every reply after it.  Past that a sung
+                # part's words are spoken (_speak_unsung_words) and its making
+                # goes on for nobody.  Live 2026-12-18: a singer on the CPU
+                # that never finished held one sentence 219 s, 120 of them here.
+                # Each status read gets at most the time that was left when the
+                # loop chose to look (rv_sing F1), and never more than a read's
+                # own limit in HARTOS (rv_sing2 R1): the first job after a
+                # singer start answers no read until AceStep has loaded its
+                # models, and the read's own 30 s held a 15 s part 32 s.  A read
+                # cut short answers 'unreachable', an 'error', so the part ends
+                # as it does at the deadline.  The last look, one 2 s step past
+                # the deadline, counts only when the singer answers within the
+                # time that was left before that step (rv_sing2 N1).
+                # Not bounded here: the submit before this loop.  A sung part's
+                # start and submit wait HARTOS SING_START_WAIT_S; a <music>
+                # part has no words, so it still waits the whole singer start
+                # and a 120 s submit (media_agent _generate_audio_music).
+                from integrations.service_tools.vram_manager import LIVE_RTF
+                wait_s = duration / LIVE_RTF
+                deadline = _t.time() + wait_s
+                while (left := deadline - _t.time()) > 0:
                     # Check ledger: paused tasks wait, cancelled tasks abort
                     if ledger_task_id:
                         try:
@@ -4847,23 +4955,10 @@ class TTSEngine:
                         except Exception:
                             pass
                     _t.sleep(2)
-                    poll_raw = check_media_status(task_id)
+                    poll_raw = read_media_status(task_id, timeout=left)
                     poll = _json.loads(poll_raw) if isinstance(poll_raw, str) else poll_raw
                     if poll.get('status') == 'completed':
-                        dl_url = (poll.get('url') or poll.get('audio_url')
-                                  or (poll.get('results', [{}])[0].get('url')
-                                      if poll.get('results') else None))
-                        if dl_url:
-                            # See note above — urlretrieve cannot timeout.
-                            import requests as _req
-                            _resp = _req.get(dl_url, timeout=60, stream=True)
-                            _resp.raise_for_status()
-                            with open(out_path, 'wb') as _of:
-                                for _chunk in _resp.iter_content(chunk_size=65536):
-                                    if _chunk:
-                                        _of.write(_chunk)
-                            return out_path
-                        return None
+                        return _take(poll)
                     # check_media_status reports an AceStep failure as
                     # 'error' and a video sidecar's as 'failed'; testing
                     # only 'failed' polled every failed composition to the
@@ -4871,6 +4966,8 @@ class TTSEngine:
                     elif poll.get('status') in MEDIA_FAILED_STATUSES:
                         logger.warning(f"Media task failed: {poll.get('error')}")
                         return None
+                logger.info(f"Media task {task_id} not made within {wait_s:g} s "
+                            f"(a {duration} s part); not waited for")
         except Exception as e:
             logger.warning(f"Media gen ({modality}) failed: {e}")
         return None

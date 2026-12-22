@@ -63,6 +63,9 @@ PYR
 )
 
 for gid in "${RETRY[@]:-}"; do
+  # Python on Windows ends each printed id with \r\n and mapfile -t drops only
+  # the \n, so "pong\r" ran the retry but the merge below never found its result.
+  gid=${gid%$'\r'}
   [ -z "$gid" ] && continue
   echo "=== retry: $gid"
   CYPRESS_BASE_URL="$BASE" npx cypress run     --spec cypress/e2e/games-to-completion.cy.js     --browser chrome --env "{\"games\":\"$gid\"}" >/dev/null 2>&1

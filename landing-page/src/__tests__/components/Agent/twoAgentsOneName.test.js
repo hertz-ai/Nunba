@@ -117,6 +117,7 @@ function demopageOpens({agentData, agentName, search}) {
     isGlobalSetupCard: () => false,
     setMessages: () => {},
     setCurrentAgent: (a) => { current = a; },
+    setUploadedImage: () => {}, // the last agent's picture closes with its chat (#19)
     localStorage: {setItem: () => {}},
     setTimeout: () => 0,
     loadMessagesFromStorage: () => [],
@@ -285,6 +286,7 @@ function chatPage(open) {
     // Demopage's live talking face (utils/liveAvatar): switching agents ends the last
     // agent's live reply with its chat (handleButtonClick, d7f66e18).
     stopLiveAvatar: jest.fn(),
+    setUploadedImage: () => {},
   };
   page.stopLiveAvatar = scope.stopLiveAvatar;
   page.run = (code, extra = {}) => {
