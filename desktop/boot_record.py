@@ -64,9 +64,15 @@ _FILENAME = 'boot_record.jsonl'
 
 
 def record_path() -> Path:
-    """Where the record lives.  Beside the logs people already open."""
-    return (Path(os.path.expanduser('~')) / 'Documents' / 'Nunba' / 'logs'
-            / _FILENAME)
+    """Where the record lives: in the one log folder, beside the logs people
+    already open.  It asks the resolver every other log asks
+    (platform_utils.get_log_dir, HARTOS core.platform_paths behind it), so
+    the installed build keeps ``~/Documents/Nunba/logs``, a run from source
+    writes its own folder, and NUNBA_LOG_DIR moves it.  Built from the home
+    folder here instead, every test that imported app.py wrote a 'build'
+    entry into the installed app's record (seen live 15 Dec 2026)."""
+    from desktop.platform_utils import get_log_dir
+    return Path(get_log_dir()) / _FILENAME
 
 
 def record(event: str, ok: bool, detail: str | None = None,

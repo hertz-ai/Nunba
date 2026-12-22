@@ -134,11 +134,42 @@ class TestItStaysBounded:
 
 
 class TestItLivesWhereLogsAreLookedFor:
-    def test_the_default_path_is_beside_the_other_logs(self):
+    def test_the_installed_build_writes_beside_its_other_logs(
+            self, monkeypatch):
+        monkeypatch.delenv('NUNBA_LOG_DIR', raising=False)
+        monkeypatch.delenv('NUNBA_DATA_DIR', raising=False)
+        monkeypatch.setattr(sys, 'frozen', True, raising=False)
         p = boot_record.record_path()
         assert p.name == 'boot_record.jsonl'
+        # 'logs', not the source run's 'logs-dev'.  Under a test run the
+        # resolver moves the root off the real one, so the root is not
+        # asserted here.
         assert p.parent.name == 'logs'
-        assert 'Nunba' in str(p)
+
+    def test_it_follows_the_one_log_folder(self, tmp_path, monkeypatch):
+        """Live, 15 Dec 2026: two test files that import app.py each wrote a
+        'build' entry into the installed app's boot record, the file a live
+        check reads to say which build booted.  The record built its own
+        path from the home folder, so no log-folder setting reached it.  It
+        now asks the one resolver every other log uses."""
+        from desktop.platform_utils import get_log_dir
+        monkeypatch.setenv('NUNBA_LOG_DIR', str(tmp_path / 'elsewhere'))
+        assert boot_record.record_path() == (
+            Path(get_log_dir()) / 'boot_record.jsonl')
+        assert boot_record.record_path().parent == tmp_path / 'elsewhere'
+        boot_record.record('e', True, detail='x')
+        assert (tmp_path / 'elsewhere' / 'boot_record.jsonl').is_file()
+        assert boot_record.read_recent('e')[0]['detail'] == 'x'
+
+    def test_a_source_run_never_writes_the_installed_builds_record(
+            self, monkeypatch):
+        """A run from source (every test run, every `python main.py`) is not
+        the installed build, and its boots are not the installed build's."""
+        from core.platform_paths import get_installed_log_dir
+        monkeypatch.delenv('NUNBA_LOG_DIR', raising=False)
+        monkeypatch.delattr(sys, 'frozen', raising=False)
+        assert boot_record.record_path().parent != Path(
+            get_installed_log_dir())
 
 
 class TestTheCompanionUsesIt:

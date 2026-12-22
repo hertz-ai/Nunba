@@ -441,3 +441,73 @@ describe("another agent's waiting notice says what is asked, with Later and its 
     expect(bodies.some((b) => b.includes(q.ask_id) && b.includes('"dismiss":true'))).toBe(true);
   });
 });
+
+/**
+ * hartos-d8 conformance sweep 13 (19 Dec 2026, board 10:43:22Z), read by avatar-lowvram: Demopage passes
+ * onInlineChatCard as an inline arrow (Demopage.js ~7565), so every page render hands the overlay a new
+ * callback.  handleEvent follows it, the subscription effect runs again, and its cleanup cleared every
+ * card's auto-dismiss timer and armed none again: a notice shown before any page render (a typed letter, a
+ * clip change) stayed until closed by hand.  The timers are the cards' own; only the overlay leaving the
+ * page clears them.  The page here passes the callback the way Demopage does, not through useCallback.
+ */
+describe("a notice's 15 s outlive a page render (onInlineChatCard inline, as Demopage passes it)", () => {
+  afterEach(() => { jest.useRealTimers(); });
+
+  function DemoLike() {
+    const [, setMessages] = React.useState([]);
+    return (
+      <div data-testid="overlay">
+        <AgentOverlay navigate={navigate} chatAsks={CHAT} cardsInChat
+                      onInlineChatCard={(card) => {
+                        setMessages((prev) => overlayModule.chatMessagesAfterCard(prev, card));
+                      }} />
+      </div>
+    );
+  }
+
+  function mountDemoLike() {
+    handlers = {};
+    const rt = require('../../../services/realtimeService').default;
+    rt.on = jest.fn((topic, cb) => {
+      handlers[topic] = (handlers[topic] || []).concat(cb);
+      return () => { handlers[topic] = (handlers[topic] || []).filter((f) => f !== cb); };
+    });
+    const view = render(<DemoLike />);
+    const send = (payload) => act(() => {
+      (handlers['agent.ui.update'] || []).forEach((cb) => cb(payload));
+    });
+    // The page draws again (its own state changed): the overlay gets a new inline callback.
+    const pageRenders = () => view.rerender(<DemoLike />);
+    return {send, pageRenders};
+  }
+
+  const NOTICE = {type: 'notification', title: 'Backup finished', message: 'All good.'};
+  const NOTICE_MS = 15000; // AgentOverlay's AUTO_DISMISS_MS
+
+  test('with no page render the notice goes after its 15 s', () => {
+    jest.useFakeTimers();
+    const {send} = mountDemoLike();
+    send({...NOTICE, msg_id: 'notice-t1'});
+    expect(inOverlay('Backup finished')).toBe(true);
+    act(() => { jest.advanceTimersByTime(NOTICE_MS + 500); });
+    expect(inOverlay('Backup finished')).toBe(false);
+  });
+
+  test('page renders while it shows do not keep it past its 15 s', () => {
+    jest.useFakeTimers();
+    const {send, pageRenders} = mountDemoLike();
+    send({...NOTICE, msg_id: 'notice-t2'});
+    pageRenders();
+    act(() => { jest.advanceTimersByTime(5000); });
+    pageRenders();
+    act(() => { jest.advanceTimersByTime(NOTICE_MS - 5000 + 500); });
+    expect(inOverlay('Backup finished')).toBe(false);
+  });
+
+  test('the subscription is still one listener after page renders', () => {
+    const {pageRenders} = mountDemoLike();
+    pageRenders();
+    pageRenders();
+    expect((handlers['agent.ui.update'] || []).length).toBe(1);
+  });
+});
