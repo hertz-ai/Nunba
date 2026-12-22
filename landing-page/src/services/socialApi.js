@@ -295,7 +295,9 @@ export const bleEncounterApi = {
     if (face_visible != null) body.face_visible = !!face_visible;
     if (avatar_style != null) body.avatar_style = avatar_style;
     if (vibe_tags != null) body.vibe_tags = vibe_tags;
-    return socialApi.post('/encounter/discoverable', body);
+    // keepStatus: the panel tells the 24 h toggle limit (429) and the age
+    // claim (403) from any other failure by the HTTP status (axiosFactory).
+    return socialApi.post('/encounter/discoverable', body, {keepStatus: true});
   },
 
   // Persona card (HARTOS GET/PUT /encounter/persona): bio, recognize_me,

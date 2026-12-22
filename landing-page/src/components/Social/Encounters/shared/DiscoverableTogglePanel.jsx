@@ -265,7 +265,10 @@ export default function DiscoverableTogglePanel() {
       // Refresh full state to pick up the new toggle_count_24h.
       fetchState();
     } catch (err) {
-      const status = err?.response?.status;
+      // The API client rejects with the server's JSON plus its status
+      // (setDiscoverable asks keepStatus); a raw axios error carries it
+      // under response.  Without it every 429 read as "Could not update".
+      const status = err?.status ?? err?.response?.status;
       if (status === 429) {
         setError429(true);
         setLockedFor429(true);

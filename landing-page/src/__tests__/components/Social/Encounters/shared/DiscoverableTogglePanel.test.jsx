@@ -395,6 +395,53 @@ describe('DiscoverableTogglePanel', () => {
     });
   });
 
+  // The API client's real rejection (axiosFactory with keepStatus): the
+  // server's JSON plus its status, no axios `response`.  Measured on the
+  // desktop 22 Dec 2026: toggle_count_24h 6/6 showed "Could not update".
+  test('d2) the client\'s own 429 rejection says the toggle limit', async () => {
+    bleEncounterApi.setDiscoverable.mockImplementationOnce(() =>
+      Promise.reject({success: false, error: 'toggle limit reached (6 per 24h)', status: 429}),
+    );
+
+    renderWithProviders(<DiscoverableTogglePanel />);
+    await waitFor(() => {
+      expect(bleEncounterApi.getDiscoverable).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByTestId('age-claim-checkbox'));
+    const switchInput = screen.getByTestId('discoverable-switch');
+    await waitFor(() => {
+      expect(switchInput).not.toBeDisabled();
+    });
+    fireEvent.click(switchInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('discoverable-snackbar').textContent).toMatch(/toggle limit/i);
+    });
+  });
+
+  test('d3) the client\'s own 403 rejection shows the 18+ hint', async () => {
+    bleEncounterApi.setDiscoverable.mockImplementationOnce(() =>
+      Promise.reject({success: false, error: 'age_claim_18 must be true', status: 403}),
+    );
+
+    renderWithProviders(<DiscoverableTogglePanel />);
+    await waitFor(() => {
+      expect(bleEncounterApi.getDiscoverable).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByTestId('age-claim-checkbox'));
+    const switchInput = screen.getByTestId('discoverable-switch');
+    await waitFor(() => {
+      expect(switchInput).not.toBeDisabled();
+    });
+    fireEvent.click(switchInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('error-403')).toBeInTheDocument();
+    });
+  });
+
   test('e) 403 response renders inline "Confirm 18+" hint', async () => {
     // Force the server to reject with 403 even though we lie that
     // age-claim was checked client-side.  In practice the inline hint
