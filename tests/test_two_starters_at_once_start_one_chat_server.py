@@ -125,6 +125,7 @@ def test_a_lock_made_but_not_filled_is_still_cleared_by_its_holder(tmp_path, mon
     fails after the create (a full disk) must not leave the file behind for
     the next starter to wait out (review rv_dd2a F1, reproduced)."""
     import builtins
+
     import llama.llama_config as mod
 
     class _WriteFails:
