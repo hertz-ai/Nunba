@@ -61,9 +61,11 @@ function desktopPage({turn = null} = {}) {
     ttsEnabledRef: {current: true},
     audioRef: {current: null},
     setIsPlayingResponse: () => {},
-    // A voice with no face takes the idle clip off the panel (#193): the page's onStart reads these.
+    // A voice with no face takes the idle clip off the panel (#193): the page's onStart calls its
+    // voiceTakesThePanel, which reads these (no panel here, so each does nothing).
     setVideoUrl: () => {},
     idleVideoUrlRef: {current: null},
+    voiceTakesThePanel: () => {},
     typeWithClip: () => {}, // #194: the typing follows the clips (demopageTypingFollowsTheVoice)
   };
   const names = bindable(scope);
