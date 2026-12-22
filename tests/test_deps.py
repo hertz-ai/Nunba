@@ -12,6 +12,7 @@ NFT: No duplicate packages, no conflicting versions, HTTPS for torch URL,
 """
 import os
 import re
+import subprocess
 import sys
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -195,3 +196,34 @@ class TestHelperFunctions:
         """Torch download must use HTTPS — HTTP would allow MITM on model weights."""
         from scripts.deps import TORCH_INDEX_URL
         assert TORCH_INDEX_URL.startswith('https://')
+
+
+# ============================================================
+# The CPU torch index is written in deps.py only
+# ============================================================
+
+class TestTorchIndexHasOneHome:
+    """A shell step reads TORCH_INDEX_URL through the CLI, as
+    scripts/build_appimage.sh reads the version (`deps.py version`), so the
+    URL is never spelled a second time in a workflow."""
+
+    def test_the_cli_prints_the_torch_index(self):
+        from scripts.deps import TORCH_INDEX_URL
+        result = subprocess.run(
+            [sys.executable, os.path.join(PROJECT_ROOT, 'scripts', 'deps.py'), 'torch-index'],
+            capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == TORCH_INDEX_URL
+
+    def test_no_workflow_writes_the_torch_index_itself(self):
+        from scripts.deps import TORCH_INDEX_URL
+        workflows = os.path.join(PROJECT_ROOT, '.github', 'workflows')
+        spelled = []
+        for name in sorted(os.listdir(workflows)):
+            if name.endswith(('.yml', '.yaml')):
+                with open(os.path.join(workflows, name), encoding='utf-8') as fh:
+                    if TORCH_INDEX_URL in fh.read():
+                        spelled.append(name)
+        assert spelled == [], (
+            f'{spelled} write {TORCH_INDEX_URL} themselves; '
+            'read it with `python scripts/deps.py torch-index`')

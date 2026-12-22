@@ -737,7 +737,8 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Nunba dependency manager")
     parser.add_argument("command",
-                        choices=["version", "venv", "embed", "all", "requirements"],
+                        choices=["version", "venv", "embed", "all", "requirements",
+                                 "torch-index"],
                         help="What to print/generate")
     parser.add_argument("--platform", default=sys.platform,
                         help="Platform for venv/requirements deps (win32/darwin/linux)")
@@ -747,6 +748,8 @@ if __name__ == "__main__":
 
     if args.command == "version":
         print(VERSION)
+    elif args.command == "torch-index":
+        print(TORCH_INDEX_URL)
     elif args.command == "venv":
         for dep in get_venv_install_list(args.platform):
             print(dep)

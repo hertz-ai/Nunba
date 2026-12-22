@@ -359,9 +359,12 @@ jobs:
           # torch brings the multi-GB nvidia-* CUDA wheels: on #72 they
           # filled shard 1's disk ("[Errno 28] No space left on device" while
           # installing nvidia-cusparselt-cu12), Flask was never installed, and
-          # Flask died with "No module named 'flask'".
+          # Flask died with "No module named 'flask'".  The index is
+          # scripts/deps.py TORCH_INDEX_URL, the one the build installs from;
+          # read on its own line so a failure stops the step.
+          TORCH_INDEX=$(python scripts/deps.py torch-index)
           pip install $(grep -E '^(torch|torchaudio)==' requirements.txt) \
-            --index-url https://download.pytorch.org/whl/cpu 2>&1 | tail -5
+            --index-url "$TORCH_INDEX" 2>&1 | tail -5
           pip install -r requirements.txt 2>&1 | tail -60
 
           # Install sibling deps in order: hevolve-database → hevolveai → hart-backend
@@ -378,8 +381,10 @@ jobs:
         # crashes silently during the React build (the 2-min window where
         # nothing watches it).  Same log uploaded as artifact on failure
         # for cypress wait-on /status 404 root-cause analysis.
+        # --log_file: main.py's own server.log goes where "Upload Flask logs"
+        # picks it up, instead of under get_data_dir().
         run: |
-          python main.py --port 5000 > /tmp/flask.log 2>&1 &
+          python main.py --port 5000 --log_file /tmp/server.log > /tmp/flask.log 2>&1 &
           echo $! > /tmp/flask.pid
         env:
           NUNBA_BIND_HOST: '127.0.0.1'
@@ -546,16 +551,12 @@ jobs:
         env:
           CI: true
 
-      # always(), not failure(): a shard cut off at timeout-minutes is
-      # "cancelled", and failure() skipped this step, so the shards with the
-      # most failing specs kept no screenshots (shards 1, 3, 4 of 79eb52e).
       - name: Upload Cypress screenshots
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: cypress-screenshots-shard${{ matrix.shard }}
           path: landing-page/cypress/screenshots/
-          if-no-files-found: ignore
 
       - name: Upload Cypress reports
         if: always()
@@ -569,8 +570,9 @@ jobs:
       # counts per broadcast, and main.py's own server.log, which has its
       # boot lines.  Those do not reach stdout: desktop.indicator_window
       # gives the root logger a FileHandler first, so main.py adds server.log
-      # and no console handler.  On Linux server.log sits under
-      # get_data_dir() (~/.config/nunba; no data-dir override is set here).
+      # and no console handler.  "Start Flask backend" hands main.py that
+      # path with --log_file, as it sends stdout to /tmp/flask.log, so the
+      # job names it rather than re-deriving main.py's data-dir rule.
       # Later specs in a shard have run slowly while the same spec is fast
       # on a fresh server; these are what show whether the server degraded.
       - name: Upload Flask logs
@@ -580,7 +582,7 @@ jobs:
           name: flask-logs-shard${{ matrix.shard }}
           path: |
             /tmp/flask.log
-            ~/.config/nunba/logs/server.log
+            /tmp/server.log
           if-no-files-found: warn
 
       - name: Stop Flask backend
