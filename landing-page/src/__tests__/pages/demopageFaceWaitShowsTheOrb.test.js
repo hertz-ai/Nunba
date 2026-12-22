@@ -18,9 +18,10 @@
  * Demopage is too large to render here, so each piece is cut out of its source and run as
  * written, the way the other Demopage tests read it (demopageVoiceOnlyReplyShowsTheOrb).
  */
+import {faceShown, faceHidden, faceFaded} from '../../utils/liveAvatar';
+
 import fs from 'fs';
 import path from 'path';
-import {faceShown, faceHidden, faceFaded} from '../../utils/liveAvatar';
 
 // CRLF read as LF: a Windows checkout must not hide the markers.
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')
