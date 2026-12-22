@@ -1,6 +1,7 @@
 /**
  * A stray guest token outside guest mode takes the desktop's cloud login
- * (useStorageSync adoptDesktopLoginOverStrayGuest).
+ * through useStorageSync's own hydrate (strayGuestToken counts it as no
+ * session), not a separate adopt path.
  *
  * Own file: the cloud keyset is AES-encrypted with ENCRYPTION_KEY, which
  * jest has none of (encrypt returns null, and useStorageSync.test.js relies
@@ -55,8 +56,8 @@ describe('a stray guest token outside guest mode takes the desktop login', () =>
     strayGuestWindow();
     mockStorageReturning(DESKTOP);
     const seen = [];
-    const onAuth = (e) => seen.push(e.detail);
-    window.addEventListener('nunba:auth_changed', onAuth);
+    const onHydrated = (e) => seen.push(e.detail);
+    window.addEventListener('nunba:storage_hydrated', onHydrated);
 
     expect(readAuthSession().status).toBe('unauthenticated');
     renderHook(() => useStorageSync());
@@ -64,13 +65,20 @@ describe('a stray guest token outside guest mode takes the desktop login', () =>
     await waitFor(() => {
       expect(localStorage.getItem('access_token')).toBe('desktop-cloud-token');
     });
-    window.removeEventListener('nunba:auth_changed', onAuth);
+    window.removeEventListener('nunba:storage_hydrated', onHydrated);
     const session = readAuthSession();
     expect(session.status).toBe('cloud');
     expect(session.identity.user_id).toBe('17350');
     expect(session.identity.email).toBe('owner@example.com');
     expect(localStorage.getItem('guest_user_id')).toBeNull();
-    expect(seen).toContainEqual({source: 'storage_desktop_login', user_id: '17350'});
+    // The hydrate's own signal (useAuthSession re-reads on it).
+    await waitFor(() => expect(seen.length).toBe(1));
+    expect(seen[0].hydrated_keys).toEqual(
+        expect.arrayContaining(['access_token', 'user_id', 'email']));
+    // The desktop login was read once, by the hydrate: no second fetch path.
+    const tokenReads = axios.get.mock.calls
+        .filter(([url]) => url.endsWith('/access_token'));
+    expect(tokenReads).toHaveLength(1);
   });
 
   it('leaves a window in guest mode alone', async () => {

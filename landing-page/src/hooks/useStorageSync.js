@@ -143,36 +143,23 @@ function writeCloudLogin(values) {
 }
 
 /**
- * A window left holding a guest token outside guest mode takes the
- * desktop's cloud login.  Live 18 Dec: the packaged app's own WebKit store
- * got a guest token on its first launch (15 Dec) but never guest_mode or
- * the cloud user_id, so readAuthSession found neither a cloud nor a guest
- * session ("Please login to talk to agent."), while user_data.json held
- * the desktop's sign-in (17350).  The token in the window kept the hydrate
- * below from ever running, and set_storage refuses the window's guest
- * token over the login on file (6f7c787b), so neither side healed.  The
- * desktop's login stays (owner 13 Dec); the window goes on with it.  A
- * window in guest mode, or one whose desktop has no cloud login, is left
- * alone.  Resolves true when the window took the desktop's login.
+ * A guest token outside guest mode, with no cloud user_id beside it, is no
+ * session: readAuthSession resolves neither 'cloud' nor 'guest' ("Please
+ * login to talk to agent.").  Live 18 Dec: the packaged app's own WebKit
+ * store got a guest token on its first launch (15 Dec) but never guest_mode
+ * or the cloud user_id, while user_data.json held the desktop's sign-in
+ * (17350).  The token alone kept the hydrate below from ever running, and
+ * set_storage refuses the window's guest token over the login on file
+ * (6f7c787b), so neither side healed.  Such a window goes through the same
+ * hydrate as an empty one, and takes only a cloud login from it (owner
+ * 13 Dec: the desktop's login stays); with none on file it is left alone.
+ * Returns the stray token, or null.
  */
-async function adoptDesktopLoginOverStrayGuest(isCancelled) {
+function strayGuestToken() {
   const tok = localStorage.getItem('access_token');
   if (!isGuestJwt(tok) || localStorage.getItem('guest_mode') === 'true'
-      || localStorage.getItem('user_id')) return false;
-  const [user_id, access_token] = await Promise.all([
-    fetchStorageKey('user_id'), fetchStorageKey('access_token'),
-  ]);
-  if (isCancelled() || !user_id || !access_token || isGuestJwt(access_token)
-      || localStorage.getItem('access_token') !== tok) return false;
-  const email = await fetchStorageKey('email');
-  if (isCancelled() || localStorage.getItem('access_token') !== tok) return false;
-  writeCloudLogin({user_id, access_token, email});
-  try {
-    window.dispatchEvent(new CustomEvent('nunba:auth_changed', {
-      detail: {source: 'storage_desktop_login', user_id: String(user_id)},
-    }));
-  } catch (_e) { /* same-origin, never throws */ }
-  return true;
+      || localStorage.getItem('user_id')) return null;
+  return tok;
 }
 
 function setIfTruthy(key, value) {
@@ -252,7 +239,8 @@ function applyHartIdentity(values) {
 
 export default function useStorageSync() {
   useEffect(() => {
-    if (localStorage.getItem('access_token')) {
+    const stray = strayGuestToken();
+    if (localStorage.getItem('access_token') && !stray) {
       // Already authenticated in-page — don't clobber the cloud
       // signin keyset.  But TWO holes still need filling:
       //
@@ -274,8 +262,6 @@ export default function useStorageSync() {
         // Must run before the hart top-up below: a stale sealed flag would
         // both keep the ceremony gated off and get re-POSTed into the file.
         await consumeHartResetMarker();
-        if (cancelled) return;
-        await adoptDesktopLoginOverStrayGuest(() => cancelled);
         if (cancelled) return;
         const tok = localStorage.getItem('access_token');
         const guestTok = isGuestJwt(tok);
@@ -369,8 +355,10 @@ export default function useStorageSync() {
       }
 
       // Re-check after await to avoid races with an in-page signin
-      // completing mid-fetch.
-      if (localStorage.getItem('access_token')) {
+      // completing mid-fetch (a stray guest token still in place, and
+      // still stray, does not count as one).
+      if (localStorage.getItem('access_token')
+          && !(stray && strayGuestToken() === stray)) {
         applyHartIdentity(values);
         return;
       }
@@ -391,6 +379,8 @@ export default function useStorageSync() {
         // rationale at top of file).
         const cloudSignin = values.access_token
             && !isGuestJwt(values.access_token);
+        // A stray guest window takes only the desktop's cloud login.
+        if (stray && !cloudSignin) return;
         if (cloudSignin) {
           // CLOUD-AUTH hydration — values from a real OTP cloud
           // signin.  Mirror setAuthFromOtp's post-OTP keyset so
