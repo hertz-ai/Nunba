@@ -1,8 +1,8 @@
 /**
  * Jest smoke tests for contexts/RealtimeContext — batch #22.
  */
-import React from 'react';
 import {render} from '@testing-library/react';
+import React from 'react';
 
 // The identity tests below drive the provider with a chosen session; the
 // smoke tests only need the module to load, which these mocks do not change.
