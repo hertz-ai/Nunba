@@ -79,13 +79,20 @@ jobs:
 
       - name: Wait for Flask routes to register (max 3 min)
         # The container healthcheck is TCP-only — it succeeds the moment
-        # hypercorn binds :5000, but main.py's route registration runs
-        # AFTER bind (blueprints + late HARTOS lazy-import chain).  Run
-        # 26011141596 caught Flask at +5s post-healthy and all 8 probe
-        # routes 404'd because the blueprint pass hadn't finished.  Poll
-        # /backend/health (the canonical bundled route, line 3496) until
-        # it returns 200 — that's the earliest signal that Flask's
-        # post-bind setup is complete and other routes are registered.
+        # :5000 accepts a connection.  Run 26011141596 caught Flask at +5s
+        # post-healthy and all 8 probe routes 404'd.  Poll /backend/health
+        # (main.py's backend_health) until it returns 200.
+        #
+        # A 200 means main.py's app is serving.  It does NOT mean the other
+        # routes are registered: HARTOS's bootstrap thread registers its own
+        # routes (/api/social/*, /api/hive/session/*) and Nunba's
+        # register_consumer_routes (kids, upload, db) while the app already
+        # serves.  Run 46630052717 had /backend/health answering while the
+        # social and hive probes still got 404.  The probe script's step 0
+        # waits for both, the gpu_tier in this same reply and then those
+        # HARTOS routes, in one loop on one NUNBA_READY_TIMEOUT budget.  This
+        # step stays as the longer first wait: 3 min against the probe's
+        # default 90 s.
         run: |
           for i in $(seq 1 36); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5000/backend/health 2>/dev/null || echo 000)

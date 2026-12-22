@@ -16,6 +16,7 @@
  * page's mic streams through the link, not a socket of its own.
  */
 import {renderHook, act} from '@testing-library/react';
+
 import fs from 'fs';
 import path from 'path';
 
