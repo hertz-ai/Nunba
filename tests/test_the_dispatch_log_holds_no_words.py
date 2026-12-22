@@ -12,6 +12,7 @@ test_a_video_turn_shows_the_face_without_the_camera.py.
 """
 import contextlib
 import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -46,7 +47,9 @@ def chat(tmp_path, monkeypatch):
     monkeypatch.setattr(consent_service.ConsentService, 'check_consent',
                         staticmethod(lambda *a, **k: False))
     monkeypatch.setattr(models, 'db_session', lambda *a, **k: contextlib.nullcontext(object()))
-    monkeypatch.setattr(cr.time, 'sleep', lambda s: None)
+    # The route's own clock with no wait: cr.time is the process's one time module, and a sleep
+    # taken out of it is taken from every background thread too (they spin; CI, 22 Dec).
+    monkeypatch.setattr(cr, 'time', SimpleNamespace(**{**vars(time), 'sleep': lambda s: None}))
     return SimpleNamespace(client=app.test_client(), backend=backend)
 
 
