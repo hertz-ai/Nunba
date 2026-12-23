@@ -467,6 +467,7 @@ def test_a_measure_on_file_is_read_before_its_voice_is_loaded():
     the device it runs on is known only once loaded, so any device counts
     then; loaded, only the device it speaks on does (as before)."""
     import threading
+
     from tts.tts_engine import TTSEngine
     row = {'per_call_s': 0.4, 'per_char_s': 0.01, 'audio_per_char_s': 0.07, 'at': 1.0}
     eng = types.SimpleNamespace(_speech_cost={'mms_tts': {'ta': {'cuda': row}}},

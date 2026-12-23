@@ -20,11 +20,13 @@
  *   - over the source: every createApiClient whose base is written out as a
  *     URL is one of our hosts.  A new client for a foreign host fails here.
  */
+import {createApiClient} from '../../services/axiosFactory';
+
 import axios from 'axios';
+
 import fs from 'fs';
 import path from 'path';
 
-import {createApiClient} from '../../services/axiosFactory';
 
 jest.mock('axios', () =>
   jest.requireActual('../../testSupport/axiosWire').wireAxios()

@@ -11,6 +11,7 @@ needs the camera sends one card, even after an earlier No"); only the camera too
 (ask_owner: OWNER_SAID_NO, nobody asked), so the turn, which names its agent, asks.
 """
 import contextlib
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -51,7 +52,13 @@ def chat(tmp_path, monkeypatch):
     monkeypatch.setattr(consent_service.ConsentService, 'check_consent',
                         staticmethod(lambda *a, **k: False))
     monkeypatch.setattr(models, 'db_session', lambda *a, **k: contextlib.nullcontext(object()))
-    monkeypatch.setattr(cr.time, 'sleep', lambda s: None)
+    # The route's own clock with no wait: cr.time is the process's one time module, and a sleep
+    # taken out of it is taken from every background thread too (they spin; CI, 22 Dec).
+    monkeypatch.setattr(cr, 'time', SimpleNamespace(**{**vars(time), 'sleep': lambda s: None}))
+    # The reply is not spoken.  Real, _fire_nunba_tts's nunba-tts thread
+    # outlived the turn and spoke 'Hello!' into the next test's stand-in voices
+    # (macOS CI run 49803268501, test_a_reply_keeps_its_voice_through_a_model_load).
+    monkeypatch.setattr(cr, '_fire_nunba_tts', lambda *a, **k: None)
     asks = []
 
     def ask_owner(consent_type, reason='', prompt_id=None, *, turn_user=None):
