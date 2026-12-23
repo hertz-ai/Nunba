@@ -6,6 +6,7 @@ The camera's one switch is its consent: only its stream fills the FrameStore, an
 a frame younger than the store's own age limit.  So a video turn with no live camera neither waits (it
 waited up to 1.5 s per turn) nor captions; one with a live camera is described, as before.
 """
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -52,7 +53,9 @@ def chat(tmp_path, monkeypatch):
         return granted.get(consent_type, False)
     monkeypatch.setattr(consent_service.ConsentService, 'check_consent', staticmethod(check_consent))
     monkeypatch.setattr(models, 'db_session', lambda *a, **k: contextlib.nullcontext(object()))
-    monkeypatch.setattr(cr.time, 'sleep', lambda s: None)
+    # The route's own clock with no wait: cr.time is the process's one time module, and a sleep
+    # taken out of it is taken from every background thread too (they spin; CI, 22 Dec).
+    monkeypatch.setattr(cr, 'time', SimpleNamespace(**{**vars(time), 'sleep': lambda s: None}))
     return SimpleNamespace(client=app.test_client(), backend=backend, described=described, frames=frames,
                            asked=asked, granted=granted, consent_asks=consent_asks,
                            consent_agents=consent_agents, store=store)
