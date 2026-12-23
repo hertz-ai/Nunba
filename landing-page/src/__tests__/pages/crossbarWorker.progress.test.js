@@ -24,9 +24,20 @@ jest.mock('autobahn', () => ({
     close() {}
   },
 }));
+// The backend address the worker is built with (config/apiBase's
+// API_BASE_URL, from REACT_APP_API_BASE_URL); deliberately not :5000.
+jest.mock('../../config/apiBase', () => ({API_BASE_URL: 'http://backend.test:5011'}));
+// Every URL the worker asks axios for, across isolateModules' fresh copies.
+const mockAxiosUrls = [];
 jest.mock('axios', () => ({
-  get: jest.fn(() => Promise.reject(new Error('offline'))),
-  post: jest.fn(() => Promise.reject(new Error('offline'))),
+  get: jest.fn((url) => {
+    mockAxiosUrls.push(url);
+    return Promise.reject(new Error('offline'));
+  }),
+  post: jest.fn((url) => {
+    mockAxiosUrls.push(url);
+    return Promise.reject(new Error('offline'));
+  }),
 }));
 
 const posted = [];
@@ -217,5 +228,21 @@ describe('requested topics survive the session lifecycle', () => {
     const next = await openSession(conn);
 
     expect(subscribedTo(next, GAME)).toBe(0);
+  });
+
+  // 7f14ac56: the worker wrote 'http://localhost:5000' inline, so a bundle
+  // built with REACT_APP_API_BASE_URL still asked :5000 (on a developer's box,
+  // the installed Nunba).
+  test('the WAMP ticket and the companion status are asked of the configured backend', async () => {
+    mockAxiosUrls.length = 0;
+    const conn = await openConnection();
+    await openSession(conn);
+    send('CHECK_COMPANION_STATUS', {});
+    await flush();
+    await flush();
+
+    expect(mockAxiosUrls).toContain('http://backend.test:5011/api/wamp/ticket');
+    expect(mockAxiosUrls).toContain('http://backend.test:5011/status');
+    expect(mockAxiosUrls.filter((url) => !url.startsWith('http://backend.test:5011/'))).toEqual([]);
   });
 });
