@@ -21,10 +21,11 @@
  * asked for a gradual switch (12-03: "make end frame gradually match the start frames"), so the
  * page keeps the fade and the face is to end on the portrait's pose at its source.
  */
+import {sameMediaUrl} from '../../utils/idleFace';
+import {faceHidden} from '../../utils/liveAvatar';
+
 import fs from 'fs';
 import path from 'path';
-import {faceHidden} from '../../utils/liveAvatar';
-import {sameMediaUrl} from '../../utils/idleFace';
 
 // CRLF read as LF: a Windows checkout must not hide the markers.
 const SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'pages', 'Demopage.js'), 'utf8')

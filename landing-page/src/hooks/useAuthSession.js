@@ -681,6 +681,7 @@ export async function silentGuestRefresh({ guestName: explicitName } = {}) {
   // in localStorage (applyHartSeal back-fills it afterwards): it registers
   // the guest under the name being sealed so the seal can carry a bearer.
   // Every other caller leaves it out and refreshes the stored guest.
+  const startedGuestName = localStorage.getItem('guest_name');
   const guestName = explicitName || (() => {
     try { return localStorage.getItem('guest_name'); } catch { return null; }
   })();
@@ -709,6 +710,10 @@ export async function silentGuestRefresh({ guestName: explicitName } = {}) {
     });
     const { user, token, existing } = res?.data || {};
     if (!token || !user?.id) return null;
+    // A login, or another refresh, wins over this old request: the gate
+    // at the top is asked again now the request is back.
+    if (!canRegisterGuestForSeal() ||
+        localStorage.getItem('guest_name') !== startedGuestName) return null;
     setGuestIdentity({
       user_id: user.id,
       token,

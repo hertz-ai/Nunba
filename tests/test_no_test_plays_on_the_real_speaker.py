@@ -35,7 +35,6 @@ def test_a_handshake_that_passes_does_not_reach_the_speaker(monkeypatch):
     at its default, a voice that passes.  The device is not called."""
     calls = _device_calls(monkeypatch)
     from tts import tts_handshake
-    tts_handshake.invalidate()
 
     result = tts_handshake.run_handshake(
         _ValidWavEngine(), 'fake_ok', lang='en', timeout_s=5, broadcast=False)
@@ -51,7 +50,6 @@ def test_the_greeting_a_test_would_have_played_is_kept_for_it(monkeypatch, _no_r
     say that the handshake got as far as the speaker."""
     calls = _device_calls(monkeypatch)
     from tts import tts_handshake
-    tts_handshake.invalidate()
 
     result = tts_handshake.run_handshake(
         _ValidWavEngine(), 'fake_ok', lang='en', timeout_s=5, broadcast=False)
