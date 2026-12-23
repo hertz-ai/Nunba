@@ -1,4 +1,5 @@
 /* eslint-disable react/display-name -- jest.mock factories return anonymous stand-in components */
+import SpeechTherapyPage from '../../pages/SpeechTherapyPage';
 import {
   SESSION,
   TX,
@@ -12,7 +13,6 @@ import {
   leaveApp,
   planServer,
 } from '../../testSupport/checkoutKit';
-import SpeechTherapyPage from '../../pages/SpeechTherapyPage';
 
 import {
   render,
