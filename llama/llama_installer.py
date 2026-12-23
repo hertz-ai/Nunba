@@ -622,7 +622,7 @@ class LlamaInstaller:
             except Exception:
                 pass
 
-            # 3. Linux: lspci for an AMD or Intel-Arc display controller.
+            # 3. Linux: lspci for an AMD, NVIDIA (nvidia-smi absent) or Intel-Arc display controller.
             if "linux" in os_name:
                 try:
                     result = subprocess.run(
@@ -633,8 +633,9 @@ class LlamaInstaller:
                             up = line.upper()
                             if not ('VGA' in up or 'DISPLAY' in up or '3D' in up):
                                 continue
-                            if any(x in up for x in ('AMD', 'ATI', 'RADEON')):
-                                logger.debug("AMD GPU detected (lspci) → vulkan")
+                            # Whole words: "ATI" is inside "compATIble" and "CorporATIon".
+                            if re.search(r'\b(AMD|ATI|RADEON|NVIDIA)\b', up):
+                                logger.debug("AMD or NVIDIA GPU detected (lspci) → vulkan")
                                 return "vulkan"
                             # Intel DISCRETE (Arc/DG2); weak iGPUs stay on CPU.
                             if 'INTEL' in up and any(x in up for x in ('ARC', 'DG2', 'BATTLEMAGE')):

@@ -104,9 +104,15 @@ class TestItDoesNotInventFailures:
 
 class TestServingModelFileReadsTheServerNotTheConfig:
     """The config records what was REQUESTED; these two drift apart the
-    moment an adopt happens, which is the case being detected."""
+    moment an adopt happens, which is the case being detected.
 
-    def _cfg_with_response(self, payload, status=200):
+    The stand-ins go in through monkeypatch, so they leave with the test.
+    Set by plain assignment, they stayed in llama_config for the rest of the
+    run, and test_the_main_model_keeps_its_choice.py, next in name order,
+    met an object with no requests.exceptions (CI run 49476923377, red on
+    ubuntu, windows and macOS)."""
+
+    def _cfg_with_response(self, monkeypatch, payload, status=200):
         import llama.llama_config as lc
 
         c = LlamaConfig.__new__(LlamaConfig)
@@ -118,18 +124,33 @@ class TestServingModelFileReadsTheServerNotTheConfig:
             def json(self):
                 return payload
 
-        lc.requests = type('R', (), {'get': staticmethod(
-            lambda *a, **k: _Resp())})()
-        lc._find_live_llama_port = lambda force=False: 8080
+        monkeypatch.setattr(lc, 'requests', type('R', (), {'get': staticmethod(
+            lambda *a, **k: _Resp())})())
+        monkeypatch.setattr(lc, '_find_live_llama_port', lambda force=False: 8080)
         return c
 
-    def test_it_reads_the_openai_shape(self):
+    def test_the_stand_ins_leave_with_the_test(self):
+        """After the test, llama_config has its own requests and port
+        finder back, for every test that runs after this file."""
+        import requests
+
+        import llama.llama_config as lc
+        finder = lc._find_live_llama_port
+        with pytest.MonkeyPatch.context() as mp:
+            self._cfg_with_response(mp, {'data': []})
+            assert lc.requests is not requests
+        assert lc.requests is requests
+        assert lc._find_live_llama_port is finder
+
+    def test_it_reads_the_openai_shape(self, monkeypatch):
         c = self._cfg_with_response(
+            monkeypatch,
             {'data': [{'id': 'C:\\\\models\\\\Qwen3.5-4B-UD-Q4_K_XL.gguf'}]})
         assert c.serving_model_file() == 'Qwen3.5-4B-UD-Q4_K_XL.gguf'
 
-    def test_it_reads_the_llama_server_shape(self):
+    def test_it_reads_the_llama_server_shape(self, monkeypatch):
         c = self._cfg_with_response(
+            monkeypatch,
             {'models': [{'name': '/opt/models/Tiel-35B-Q4_K_XL.gguf'}]})
         assert c.serving_model_file() == 'Tiel-35B-Q4_K_XL.gguf'
 
@@ -146,14 +167,15 @@ class TestServingModelFileReadsTheServerNotTheConfig:
 
         import llama.llama_config as lc
         c = self._cfg_with_response(
+            monkeypatch,
             {'data': [{'id': 'C:\\models\\Qwen3.5-4B-UD-Q4_K_XL.gguf'}]})
         monkeypatch.setattr(lc, 'os', types.SimpleNamespace(path=posixpath))
         assert c.serving_model_file(8080) == 'Qwen3.5-4B-UD-Q4_K_XL.gguf'
 
-    def test_a_non_200_is_unknown_not_a_mismatch(self):
-        c = self._cfg_with_response({}, status=503)
+    def test_a_non_200_is_unknown_not_a_mismatch(self, monkeypatch):
+        c = self._cfg_with_response(monkeypatch, {}, status=503)
         assert c.serving_model_file() is None
 
-    def test_an_empty_body_is_unknown(self):
-        c = self._cfg_with_response({'data': []})
+    def test_an_empty_body_is_unknown(self, monkeypatch):
+        c = self._cfg_with_response(monkeypatch, {'data': []})
         assert c.serving_model_file() is None

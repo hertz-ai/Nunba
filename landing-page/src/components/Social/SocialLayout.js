@@ -42,6 +42,7 @@ import HiveIcon from '@mui/icons-material/Hive';
 import HomeIcon from '@mui/icons-material/Home';
 import InboxIcon from '@mui/icons-material/Inbox';
 import MemoryIcon from '@mui/icons-material/Memory';
+import LogoutIcon from '@mui/icons-material/Logout';
 import MenuIcon from '@mui/icons-material/Menu';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import NewspaperIcon from '@mui/icons-material/Newspaper';
@@ -364,8 +365,14 @@ export default function SocialLayout({children}) {
   const navigate = useNavigate();
   const location = useLocation();
   const theme = useTheme();
-  const {currentUser, unreadCount, accessTier, resonance, isAuthenticated} =
-    useSocial();
+  const {
+    currentUser,
+    unreadCount,
+    accessTier,
+    resonance,
+    isAuthenticated,
+    logout,
+  } = useSocial();
   const {canWrite} = useRoleAccess();
   const {isVisitorTheme, visitorUser, clearVisitorTheme} = useNunbaTheme();
   usePageObserver(); // Track page dwell time for agent self-critique
@@ -397,7 +404,12 @@ export default function SocialLayout({children}) {
   }, []);
 
   const userLevel = levelOf(accessTier, isAuthenticated);
-  const badge = ROLE_BADGE[accessTier];
+  // The badge follows the level, so a signed-in role that is no tier (the
+  // Hevolve account's "student") shows MEMBER like the menu treats it.
+  const badge =
+    ROLE_BADGE[
+      Object.keys(ROLE_LEVELS).find((tier) => ROLE_LEVELS[tier] === userLevel)
+    ];
 
   const getBottomNavValue = () => {
     const path = location.pathname;
@@ -840,6 +852,21 @@ export default function SocialLayout({children}) {
                 @{currentUser.username}
               </Typography>
             </Box>
+            {accessTier !== 'guest' && (
+              <IconButton
+                aria-label="Sign out"
+                title="Sign out"
+                size="small"
+                sx={{color: theme.palette.text.secondary}}
+                onClick={(event) => {
+                  event.stopPropagation(); // the card itself opens the profile
+                  logout();
+                  navigate('/');
+                }}
+              >
+                <LogoutIcon fontSize="small" />
+              </IconButton>
+            )}
           </Box>
         </Box>
       )}

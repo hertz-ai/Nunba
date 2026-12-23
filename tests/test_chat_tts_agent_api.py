@@ -99,6 +99,18 @@ class TestPromptsAPI:
 # 3. TTS Endpoints
 # ==========================================================================
 class TestTTSAPI:
+    @pytest.fixture(autouse=True)
+    def _no_voice_speaks(self, monkeypatch):
+        """The routes answer; no voice speaks.  Left real, synthesize_text
+        walked the fallback ladder, which on macOS CI started real
+        cosyvoice, mms_tts and chatterbox workers (/tts/synthesize, and
+        /api/social/tts/quick on its kids-tts-quick thread, run 49783954113),
+        and their self-heal pip-installed torch into the runner's
+        ~/.nunba/site-packages."""
+        import routes.chatbot_routes as cr
+        monkeypatch.setattr(cr, 'synthesize_text', lambda *a, **k: None,
+                            raising=False)
+
     def test_tts_status(self, client):
         resp = client.get('/tts/status')
         assert resp.status_code in (200, 500, 503)
