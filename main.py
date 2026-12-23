@@ -3267,7 +3267,8 @@ def _gguf_install_files(repo_files, requested_file: str = '',
         # round trip per token.
         if gguf_fits_gpu(free_vram, free_ram,
                          gpu_available=bool(compute_state.get('gpu_available')),
-                         moe=is_moe, whole_need_gb=vram):
+                         moe=is_moe, whole_need_gb=vram,
+                         unified_memory=bool(compute_state.get('unified_memory'))):
             return True
         # GGUF is CPU-capable.  A GPU improves placement and throughput, but a
         # machine with sufficient system RAM must not be rejected merely
