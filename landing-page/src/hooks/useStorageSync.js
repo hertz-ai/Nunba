@@ -379,8 +379,12 @@ export default function useStorageSync() {
         // rationale at top of file).
         const cloudSignin = values.access_token
             && !isGuestJwt(values.access_token);
-        // A stray guest window takes only the desktop's cloud login.
-        if (stray && !cloudSignin) return;
+        // A stray guest window takes only the desktop's cloud login, and
+        // the HART identity: without the seal it is named all over again.
+        if (stray && !cloudSignin) {
+          applyHartIdentity(values);
+          return;
+        }
         if (cloudSignin) {
           // CLOUD-AUTH hydration — values from a real OTP cloud
           // signin.  Mirror setAuthFromOtp's post-OTP keyset so
@@ -433,6 +437,9 @@ export default function useStorageSync() {
             detail: {hydrated_keys: Object.keys(values).filter((k) => values[k])},
           }));
         } catch (_e) { /* same-origin, never throws */ }
+      } else {
+        // No account on file: the HART identity may still be.
+        applyHartIdentity(values);
       }
     })();
     return () => {

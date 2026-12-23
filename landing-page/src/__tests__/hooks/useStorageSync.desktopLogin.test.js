@@ -115,4 +115,34 @@ describe('a stray guest token outside guest mode takes the desktop login', () =>
     expect(localStorage.getItem('access_token')).toBe(GUEST_JWT);
     expect(localStorage.getItem('user_id')).toBeNull();
   });
+
+  // Review of 22 Dec: a stray window with no seal of its own was sent through
+  // the naming ceremony again, though the desktop holds the seal.
+  const HART = {hart_sealed: 'true', hart_name: 'Asha', hart_emoji: '*', hart_language: 'en'};
+
+  it.each([
+    ['only a guest login on file', {access_token: GUEST_JWT, user_id: '10202', ...HART}],
+    ['no login token on file', {user_id: '10202', ...HART}],
+    ['no account on file', {...HART}],
+  ])('takes the HART identity with %s, and keeps its own token', async (_n, onFile) => {
+    localStorage.setItem('access_token', GUEST_JWT);
+    mockStorageReturning(onFile);
+    jest.useFakeTimers();
+    try {
+      renderHook(() => useStorageSync());
+      // Past the hydrate's own back-off for a null login (500 ms to 4 s).
+      for (let i = 0; i < 100; i += 1) {
+        jest.advanceTimersByTime(100);
+        for (let j = 0; j < 10; j += 1) await Promise.resolve();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(localStorage.getItem('hart_sealed')).toBe('true');
+    expect(localStorage.getItem('hart_name')).toBe('Asha');
+    expect(localStorage.getItem('access_token')).toBe(GUEST_JWT);
+    expect(localStorage.getItem('user_id')).toBeNull();
+    expect(localStorage.getItem('guest_mode')).toBeNull();
+  });
 });
