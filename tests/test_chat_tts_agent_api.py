@@ -14,6 +14,13 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from tests.conftest import BOOTSTRAP_WAIT_S  # noqa: E402
+
+# The client fixture waits up to BOOTSTRAP_WAIT_S for HARTOS's routes, inside
+# the first test's setup; pytest.ini's 60 s (thread method) would end the whole
+# run first.  A minute on top for the test itself.
+pytestmark = pytest.mark.timeout(BOOTSTRAP_WAIT_S + 60)
+
 
 @pytest.fixture(scope='module')
 def client():
