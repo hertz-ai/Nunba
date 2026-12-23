@@ -42,9 +42,9 @@ global.EventSource = FakeEventSource;
 
 // Required AFTER the fake EventSource exists and WITHOUT resetModules: the
 // hook and the testing library must share one React instance.
-const {default: realtimeService} = require('../../services/realtimeService');
 const {default: useComputerActivity, ACTIVITY_LINGER_MS} =
   require('../../hooks/useComputerActivity');
+const {default: realtimeService} = require('../../services/realtimeService');
 
 function frame(task, msgId, phase, runDone) {
   // on_notification: {'user_id', 'msg_id', **payload}; the payload is

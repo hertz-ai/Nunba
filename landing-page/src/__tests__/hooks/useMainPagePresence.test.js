@@ -9,9 +9,10 @@
  * The real hook; only its inputs are replaced: the main window's js_api
  * (window.pywebview.api), document.hasFocus and document.visibilityState.
  */
+import useMainPagePresence, {mainPageInFront} from '../../hooks/useMainPagePresence';
+
 import {act, renderHook} from '@testing-library/react';
 
-import useMainPagePresence, {mainPageInFront} from '../../hooks/useMainPagePresence';
 
 let focused;
 let visibility;

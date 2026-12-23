@@ -23,12 +23,13 @@
  * OPEN_MIC_DEMOPAGE=<path> runs the same tests against another copy of
  * Demopage.js (a mutant) to show they fail there.
  */
-const fs = require('fs');
-const path = require('path');
-
 const {
   openSttLink, sttConfigMessage, micOf, micTurnText, MIC_STOPPED_CUE, STT_RECONNECT_DELAYS_MS,
 } = require('../../hooks/useSpeechRecognition');
+
+const fs = require('fs');
+const path = require('path');
+
 
 const PAGE = process.env.OPEN_MIC_DEMOPAGE
   || path.join(__dirname, '..', '..', 'pages', 'Demopage.js');

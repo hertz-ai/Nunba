@@ -454,6 +454,7 @@ def _through_audio_cpp(rig, monkeypatch, *backends, build=None, on_disk=None):
     folder the server and the GGUF are written into and named from by their
     full paths, so audio_cpp.installed_stamp can stamp them."""
     from integrations.service_tools import kokoro_tool
+
     from tts import audio_cpp
     names = {'AUDIOCPP_SERVER': 'audiocpp_server.exe'}
     if on_disk is not None:
@@ -615,6 +616,7 @@ def test_a_running_worker_keeps_its_place_whatever_the_room_now(rig, monkeypatch
 
 def _spec_with(monkeypatch, engine, **fields):
     import dataclasses
+
     from integrations.channels.media.tts_router import ENGINE_REGISTRY
     monkeypatch.setitem(ENGINE_REGISTRY, engine,
                         dataclasses.replace(ENGINE_REGISTRY[engine], **fields))

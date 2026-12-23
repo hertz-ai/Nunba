@@ -19,13 +19,14 @@
  *
  * DEMOPAGE=<path> runs the same tests against another copy of Demopage.js.
  */
+import { apiCache } from '../../services/apiCache';
+import { chatApi } from '../../services/socialApi';
 import { mergeRestoredMessages } from '../mergeRestoredMessages';
 import { normalizeRestoredMessages } from '../normalizeRestoredMessages';
 import { ASKED_WITHOUT_LOCAL_AI, forgetServerHistory, holdsAgentChat, isLlmAnswerCard, isSetupCard, restoreServerHistory, SERVER_HISTORY_LIMIT, settleLlmSetupCards } from '../serverChatHistory';
-import { apiCache } from '../../services/apiCache';
-import { chatApi } from '../../services/socialApi';
 
 import axios from 'axios';
+
 import fs from 'fs';
 import path from 'path';
 
