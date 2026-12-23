@@ -204,7 +204,11 @@ def _bounded_avatar(path, name):
         return path, name
     if not small or len(small) > MAX_BODY_BYTES:
         return path, name
-    bounded_name = f"{Path(name).stem}{'.png' if small[:8] == b'\x89PNG\r\n\x1a\n' else '.jpg'}"
+    # The PNG signature stays outside the f-string: a backslash inside an
+    # f-string expression parses only on Python 3.12+, and on 3.11 this whole
+    # module failed to import (upload routes silently not registered).
+    ext = '.png' if small[:8] == b'\x89PNG\r\n\x1a\n' else '.jpg'
+    bounded_name = f"{Path(name).stem}{ext}"
     bounded = path.with_name(bounded_name)
     bounded.write_bytes(small)
     if bounded != path:

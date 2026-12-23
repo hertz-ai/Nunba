@@ -24,6 +24,7 @@ CANNOT_BUILD = ("venv install failed: pip install 'melotts' failed after 1 attem
 @pytest.fixture
 def catalog(tmp_path, monkeypatch):
     from integrations.service_tools import model_catalog as mc
+
     import models.catalog as catalog_module
 
     monkeypatch.setattr(mc, '_BUILD', ['build-A'])

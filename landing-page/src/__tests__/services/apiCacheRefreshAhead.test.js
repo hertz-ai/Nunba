@@ -12,10 +12,11 @@
  *
  * /prompts has a 60 s TTL: fresh to 45 s, served and renewed to 60 s, gone after.
  */
-import axios from 'axios';
 
 import {apiCache} from '../../services/apiCache';
 import {createApiClient} from '../../services/axiosFactory';
+
+import axios from 'axios';
 
 jest.mock('axios', () =>
   jest.requireActual('../../testSupport/axiosWire').wireAxios()

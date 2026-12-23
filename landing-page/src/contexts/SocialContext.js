@@ -1,4 +1,5 @@
 import useAuthSession, {
+  clearAuth,
   readAuthSession,
   setGuestIdentity,
   setAccessToken,
@@ -267,24 +268,32 @@ export function SocialProvider({children}) {
     } else {
       setLoading(false);
     }
+    // A change of signed-in account is followed by the #254 effect below.
   }, [fetchProfile, fetchResonance, fetchOnboarding, fetchUnread]);
 
   // #254: the profile above is asked once, when the app opens, so a sign-in
   // or a second sign-in on the chat page (no reload) left the Feed naming the
   // account of that moment while the chat named the new one (owner 10 Dec).
-  // When the session's signed-in cloud account changes, ask again.
+  // When the session's signed-in cloud account changes, ask again: the
+  // profile and what belongs to it (resonance, onboarding, unread count),
+  // as the setup above does at open.  A guest's own refresh is not an
+  // account change and reloads nothing (#50).
   const _cloudAccount = _authSession.status === 'cloud'
     ? String(_authSession.identity.user_id) : '';
   const _profileAskedFor = useRef(_cloudAccount);
   useEffect(() => {
     if (_profileAskedFor.current === _cloudAccount) return;
     _profileAskedFor.current = _cloudAccount; // '' after a sign-out
-    if (_cloudAccount) fetchProfile();
-  }, [_cloudAccount, fetchProfile]);
+    if (_cloudAccount) {
+      fetchProfile();
+      fetchResonance();
+      fetchOnboarding();
+      fetchUnread();
+    }
+  }, [_cloudAccount, fetchProfile, fetchResonance, fetchOnboarding, fetchUnread]);
 
   const logout = useCallback(() => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
+    clearAuth(); // the one logout: every auth key, plus the desktop's copy
     apiCache.clearAll(); // Flush user-scoped cache to prevent data bleed
     setCurrentUser(null);
     setResonance(null);
