@@ -215,3 +215,39 @@ def test_hide_answers_whether_the_ribbon_went_down(ribbon_routes, still_up, answ
 
     assert client.get('/indicator/hide').get_json() == answer
     assert calls == [(False, None)]
+
+
+# app.py's start-up thread for the ribbon (review of #86, 21 Dec): app.py's
+# own initialize_indicator, compiled from its source as above, with the
+# ribbon module, the delay and the thread stood in.
+
+@pytest.mark.parametrize('built', [True, False])
+def test_the_start_up_line_says_whether_the_ribbon_was_built(built, capsys):
+    from tests.test_desktop_owner_identity import _route_body
+    hidden = []
+
+    class _Thread:
+        def __init__(self, target, daemon=False):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    ns = _route_body('initialize_indicator')
+    ns.update(INDICATOR_AVAILABLE=True,
+              time=types.SimpleNamespace(sleep=lambda s: None),
+              threading=types.SimpleNamespace(Thread=_Thread),
+              indicator_module=types.SimpleNamespace(
+                  initialize_indicator=lambda port: built,
+                  toggle_indicator=lambda show, port: hidden.append(show)))
+
+    ns['initialize_indicator'](5000)
+
+    said = capsys.readouterr().out
+    if built:
+        assert hidden == [False]
+        assert 'LLM control indicator initialized and hidden' in said
+    else:
+        assert hidden == [], 'a ribbon that was not built was asked to hide'
+        assert 'not built' in said
+        assert 'initialized' not in said

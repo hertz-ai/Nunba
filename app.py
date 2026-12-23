@@ -4972,8 +4972,12 @@ def initialize_indicator(server_port=5000):
                 # Add a delay to ensure main window is created first
                 time.sleep(2)
 
-                # Initialize and then hide the indicator window
-                indicator_module.initialize_indicator(server_port)  # Pass the port
+                # Initialize and then hide the indicator window.  False: no
+                # ribbon was built (always on macOS; or its thread could not
+                # start).
+                if not indicator_module.initialize_indicator(server_port):
+                    print("LLM control indicator not built")
+                    return
                 # Make sure it's explicitly hidden
                 indicator_module.toggle_indicator(False, server_port)  # Pass port here too
                 print("LLM control indicator initialized and hidden")

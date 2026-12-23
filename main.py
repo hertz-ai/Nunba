@@ -5004,18 +5004,12 @@ def _sse_replay(user_id, since):
 # and runs its finally.  That converts a half-open connection into a
 # real close event, which is the one authority.
 #
-# Except where the write does NOT raise.  Under Hypercorn this WSGI stream
-# runs on the NUNBA_WORKER_THREADS executor (128) and a write to a closed
-# peer is swallowed, so a page that leaves keeps its thread for good.
-# Measured 2026-11-06: 10 streams opened and closed on a local server were
-# still registered 75 s later; CI shard 2 of 5fc11e2 climbed to 128 clients
-# and stayed there while every page load timed out.  So a stream also ENDS
-# itself after _SSE_STREAM_MAX_S.  That is still the stream's own lifecycle
-# (the same finally runs), not the old silent eviction: the client sees the
-# close, EventSource reconnects with ?since= and the replay window returns
-# what it missed (tests/test_sse_client_registry.py
-# TestAStreamEndsWithinItsMaxAge).
-_SSE_STREAM_MAX_S = 300
+# Under Hypercorn a write to a closed peer does not raise; HARTOS core.serve
+# (build_asgi_app, _ClientGone) reads the client's disconnect and raises on
+# the stream's next piece instead, so the same finally runs.  A stream is
+# never ended for its age: that only cut every healthy stream on a timer
+# (tests/test_sse_client_registry.py
+# test_a_stream_open_for_hours_still_delivers).
 
 
 def broadcast_sse_event(event_type, data, user_id=None):
@@ -5285,15 +5279,10 @@ def sse_event_stream():
             # replayed id, not past frames it never got.
             yield ("data: " + json.dumps({"type": "connected", "resume": head})
                    + "\n\n")
-            started = time.monotonic()
             while True:
                 # A frame was dropped on this full queue: end the stream so
                 # the client resumes from its last id via the replay window.
                 if client_queue in _sse_lagged:
-                    return
-                # Max age reached (see _SSE_STREAM_MAX_S): end, so a peer
-                # this server never saw leave gives its thread back.
-                if time.monotonic() - started >= _SSE_STREAM_MAX_S:
                     return
                 try:
                     msg = client_queue.get(timeout=30)
