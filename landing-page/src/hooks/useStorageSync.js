@@ -125,6 +125,43 @@ export async function restoreDesktopLogin(refused) {
   return true;
 }
 
+// The keyset of a cloud sign-in, as setAuthFromOtp writes it, so
+// readAuthSession resolves status='cloud' and the sidebar shows the email.
+// A cloud sign-in clears any guest identity and pending sentinels (same
+// mutual-exclusion contract as setAuthFromOtp).
+function writeCloudLogin(values) {
+  localStorage.setItem('access_token', values.access_token);
+  const enc_user = encrypt(String(values.user_id));
+  if (enc_user) localStorage.setItem('user_id', enc_user);
+  if (values.email) {
+    const enc_email = encrypt(String(values.email));
+    if (enc_email) localStorage.setItem('email_address', enc_email);
+  }
+  ['guest_mode', 'guest_user_id', 'guest_name',
+   'guest_name_verified', 'pending_cloud_user_id',
+   'pending_cloud_email'].forEach((k) => localStorage.removeItem(k));
+}
+
+/**
+ * A guest token outside guest mode, with no cloud user_id beside it, is no
+ * session: readAuthSession resolves neither 'cloud' nor 'guest' ("Please
+ * login to talk to agent.").  Live 18 Dec: the packaged app's own WebKit
+ * store got a guest token on its first launch (15 Dec) but never guest_mode
+ * or the cloud user_id, while user_data.json held the desktop's sign-in
+ * (17350).  The token alone kept the hydrate below from ever running, and
+ * set_storage refuses the window's guest token over the login on file
+ * (6f7c787b), so neither side healed.  Such a window goes through the same
+ * hydrate as an empty one, and takes only a cloud login from it (owner
+ * 13 Dec: the desktop's login stays); with none on file it is left alone.
+ * Returns the stray token, or null.
+ */
+function strayGuestToken() {
+  const tok = localStorage.getItem('access_token');
+  if (!isGuestJwt(tok) || localStorage.getItem('guest_mode') === 'true'
+      || localStorage.getItem('user_id')) return null;
+  return tok;
+}
+
 function setIfTruthy(key, value) {
   if (value) localStorage.setItem(key, String(value));
 }
@@ -202,7 +239,8 @@ function applyHartIdentity(values) {
 
 export default function useStorageSync() {
   useEffect(() => {
-    if (localStorage.getItem('access_token')) {
+    const stray = strayGuestToken();
+    if (localStorage.getItem('access_token') && !stray) {
       // Already authenticated in-page — don't clobber the cloud
       // signin keyset.  But TWO holes still need filling:
       //
@@ -317,8 +355,10 @@ export default function useStorageSync() {
       }
 
       // Re-check after await to avoid races with an in-page signin
-      // completing mid-fetch.
-      if (localStorage.getItem('access_token')) {
+      // completing mid-fetch (a stray guest token still in place, and
+      // still stray, does not count as one).
+      if (localStorage.getItem('access_token')
+          && !(stray && strayGuestToken() === stray)) {
         applyHartIdentity(values);
         return;
       }
@@ -339,24 +379,18 @@ export default function useStorageSync() {
         // rationale at top of file).
         const cloudSignin = values.access_token
             && !isGuestJwt(values.access_token);
+        // A stray guest window takes only the desktop's cloud login, and
+        // the HART identity: without the seal it is named all over again.
+        if (stray && !cloudSignin) {
+          applyHartIdentity(values);
+          return;
+        }
         if (cloudSignin) {
           // CLOUD-AUTH hydration — values from a real OTP cloud
           // signin.  Mirror setAuthFromOtp's post-OTP keyset so
           // readAuthSession matches and the sidebar resolves the
           // email instead of falling to 'Account'.
-          localStorage.setItem('access_token', values.access_token);
-          const enc_user = encrypt(String(values.user_id));
-          if (enc_user) localStorage.setItem('user_id', enc_user);
-          if (values.email) {
-            const enc_email = encrypt(String(values.email));
-            if (enc_email) localStorage.setItem('email_address', enc_email);
-          }
-          // Cloud signin clears any prior guest identity + pending
-          // sentinels — same mutual-exclusion contract as
-          // setAuthFromOtp:349-351.
-          ['guest_mode', 'guest_user_id', 'guest_name',
-           'guest_name_verified', 'pending_cloud_user_id',
-           'pending_cloud_email'].forEach((k) => localStorage.removeItem(k));
+          writeCloudLogin(values);
         } else {
           // GUEST hydration OR partial-cloud-state (user_id known
           // but no access_token).  Write the guest keyset so
@@ -403,6 +437,9 @@ export default function useStorageSync() {
             detail: {hydrated_keys: Object.keys(values).filter((k) => values[k])},
           }));
         } catch (_e) { /* same-origin, never throws */ }
+      } else {
+        // No account on file: the HART identity may still be.
+        applyHartIdentity(values);
       }
     })();
     return () => {
