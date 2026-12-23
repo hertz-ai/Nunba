@@ -1,3 +1,4 @@
+jest.mock('../../utils/deviceId', () => ({getStableDeviceId: jest.fn().mockResolvedValue('test-device')}));
 /**
  * SocialContext.test.js — Unit tests for the SocialContext provider.
  *
@@ -670,5 +671,59 @@ describe('SocialContext - a cloud account is never shown as the guest', () => {
     expect(username()).toBe('User');
     expect(screen.getByTestId('isGuest').textContent).toBe('true');
     expect(guestRegisterCalls()).toHaveLength(0);
+  });
+});
+
+
+describe('SocialContext - the signed-in person changes', () => {
+  // A sign-in in this tab writes the keys and fires nunba:auth_changed
+  // (setAuthFromOtp); Social must load that person without a reload.
+  const asked = (path) =>
+    mockAxiosInstance.get.mock.calls.filter(([url]) => url === path).length;
+  const askedForProfile = () => asked('/auth/me');
+
+  function signInAs(userId) {
+    act(() => {
+      localStorage.setItem('access_token', `token-${userId}`);
+      localStorage.setItem('user_id', `ENC:${userId}`);
+      window.dispatchEvent(new Event('nunba:auth_changed'));
+    });
+  }
+
+  it('loads the profile when a person signs in after the page opened', async () => {
+    renderProvider();
+    await waitFor(() => {
+      expect(screen.getByTestId('loading').textContent).toBe('false');
+    });
+    expect(askedForProfile()).toBe(0);
+
+    signInAs('c1');
+
+    await waitFor(() => {
+      expect(askedForProfile()).toBe(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('username').textContent).toBe('testuser');
+    });
+  });
+
+  it('loads the profile again when another account signs in', async () => {
+    localStorage.setItem('access_token', 'token-c1');
+    localStorage.setItem('user_id', 'ENC:c1');
+    renderProvider();
+    await waitFor(() => {
+      expect(askedForProfile()).toBe(1);
+    });
+
+    signInAs('c2');
+
+    await waitFor(() => {
+      expect(askedForProfile()).toBe(2);
+    });
+    // What belongs to the account is loaded for the new one too, once.
+    await waitFor(() => {
+      expect(asked('/resonance/wallet')).toBe(2);
+    });
+    expect(asked('/onboarding/progress')).toBe(2);
   });
 });

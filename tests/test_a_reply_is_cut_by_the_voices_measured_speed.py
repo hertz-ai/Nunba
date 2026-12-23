@@ -106,13 +106,6 @@ class _Loaded:
         self.spoke_on = device
 
 
-@pytest.fixture(autouse=True)
-def _fresh_handshakes():
-    tts_handshake.invalidate()
-    yield
-    tts_handshake.invalidate()
-
-
 def _set_up(monkeypatch, voice, device, costs):
     """Run setup's verify for ``voice`` in each language of ``costs``
     ({lang: dict(per_call_s, per_char_s, audio_per_char_s)}), with a voice

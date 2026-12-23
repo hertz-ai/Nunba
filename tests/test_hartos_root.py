@@ -108,7 +108,6 @@ _NOT_MOVED = frozenset({
     'test_setup_freeze_root_module_source.py',
     'test_spawn_records_residency.py',
     'test_switch_model_reports_the_truth.py',
-    'test_torch_install_is_per_engine.py',
     'test_weight_file_complete_is_hartos_rule.py',
     'harness/conftest.py',
     'harness/test_family_e_chat_roundtrip.py',
