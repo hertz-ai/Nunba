@@ -1,6 +1,6 @@
 import {renderWithProviders} from '../../testHelpers';
 
-import {screen, within} from '@testing-library/react';
+import {fireEvent, screen, within} from '@testing-library/react';
 import React from 'react';
 
 /* The manual mock at services/__mocks__/socialApi.js, picked up with no
@@ -256,8 +256,70 @@ describe('SocialLayout navigation', () => {
     );
   });
 
+  describe('the role badge follows the access level', () => {
+    function renderSignedInAs(role) {
+      return renderWithProviders(
+        <SocialLayout>
+          <div>Body</div>
+        </SocialLayout>,
+        {
+          socialContextValue: {
+            accessTier: role,
+            isAuthenticated: true,
+            currentUser: {id: 'u1', role},
+            resonance: {level: 0},
+          },
+        }
+      );
+    }
+
+    /* 2026-11-17 live check: a desktop owner signed in with a Hevolve
+     * account whose role is "student" saw every member item but no badge. */
+    it('shows MEMBER for a signed-in role that is no access tier', () => {
+      renderSignedInAs('student');
+      expect(nav().getByText('MEMBER')).toBeInTheDocument();
+    });
+
+    it('keeps the tier badge for a real tier', () => {
+      renderSignedInAs('regional');
+      expect(nav().getByText('REGIONAL')).toBeInTheDocument();
+    });
+
+    it('shows no badge to an anonymous visitor', () => {
+      renderAs('anonymous');
+      for (const label of ['MEMBER', 'GUEST', 'REGIONAL', 'CENTRAL']) {
+        expect(screen.queryByText(label)).toBeNull();
+      }
+    });
+  });
+
   it('renders its children', () => {
     renderAs('central');
     expect(screen.getByTestId('page-body')).toBeInTheDocument();
+  });
+});
+
+describe('SocialLayout sign out', () => {
+  const user = {id: '17350', username: 'account_17350', display_name: 'Monisha'};
+
+  function renderSignedIn(accessTier, logout = jest.fn()) {
+    renderWithProviders(
+      <SocialLayout>
+        <div data-testid="page-body">Body</div>
+      </SocialLayout>,
+      {socialContextValue: {accessTier, currentUser: user, resonance: {level: 0}, logout}}
+    );
+    return logout;
+  }
+
+  it('a signed-in member can sign out from Social', () => {
+    const logout = renderSignedIn('flat');
+    fireEvent.click(screen.getAllByRole('button', {name: 'Sign out'})[0]);
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('a guest is not offered a sign out', () => {
+    renderSignedIn('guest');
+    expect(screen.queryByRole('button', {name: 'Sign out'})).toBeNull();
   });
 });

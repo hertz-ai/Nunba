@@ -120,6 +120,16 @@ function statusBreakdown(tasks) {
   return counts;
 }
 
+// A prompt group, session or flow holds live work when one of its tasks
+// is IN_PROGRESS or BLOCKED (any letter case).  The three default-expand
+// effects in TaskLedgerPage all open on this one rule.
+function hasLiveWork(node) {
+  return node.tasks.some((t) => {
+    const s = (t.status || '').toUpperCase();
+    return s === 'IN_PROGRESS' || s === 'BLOCKED';
+  });
+}
+
 
 function GroupHeaderRow({ group, expanded, onToggle, highlightId }) {
   const counts = statusBreakdown(group.tasks);
@@ -634,12 +644,7 @@ export default function TaskLedgerPage() {
     setExpandedGroups((prev) => {
       const next = {...prev};
       for (const g of groups) {
-        if (next[g.key] === undefined) {
-          next[g.key] = g.tasks.some(t => {
-            const s = (t.status || '').toUpperCase();
-            return s === 'IN_PROGRESS' || s === 'BLOCKED';
-          });
-        }
+        if (next[g.key] === undefined) next[g.key] = hasLiveWork(g);
       }
       return next;
     });
@@ -698,17 +703,22 @@ export default function TaskLedgerPage() {
   // time they appear (mirrors the prompt-level auto-expand at the
   // useEffect above).  Idempotent on re-render: only sets the key if
   // it's currently undefined.
+  //
+  // Both flow lists: the four-level view renders each session's flows
+  // (key `<prompt>__<session>__<flow>`), the three-level one the
+  // prompt-level list (key `<prompt>__<flow>`).  Walking only the
+  // prompt-level list left every rendered flow shut once the session
+  // layer existed (src/__tests__/components/Admin/TaskLedgerAutoExpand.test.js).
   useEffect(() => {
     setExpandedFlows((prev) => {
       const next = {...prev};
       for (const g of groups) {
-        for (const f of (g.flowList || [])) {
-          if (next[f.key] === undefined) {
-            next[f.key] = f.tasks.some(t => {
-              const s = (t.status || '').toUpperCase();
-              return s === 'IN_PROGRESS' || s === 'BLOCKED';
-            });
-          }
+        const flows = [
+          ...(g.flowList || []),
+          ...(g.sessionList || []).flatMap((s) => s.flowList || []),
+        ];
+        for (const f of flows) {
+          if (next[f.key] === undefined) next[f.key] = hasLiveWork(f);
         }
       }
       return next;
@@ -724,12 +734,7 @@ export default function TaskLedgerPage() {
       const next = {...prev};
       for (const g of groups) {
         for (const s of (g.sessionList || [])) {
-          if (next[s.key] === undefined) {
-            next[s.key] = s.tasks.some(t => {
-              const st = (t.status || '').toUpperCase();
-              return st === 'IN_PROGRESS' || st === 'BLOCKED';
-            });
-          }
+          if (next[s.key] === undefined) next[s.key] = hasLiveWork(s);
         }
       }
       return next;

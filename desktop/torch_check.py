@@ -88,7 +88,7 @@ def remember_pass(mark: str | None) -> None:
     """The caller's own import of the torch ``mark`` names has returned."""
     if not mark:
         return
-    from core.file_cache import atomic_bytes_write   # loaded by app.py:873 already
+    from core.file_cache import atomic_bytes_write  # loaded by app.py:873 already
     path = _pass_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_bytes_write(str(path), mark.encode('utf-8'))
