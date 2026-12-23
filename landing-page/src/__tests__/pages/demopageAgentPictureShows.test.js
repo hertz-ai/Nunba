@@ -15,16 +15,18 @@
  * Demopage cannot be mounted here: its push handler, its four /chat reply branches, its agent
  * switch and its media column are cut out of its source and run as written.  A name the test does not give is a stub.
  */
-import React from 'react';
-import fs from 'fs';
-import path from 'path';
-import {transformSync} from '@babel/core';
-import {render, screen, cleanup} from '@testing-library/react';
-
 import * as chatBubble from '../../constants/chatBubble';
+import PdfViewer from '../../pages/chat/PdfViewer';
 import {agentKey} from '../../utils/agentMediaMode';
 import {matchAgentBySlug, agentPath} from '../../utils/agentSlug';
-import PdfViewer from '../../pages/chat/PdfViewer';
+
+import {transformSync} from '@babel/core';
+import {render, screen, cleanup} from '@testing-library/react';
+import React from 'react';
+
+import fs from 'fs';
+import path from 'path';
+
 
 jest.mock('react-pdf', () => ({Document: () => null, Page: () => null}));
 
