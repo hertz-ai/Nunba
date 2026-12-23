@@ -72,10 +72,11 @@ def pick():
     orig = shutil.disk_usage
     shutil.disk_usage = lambda _p: _Unlimited()
 
-    def _call(vram, ram, moe=False, requested=''):
+    def _call(vram, ram, moe=False, requested='', unified=False):
         return real(MANIFEST, requested, SIZES,
                     {'gpu_available': vram > 0, 'vram_free_gb': vram,
-                     'ram_free_gb': ram}, is_moe=moe)
+                     'ram_free_gb': ram, 'unified_memory': unified},
+                    is_moe=moe)
     yield _call
     shutil.disk_usage = orig
 
@@ -119,6 +120,15 @@ class TestItPrefersQualityThatFits:
         idx = [order.index(quant_of(pick(v, r, moe=True)))
                for v, r in budgets]
         assert idx == sorted(idx), idx
+
+
+class TestAMacsMemoryIsCountedOnce:
+    def test_the_one_pool_is_not_added_to_itself(self, pick):
+        """A Mac's free GPU memory IS its free RAM (HARTOS #178). With 21 GB
+        free, two separate pools of 21 GB hold the largest quant; one shared
+        pool must not be offered anything bigger than itself."""
+        assert QUANTS[quant_of(pick(21, 21, moe=True))] > 21
+        assert QUANTS[quant_of(pick(21, 21, moe=True, unified=True))] < 21
 
 
 class TestCombinedMemoryOnlyForAMixtureOfExperts:
