@@ -22,7 +22,13 @@ calls `_synth_speech_segment(text, seg['lang'], ...)` and triggers
 → `setup_progress` SSE → `SetupProgressCard` inline in chat.
 
 We assert ROUTING DECISION ONLY (which branch is taken) — running real
-synth pulls torch/CUDA which isn't available on CI.
+synth pulls torch/CUDA which isn't available on CI.  Neither branch speaks:
+the multilingual one is replaced, and so is the single-language one
+(_speak_with_active_engine).  Left real, it found no engine up and handed
+the line to the fallback ladder, which started real cosyvoice, mms_tts and
+chatterbox workers (6 for three tests, 111 s on a box with no GPU), and on
+macOS CI their self-heal pip-installed chatterbox-tts and torch 2.6.0 into
+the runner's ~/.nunba/site-packages.
 """
 from __future__ import annotations
 
@@ -49,6 +55,12 @@ def _make_stub_engine(active_lang='en'):
     eng._presynth = MagicMock(get=MagicMock(return_value=None))
     eng._pending_backend = None
     return eng
+
+
+def _single_language_path(eng):
+    """The single-language path's speaker, replaced: the line reaches it,
+    and no engine, ladder or worker is started."""
+    return patch.object(eng, '_speak_with_active_engine', return_value=None)
 
 
 def _patch_segment(monkeypatch, segments):
@@ -83,13 +95,11 @@ def test_pure_english_response_skips_multilingual_branch(monkeypatch):
         {'type': 'speech', 'lang': 'en', 'text': 'hello world'},
     ])
     with patch.object(eng, '_synthesize_multilingual') as m_multi, \
-         patch.object(eng, '_ensure_initialized'):
-        # Force the single-language path to bail early — we only care
-        # that _synthesize_multilingual was NOT called.
-        eng._backends = {}
-        eng._pending_backend = None
+         patch.object(eng, '_ensure_initialized'), \
+         _single_language_path(eng) as m_single:
         eng.synthesize('hello world', language='en')
     m_multi.assert_not_called()
+    m_single.assert_called_once()
 
 
 def test_pure_tamil_response_with_matching_language_skips_multilingual(monkeypatch):
@@ -100,11 +110,11 @@ def test_pure_tamil_response_with_matching_language_skips_multilingual(monkeypat
         {'type': 'speech', 'lang': 'ta', 'text': 'வணக்கம்'},
     ])
     with patch.object(eng, '_synthesize_multilingual') as m_multi, \
-         patch.object(eng, '_ensure_initialized'):
-        eng._backends = {}
-        eng._pending_backend = None
+         patch.object(eng, '_ensure_initialized'), \
+         _single_language_path(eng) as m_single:
         eng.synthesize('வணக்கம்', language='ta')
     m_multi.assert_not_called()
+    m_single.assert_called_once()
 
 
 def test_multi_lang_response_still_routes_through_multilingual(monkeypatch):
@@ -161,11 +171,11 @@ def test_segment_with_no_lang_falls_through_to_single_path(monkeypatch):
         {'type': 'speech', 'text': 'no lang here'},  # lang missing
     ])
     with patch.object(eng, '_synthesize_multilingual') as m_multi, \
-         patch.object(eng, '_ensure_initialized'):
-        eng._backends = {}
-        eng._pending_backend = None
+         patch.object(eng, '_ensure_initialized'), \
+         _single_language_path(eng) as m_single:
         eng.synthesize('no lang here', language='en')
     m_multi.assert_not_called()
+    m_single.assert_called_once()
 
 
 if __name__ == '__main__':

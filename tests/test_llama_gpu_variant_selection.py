@@ -148,6 +148,31 @@ def test_detect_backend_cuda_when_nvidia_smi_succeeds(monkeypatch):
     assert LlamaInstaller.detect_backend("linux") == "cuda"
 
 
+@pytest.mark.parametrize("card, backend", [
+    ("Intel Corporation UHD Graphics 620 (rev 07)", "none"),
+    ("Microsoft Corporation Hyper-V virtual VGA", "none"),
+    ("Red Hat, Inc. Virtio 1.0 GPU", "none"),
+    ("Intel Corporation DG2 [Arc A770]", "vulkan"),
+    ("Advanced Micro Devices, Inc. [AMD/ATI] Navi 23", "vulkan"),
+    ("ATI Technologies Inc Radeon HD 4350", "vulkan"),
+    ("NVIDIA Corporation GA104 [GeForce RTX 3070]", "vulkan"),
+])
+def test_detect_backend_reads_the_card_maker_not_a_word_that_contains_it(
+        monkeypatch, card, backend):
+    """"ATI" is inside "compATIble" and "CorporATIon": every Linux card read as AMD."""
+    import subprocess
+    from types import SimpleNamespace
+
+    def _run(cmd, **k):
+        if cmd[0] != "lspci":
+            raise FileNotFoundError(cmd[0])
+        return SimpleNamespace(
+            returncode=0, stdout=f"00:02.0 VGA compatible controller: {card}\n")
+
+    monkeypatch.setattr(subprocess, "run", _run)
+    assert LlamaInstaller.detect_backend("linux") == backend
+
+
 # ── The archive extractor — handles BOTH .zip (Windows) and .tar.gz (Linux/macOS) ──
 
 def test_extract_release_archive_zip_and_targz(tmp_path):

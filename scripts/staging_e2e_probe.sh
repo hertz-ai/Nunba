@@ -157,25 +157,93 @@ log "MCP bearer: $TOKEN_SRC"
 # So: establish WHICH app is answering before believing anything it says.
 # The old fixed `sleep 5` is replaced by a real readiness wait, which also
 # stops the suite racing a still-booting app in CI.
+#
+# The same wait then covers HARTOS's routes.  gpu_tier only says main.py's
+# app is serving.  The HARTOS routes probed below come later:
+# hartos.hartos_bootstrap.bootstrap() registers them from its own
+# `hartos-bootstrap` thread while the app already serves (init_social, then
+# social_bp with /api/social/auth/*, then the blueprint registry with
+# /api/hive/session/*).  Until then main.py's 404 handler answers each of
+# those paths with {"error": "API endpoint not found"}.
+#
+# Seen on PR #93's live-probe (run 46630052717, 2026-12-01): gpu_tier
+# answered at 10:51:49.04, and from 49.0 to 49.37 the social probe got no JWT
+# and both hive probes got that 404.  The thread dump taken at 49.22 shows
+# the bootstrap thread still inside init_social, migrating the social DB, a
+# step before social_bp and three before the hive routes.  The last bootstrap
+# line in the log, at 49.61, is still one of init_social's own blueprints;
+# when social_bp and the hive routes followed is not in the log.  The rerun
+# of the same commit passed all 15.
+#
+# So, once gpu_tier is in, keep waiting until each HARTOS route this suite
+# probes answers something other than 404.  The hive route is registered
+# after all of social_bp (login, register, me, feed), and its tasks route in
+# the same call as status.  Not 200/401: a route that is registered but wrong
+# is the probe's finding below, with its body, not a reason to wait.  A route
+# that never registers is not failed here either; after the wait its own
+# probe reports the 404.
+#
+# ONE loop, ONE budget, and the budget is wall time.  It used to be two loops
+# with READY_TIMEOUT each, both counting only their 3 s sleeps: with a server
+# that accepts but does not answer, every curl could add its full --max-time
+# on top (review of #95).  Now the loop stops on bash's own clock ($SECONDS),
+# and no sleep or curl in it runs past what is left of the budget (bar the
+# 1 s floor _ready_curl_s keeps).
 READY_TIMEOUT="${NUNBA_READY_TIMEOUT:-90}"
-log "Waiting up to ${READY_TIMEOUT}s for the real app (not the boot stub)..."
+HARTOS_ROUTES=(/api/social/auth/me /api/hive/session/status)
+log "Waiting up to ${READY_TIMEOUT}s for the real app (not the boot stub) and for HARTOS to register ${HARTOS_ROUTES[*]}..."
 
-_waited=0
+_ready_start=$SECONDS
+_ready_elapsed() { printf '%s' "$((SECONDS - _ready_start))"; }
+# --max-time for one curl: 10 s, or what is left of the budget if that is
+# less, and never 0 (curl reads --max-time 0 as no limit at all).
+_ready_curl_s() {
+    local left=$((READY_TIMEOUT - (SECONDS - _ready_start)))
+    if [[ "$left" -gt 10 ]]; then left=10; fi
+    if [[ "$left" -lt 1 ]]; then left=1; fi
+    printf '%s' "$left"
+}
+
 _health=''
-while [[ "$_waited" -lt "$READY_TIMEOUT" ]]; do
-    _health="$(curl -sS --max-time 10 "$BASE/backend/health" 2>/dev/null || echo '{}')"
-    # The stub sets loading:true and never emits gpu_tier; the real app does
-    # the reverse.  Require the POSITIVE signal, not merely the absence of the
-    # negative one — "no loading flag" is also true of an empty body.
-    if json_ok "$_health" 'isinstance(d.get("gpu_tier"), str)'; then
-        pass "readiness: real app answering (gpu_tier present) after ${_waited}s"
+_real=0
+_missing=("${HARTOS_ROUTES[@]}")
+while :; do
+    if [[ "$_real" -eq 0 ]]; then
+        _health="$(curl -sS --max-time "$(_ready_curl_s)" "$BASE/backend/health" 2>/dev/null || echo '{}')"
+        # The stub sets loading:true and never emits gpu_tier; the real app
+        # does the reverse.  Require the POSITIVE signal, not merely the
+        # absence of the negative one — "no loading flag" is also true of an
+        # empty body.
+        if json_ok "$_health" 'isinstance(d.get("gpu_tier"), str)'; then
+            _real=1
+            pass "readiness: real app answering (gpu_tier present) after $(_ready_elapsed)s"
+        fi
+    fi
+    if [[ "$_real" -eq 1 ]]; then
+        # A route that has answered once stays registered; ask only the rest.
+        _still=()
+        for _route in "${_missing[@]}"; do
+            _code="$(curl -s -o /dev/null --max-time "$(_ready_curl_s)" -w '%{http_code}' "$BASE$_route" 2>/dev/null || true)"
+            # 000 is curl's own code for no answer at all.
+            if [[ "$_code" == "404" || "$_code" == "000" || -z "$_code" ]]; then
+                _still+=("$_route")
+            fi
+        done
+        # ${a[@]+...}: an empty array under `set -u` is an error in bash < 4.4.
+        _missing=(${_still[@]+"${_still[@]}"})
+        if [[ "${#_missing[@]}" -eq 0 ]]; then
+            pass "readiness: HARTOS routes registered after $(_ready_elapsed)s"
+            break
+        fi
+    fi
+    _left=$((READY_TIMEOUT - (SECONDS - _ready_start)))
+    if [[ "$_left" -le 0 ]]; then
         break
     fi
-    sleep 3
-    _waited=$((_waited+3))
+    if [[ "$_left" -lt 3 ]]; then sleep "$_left"; else sleep 3; fi
 done
 
-if ! json_ok "$_health" 'isinstance(d.get("gpu_tier"), str)'; then
+if [[ "$_real" -eq 0 ]]; then
     fail "readiness: real app never took over within ${READY_TIMEOUT}s"
     printf '\033[31m[probe] /backend/health said: %s\033[0m\n' "$(printf '%s' "$_health" | head -c 300)"
     if json_ok "$_health" 'd.get("loading") is True'; then
@@ -193,6 +261,10 @@ if ! json_ok "$_health" 'isinstance(d.get("gpu_tier"), str)'; then
 STUB
     fi
     exit 2
+fi
+
+if [[ "${#_missing[@]}" -gt 0 ]]; then
+    log "still not registered after ${READY_TIMEOUT}s: ${_missing[*]} (probing anyway; their checks below report it)"
 fi
 
 # ---- 1. Flask base health ------------------------------------------------

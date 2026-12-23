@@ -61,6 +61,14 @@ const INVALIDATION_RULES = [
   {mutation: /\/users\/[^/]+\/follow/, invalidate: [/\/users/]},
   {mutation: /\/notifications/, invalidate: [/\/notifications/]},
   {mutation: /\/auth\//, invalidate: [/\/auth\/me/]},
+  // Grant / revoke / decline / reopen change what GET /consent lists; the
+  // Privacy cards re-read it right after the change (a blocked phone kept
+  // showing ALLOWED from the cache).
+  {mutation: /\/consent(\/(revoke|decline|reopen))?$/, invalidate: [/\/consent/]},
+  // DiscoverableTogglePanel re-reads its state right after a toggle; a cached
+  // read put the old state (e.g. "off" after turning it on) back on screen.
+  {mutation: /\/encounter\/discoverable/, invalidate: [/\/encounter\/discoverable/]},
+  {mutation: /\/encounter\/persona/, invalidate: [/\/encounter\/persona/]},
 ];
 
 // ── Public Cache TTL Rules ────────────────────────────────────────────
