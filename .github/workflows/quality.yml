@@ -152,10 +152,16 @@ jobs:
         # waitress, from requirements.txt the same way: app.py's start_flask
         # serves on it, and test_only_our_pages_read_the_desktop.py builds the
         # desktop with that function.
+        #
+        # pytz, waitress, pydantic, aiohttp and python-dotenv: with bs4 in,
+        # test_agent_pipeline_uat's `import hart_intelligence` got one module
+        # further and stopped on each of these in turn (25 errors, "No module
+        # named 'pytz'" first).  Walked to IMPORT_OK in a venv holding only
+        # this step's packages; these five were all it lacked.
         shell: bash
         run: |
           python -m pip install pytest pytest-html pytest-timeout pyyaml flask flask-cors requests PyJWT numpy==1.26.4
-          python -m pip install $(grep -E '^(pillow|sqlalchemy|cryptography|json-repair|huggingface_hub|opencv-python|beautifulsoup4|redis|soundfile|websockets|waitress)==' requirements.txt | sort -u)
+          python -m pip install $(grep -E '^(pillow|sqlalchemy|cryptography|json-repair|huggingface_hub|opencv-python|beautifulsoup4|redis|soundfile|websockets|pytz|waitress|pydantic|aiohttp|python-dotenv)==' requirements.txt | sort -u)
           python -m pip install $(grep -E '^psutil==' requirements-lock.txt)
 
       # Install HARTOS (hart-backend) so `from core.*` / `from
@@ -351,11 +357,26 @@ jobs:
 
       # ── Backend: Flask + HARTOS (from source) ──
       - name: Install Python dependencies
+        # No pip cache: every wheel was also kept in ~/.cache/pip, a second
+        # copy on a disk that is already tight (see the CPU torch note).
+        env:
+          PIP_NO_CACHE_DIR: '1'
         run: |
           pip install --upgrade pip
           # Fail on pip errors (pipefail) + show enough lines to see
           # ResolutionImpossible conflict details.
           set -o pipefail
+          # CPU torch, same pins as requirements.txt, so the install below
+          # finds them already met.  This job has no GPU, and PyPI's Linux
+          # torch brings the multi-GB nvidia-* CUDA wheels: on #72 they
+          # filled shard 1's disk ("[Errno 28] No space left on device" while
+          # installing nvidia-cusparselt-cu12), Flask was never installed, and
+          # Flask died with "No module named 'flask'".  The index is
+          # scripts/deps.py TORCH_INDEX_URL, the one the build installs from;
+          # read on its own line so a failure stops the step.
+          TORCH_INDEX=$(python scripts/deps.py torch-index)
+          pip install $(grep -E '^(torch|torchaudio)==' requirements.txt) \
+            --index-url "$TORCH_INDEX" 2>&1 | tail -5
           pip install -r requirements.txt 2>&1 | tail -60
 
           # Install sibling deps in order: hevolve-database → hevolveai → hart-backend
@@ -372,8 +393,10 @@ jobs:
         # crashes silently during the React build (the 2-min window where
         # nothing watches it).  Same log uploaded as artifact on failure
         # for cypress wait-on /status 404 root-cause analysis.
+        # --log_file: main.py's own server.log goes where "Upload Flask logs"
+        # picks it up, instead of under get_data_dir().
         run: |
-          python main.py --port 5000 > /tmp/flask.log 2>&1 &
+          python main.py --port 5000 --log_file /tmp/server.log > /tmp/flask.log 2>&1 &
           echo $! > /tmp/flask.pid
         env:
           NUNBA_BIND_HOST: '127.0.0.1'
@@ -587,6 +610,26 @@ jobs:
         with:
           name: cypress-games-completion
           path: landing-page/cypress/results/completion.json
+          if-no-files-found: warn
+
+      # The Flask a whole shard ran against: its stdout (/tmp/flask.log, see
+      # "Start Flask backend"), which has the HARTOS lines and the SSE client
+      # counts per broadcast, and main.py's own server.log, which has its
+      # boot lines.  Those do not reach stdout: desktop.indicator_window
+      # gives the root logger a FileHandler first, so main.py adds server.log
+      # and no console handler.  "Start Flask backend" hands main.py that
+      # path with --log_file, as it sends stdout to /tmp/flask.log, so the
+      # job names it rather than re-deriving main.py's data-dir rule.
+      # Later specs in a shard have run slowly while the same spec is fast
+      # on a fresh server; these are what show whether the server degraded.
+      - name: Upload Flask logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flask-logs-shard${{ matrix.shard }}
+          path: |
+            /tmp/flask.log
+            /tmp/server.log
           if-no-files-found: warn
 
       - name: Stop Flask backend
