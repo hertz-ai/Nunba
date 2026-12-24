@@ -10,7 +10,6 @@ Discovers ALL registered routes dynamically and validates:
 """
 import os
 import sys
-import time
 
 import pytest
 
@@ -18,34 +17,14 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-# HARTOS registers its half of the table (social, uploads, ...) on a thread
-# that `import main` only starts (main.py _start_hartos_bootstrap), so a table
-# read as soon as main is imported holds Nunba's own routes alone (CI run
-# 47710153497: 4 social routes, no upload routes).  The table is read once the
-# bootstrap says it has finished, which it says even when a step failed; the
-# bound is for a step that hangs, or a bootstrap that never starts.  Measured
-# on the steward's desktop 2026-12-07: finished 11.3 s after `import main`
-# (978 routes); 120 s leaves ten times that for a cold CI runner.
-BOOTSTRAP_WAIT_S = 120
-
-
-def _hartos_bootstrap_unfinished():
-    """'' once HARTOS's bootstrap has finished, else why it has not."""
-    try:
-        from hartos.hartos_bootstrap import is_bootstrap_complete
-    except ImportError as e:
-        return f'HARTOS bootstrap cannot be imported: {e}'
-    deadline = time.monotonic() + BOOTSTRAP_WAIT_S
-    while not is_bootstrap_complete():
-        if time.monotonic() >= deadline:
-            return f'HARTOS bootstrap not finished after {BOOTSTRAP_WAIT_S} s'
-        time.sleep(0.25)
-    return ''
-
+# HARTOS registers its half of the table (social, uploads, ...) after
+# `import main` returns; the table is read once its bootstrap has finished
+# (tests/conftest.py hartos_bootstrap_unfinished).
+from tests.conftest import hartos_bootstrap_unfinished  # noqa: E402
 
 try:
     from main import app
-    _unfinished = _hartos_bootstrap_unfinished()
+    _unfinished = hartos_bootstrap_unfinished()
     # Said in the failure of every check that needs HARTOS's routes.
     BOOTSTRAP_NOTE = f' ({_unfinished})' if _unfinished else ''
     ALL_RULES = [
