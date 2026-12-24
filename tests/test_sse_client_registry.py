@@ -139,6 +139,31 @@ class TestAgeMustNotAffectDelivery:
         assert 'u1' in main_mod._sse_clients, (
             "the sweeper removed a live subscriber purely for its age")
 
+    def test_a_stream_open_for_hours_still_delivers(self, main_mod, monkeypatch):
+        """A stream is not ended for its age (review of #86, 22 Dec).  A page
+        that leaves ends its stream through HARTOS core.serve (_ClientGone on
+        the next piece under Hypercorn; the write raises under waitress), so
+        a max age only cut every healthy stream on a timer."""
+        # The clock reads now once (when the stream settles in) and six
+        # hours later from then on.
+        now = time.monotonic()
+        reads = []
+
+        def clock():
+            reads.append(None)
+            return now if len(reads) == 1 else now + 6 * 3600
+
+        gen = _open_stream(main_mod, 'long')
+        _read_until_connected(gen)
+        monkeypatch.setattr(main_mod.time, 'monotonic', clock)
+        main_mod.broadcast_sse_event('tts', {'audio_url': '/late.wav'},
+                                     user_id='long')
+        try:
+            assert '/late.wav' in str(next(gen)), (
+                "a stream open for hours did not get its frame")
+        finally:
+            gen.close()
+
 
 class TestRegistrationIsAtomicWithTheStream:
     """Defect 2 — membership must equal the generator's lifetime."""
