@@ -147,11 +147,7 @@ try:
     from desktop.indicator_window import get_status, initialize_indicator, toggle_indicator
 except ImportError:
     logging.warning("Failed to import indicator_window (likely missing tkinter). UI features disabled.")
-    def initialize_indicator(server_port=5000):
-        import sys
-        if sys.platform == "darwin":
-            return False  # NSWindow must be on main thread
-        return False
+    def initialize_indicator(server_port=5000): return False
     def toggle_indicator(show=True, server_port=5000): return False
     def get_status(): return {"active": False, "start_time": 0}
 
@@ -561,12 +557,14 @@ logging.info(f"Using device ID file: {args.device_id_file}")
 logging.info(f"Using Stop API URL: {args.stop_api_url}")
 
 def initialize_indicator_window():
-    import sys
-    if sys.platform == "darwin": return  # NSWindow must be on main thread
+    # On macOS desktop.indicator_window.initialize_indicator itself builds
+    # nothing: Tk must run on the main thread there.
     try:
         # Start in a separate thread to avoid blocking Flask startup
         def init_indicator_thread():
-            initialize_indicator()
+            if not initialize_indicator():
+                logging.info("LLM Control indicator not built")
+                return
             toggle_indicator(False)
             logging.info("LLM Control indicator initialized and hidden")
         threading.Thread(target=init_indicator_thread, daemon=True).start()
@@ -1961,7 +1959,13 @@ def execute_command():
         try:
             from integrations.vlm.safety import computer_control_block
             owner_prompt_id = data.get('prompt_id') or os.environ.get('HEVOLVE_OWNER_USER_ID')
-            consent_refusal = computer_control_block(owner_prompt_id)
+            # wait=False: an HTTP request cannot be held for the owner's
+            # answer (the gate's own docstring), and this one holds
+            # computer_control_lock, so a 90 s wait stalled every other
+            # /execute too.  The owner is still asked; the refusal says so.
+            # The VLM loop already waited at its own gate before its first
+            # action.  tests/test_execute_consent_does_not_wait.py.
+            consent_refusal = computer_control_block(owner_prompt_id, wait=False)
             if consent_refusal:
                 logging.warning(f"/execute refused consent: {consent_refusal}")
                 return jsonify({
@@ -4999,6 +5003,13 @@ def _sse_replay(user_id, since):
 # heartbeat write raises on a closed socket, which unwinds the generator
 # and runs its finally.  That converts a half-open connection into a
 # real close event, which is the one authority.
+#
+# Under Hypercorn a write to a closed peer does not raise; HARTOS core.serve
+# (build_asgi_app, _ClientGone) reads the client's disconnect and raises on
+# the stream's next piece instead, so the same finally runs.  A stream is
+# never ended for its age: that only cut every healthy stream on a timer
+# (tests/test_sse_client_registry.py
+# test_a_stream_open_for_hours_still_delivers).
 
 
 def broadcast_sse_event(event_type, data, user_id=None):
