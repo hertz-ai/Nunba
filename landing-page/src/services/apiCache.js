@@ -57,6 +57,7 @@ const INVALIDATION_RULES = [
   {mutation: /\/comments/, invalidate: [/\/posts\//]},
   {mutation: /\/communities\/[^/]+\/join/, invalidate: [/\/communities/]},
   {mutation: /\/communities\/[^/]+\/leave/, invalidate: [/\/communities/]},
+  {mutation: /\/compute\/opt-(in|out)/, invalidate: [/\/compute\//]},
   {mutation: /\/users\/[^/]+\/follow/, invalidate: [/\/users/]},
   {mutation: /\/notifications/, invalidate: [/\/notifications/]},
   {mutation: /\/auth\//, invalidate: [/\/auth\/me/]},

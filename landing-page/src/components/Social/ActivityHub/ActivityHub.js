@@ -50,6 +50,10 @@ export default function ActivityHub() {
   useEffect(() => {
     const fetchAll = async () => {
       try {
+        // Each settled value is a response BODY (axiosFactory's interceptor
+        // returns response.data).  HARTOS answers compute status, community
+        // impact, challenges and streak with _ok, {success, data}, so their
+        // payload is `.data`: one level, not `.data.data`.
         const [gamesRes, computeRes, impactRes, challengesRes, streakRes] =
           await Promise.allSettled([
             gamesApi.list(),
@@ -61,13 +65,13 @@ export default function ActivityHub() {
         if (gamesRes.status === 'fulfilled')
           setOpenGames(gameListFrom(gamesRes.value));
         if (computeRes.status === 'fulfilled')
-          setComputeStatus(computeRes.value?.data?.data || {});
+          setComputeStatus(computeRes.value?.data || {});
         if (impactRes.status === 'fulfilled')
-          setCommunityImpact(impactRes.value?.data?.data || {});
+          setCommunityImpact(impactRes.value?.data || {});
         if (challengesRes.status === 'fulfilled')
-          setChallenges(challengesRes.value?.data?.data || []);
+          setChallenges(challengesRes.value?.data || []);
         if (streakRes.status === 'fulfilled')
-          setStreak(streakRes.value?.data?.data || {});
+          setStreak(streakRes.value?.data || {});
       } catch (e) {
         // Graceful degradation
       }
