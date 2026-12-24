@@ -514,6 +514,7 @@ build_exe_options = {
         "llama.llama_health_endpoint",  # Llama health endpoint wrapper
         "desktop.tray_handler",  # Cross-platform tray handler
         "desktop.platform_utils",  # Platform utilities
+        "desktop.clipboard_monitor",  # Chat bar paste; imported inside app.py's __main__ and a main.py route
         "tts.piper_tts",  # Piper TTS for CPU text-to-speech
         "tts.package_installer",  # Runtime TTS package installer
         "tts.backend_venv",  # Per-backend venv infra (Track A)
