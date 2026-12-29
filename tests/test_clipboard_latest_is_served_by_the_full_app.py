@@ -14,8 +14,9 @@ the CSRF guard first used here let a page on another localhost port, and a
 rebound DNS name, read it; both are pinned below.
 
 Pinned here:
-  - main.py's app answers it with what desktop.clipboard_monitor last saw,
-    to a non-browser client and to its own page;
+  - main.py's app answers it with the clipboard's text, read through HARTOS
+    ClipboardSync when Paste is pressed and kept nowhere, to a non-browser
+    client and to its own page;
   - a page on another origin gets 403: another localhost port, 127.0.0.1 on
     another port, a foreign site, a rebound Host with or without a Referer;
   - another machine gets 401, from the route's own gate (bare-app test,
@@ -25,13 +26,17 @@ Pinned here:
   - the check is HARTOS's, imported, with no copy in routes/auth.py;
   - the boot app no longer hands the clipboard out (it had no gate, and
     another machine is served by the boot app until HARTOS's gate is on);
-  - app.py starts the monitor, and the monitor records a change and starts
-    one thread however often it is started.
+  - a clipboard that cannot be read, or does not answer within the limit,
+    gives an empty text (pyperclip has no time limit on macOS and Linux);
+  - there is one clipboard reader: Nunba's own poller (desktop.clipboard_
+    monitor, which kept every copied text in memory all day) is gone.
 """
 import ast
+import importlib.util
 import os
 import sys
-import types
+import threading
+import time
 
 import pytest
 
@@ -57,12 +62,24 @@ def app_client():
         yield c
 
 
-@pytest.fixture
-def seen(monkeypatch):
-    from desktop import clipboard_monitor
-    monkeypatch.setattr(clipboard_monitor, '_latest', 'copied words')
+def _clipboard_reads(monkeypatch, read):
+    """HARTOS ClipboardSync.get_current answers with `read()`; returns the
+    list of reads made."""
+    from integrations.remote_desktop.clipboard_sync import ClipboardSync
+    reads = []
+
+    def get_current(self):
+        reads.append(1)
+        return read()
+    monkeypatch.setattr(ClipboardSync, 'get_current', get_current)
     monkeypatch.delenv('NUNBA_CI', raising=False)
     monkeypatch.delenv('NUNBA_API_TOKEN', raising=False)
+    return reads
+
+
+@pytest.fixture
+def seen(monkeypatch):
+    _clipboard_reads(monkeypatch, lambda: 'copied words')
     return 'copied words'
 
 
@@ -176,57 +193,49 @@ def test_the_boot_app_does_not_hand_out_the_clipboard(seen):
     assert not (r.is_json and 'text' in (r.get_json() or {}))
 
 
-def test_app_py_starts_the_monitor():
-    """The button reads '' forever if app.py stops starting the monitor
-    (review of a9eca6f6, mutation C: no test went red)."""
-    with open(os.path.join(PROJECT_ROOT, 'app.py'), encoding='utf-8') as fh:
-        tree = ast.parse(fh.read())
-    starts = [
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-        and n.func.attr == 'start' and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == 'clipboard_monitor'
-    ]
-    assert starts, 'app.py no longer calls clipboard_monitor.start()'
+def test_the_clipboard_is_read_when_paste_is_pressed(app_client, monkeypatch):
+    reads = _clipboard_reads(monkeypatch, lambda: 'at the click')
+    assert reads == []
+    r = app_client.get('/clipboard/latest', base_url=PAGE)
+    assert r.get_json() == {'text': 'at the click'}
+    assert len(reads) == 1
 
 
-def test_the_monitor_records_a_change(monkeypatch):
-    from desktop import clipboard_monitor
-    monkeypatch.setattr(clipboard_monitor, '_latest', '')
-    monkeypatch.setitem(sys.modules, 'pyperclip',
-                        types.SimpleNamespace(paste=lambda: 'new text'))
-    clipboard_monitor.poll_once()
-    assert clipboard_monitor.latest() == 'new text'
+@pytest.mark.parametrize('answer', [None, 42], ids=['unreadable', 'not-text'])
+def test_a_clipboard_with_no_text_answers_empty(app_client, monkeypatch, answer):
+    _clipboard_reads(monkeypatch, lambda: answer)
+    r = app_client.get('/clipboard/latest', base_url=PAGE)
+    assert r.status_code == 200
+    assert r.get_json() == {'text': ''}
 
 
-def test_a_clipboard_that_cannot_be_read_keeps_the_last_text(monkeypatch):
-    from desktop import clipboard_monitor
-    monkeypatch.setattr(clipboard_monitor, '_latest', 'kept')
-
+def test_a_read_that_raises_answers_empty(app_client, monkeypatch):
     def boom():
         raise RuntimeError('no clipboard (headless)')
-    monkeypatch.setitem(sys.modules, 'pyperclip', types.SimpleNamespace(paste=boom))
-    clipboard_monitor.poll_once()
-    assert clipboard_monitor.latest() == 'kept'
+    _clipboard_reads(monkeypatch, boom)
+    r = app_client.get('/clipboard/latest', base_url=PAGE)
+    assert r.status_code == 200
+    assert r.get_json() == {'text': ''}
 
 
-def test_start_runs_one_thread_however_often_it_is_called(monkeypatch):
-    from desktop import clipboard_monitor
-    started = []
+def test_a_read_that_hangs_answers_empty_within_the_limit(app_client, monkeypatch):
+    """pbpaste / xclip / xsel run with no time limit inside pyperclip; a
+    hung one must not hold the request."""
+    import main
+    release = threading.Event()
+    monkeypatch.setattr(main, 'CLIPBOARD_READ_WAIT_S', 0.3)
+    _clipboard_reads(monkeypatch, lambda: release.wait(30) and 'too late')
+    try:
+        t0 = time.monotonic()
+        r = app_client.get('/clipboard/latest', base_url=PAGE)
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+    assert r.get_json() == {'text': ''}
+    assert elapsed < 5, elapsed
 
-    class _Thread:
-        def __init__(self, target, daemon, name):
-            self.name = name
-            started.append(self)
 
-        def start(self):
-            pass
-
-        def is_alive(self):
-            return True
-    monkeypatch.setattr(clipboard_monitor, '_thread', None)
-    monkeypatch.setattr(clipboard_monitor.threading, 'Thread', _Thread)
-    clipboard_monitor.start()
-    clipboard_monitor.start()
-    assert len(started) == 1
-    assert started[0].name == 'ClipboardMonitor'
+def test_nunba_keeps_no_clipboard_poller_of_its_own():
+    """One clipboard reader, HARTOS's ClipboardSync (review, 22-23 Dec): the
+    poller kept whatever was copied, passwords included, in memory all day."""
+    assert importlib.util.find_spec('desktop.clipboard_monitor') is None

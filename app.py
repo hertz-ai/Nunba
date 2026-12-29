@@ -2119,8 +2119,6 @@ import threading
 import time
 import traceback
 
-# pyperclip lazy-imported in desktop.clipboard_monitor's poll — clipboard API can
-# deadlock if another app holds the clipboard lock during startup
 # waitress is lazy-imported in start_flask() — no top-level import needed
 import urllib.parse
 
@@ -10579,14 +10577,6 @@ if __name__ == "__main__":
         # Add explicit check before calling main
         logger.info("=== ABOUT TO CALL main() FUNCTION ===")
         logger.info(f"Current args state: sidebar={args.sidebar}, background={args.background}")
-
-        # Clipboard monitor for the chat bar's "Paste from clipboard"
-        # (main.py's GET /clipboard/latest reads it).  The boot app no longer
-        # serves that route: it had no gate, and another machine is served
-        # by the boot app until HARTOS's gate is on.
-        from desktop import clipboard_monitor
-        clipboard_monitor.start()
-        logger.info("[STARTUP] Clipboard monitor thread started")
 
         # Run main function
         _splash_update('Loading interface...')
