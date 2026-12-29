@@ -37,35 +37,29 @@ def verify_llm(endpoint: str = "http://127.0.0.1:8080",
     Forwards to HARTOS core.verified_llm.verify_llm when available;
     falls back to an inline implementation otherwise so CI without
     HARTOS can still run.
+
+    The time is HARTOS's elapsed_ms (time.perf_counter, to the
+    microsecond); the inline fallback times itself the same way.
     """
     try:
         from core.verified_llm import verify_llm as _hartos_verify  # type: ignore
-        r = _hartos_verify(endpoint=endpoint, prompt=prompt, timeout_s=timeout_s)
-        # HARTOS returns either a dict (dict API) or a dataclass.
-        # Normalize to our Result shape in either case.  HARTOS uses
-        # `elapsed_ms` (int milliseconds); convert to seconds.
-        if isinstance(r, dict):
-            return Result(
-                ok=bool(r.get("ok", False)),
-                content=str(r.get("content_snippet") or r.get("content") or ""),
-                err=str(r.get("reason") or r.get("err") or ""),
-                elapsed_s=float(r.get("elapsed_ms", 0) or 0) / 1000.0,
-            )
-        # Dataclass-style HARTOS Result (defensive against future API).
-        if hasattr(r, "content") or hasattr(r, "ok"):
-            _ms = getattr(r, "elapsed_ms", None)
-            _s = getattr(r, "elapsed_s", None)
-            elapsed_s = (
-                float(_s) if _s is not None else float(_ms) / 1000.0 if _ms is not None else 0.0
-            )
-            return Result(
-                ok=bool(getattr(r, "ok", False)),
-                content=str(getattr(r, "content", "") or ""),
-                err=str(getattr(r, "reason", "") or getattr(r, "err", "") or ""),
-                elapsed_s=elapsed_s,
-            )
-    except Exception:
-        pass
+    except ImportError:
+        _hartos_verify = None
+    if _hartos_verify is not None:
+        # HARTOS's signature is (url, timeout, prompt, max_tokens) and it
+        # answers a dict.  Called with this module's own names it raised
+        # TypeError on every call, which a bare except hid, so this path
+        # never ran (tests/test_verified_llm_forwards.py).
+        r = _hartos_verify(url=endpoint, timeout=timeout_s, prompt=prompt)
+        ok = bool(r.get("ok", False))
+        return Result(
+            ok=ok,
+            content=str(r.get("content_snippet") or ""),
+            # HARTOS says reason='verified' on success; only a failure's
+            # reason is an error.
+            err="" if ok else str(r.get("reason") or ""),
+            elapsed_s=float(r.get("elapsed_ms") or 0) / 1000.0,
+        )
 
     # Fallback inline implementation — no HARTOS.
     import json

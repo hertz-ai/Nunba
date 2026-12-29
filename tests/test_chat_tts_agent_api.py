@@ -14,12 +14,26 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from tests.conftest import BOOTSTRAP_WAIT_S  # noqa: E402
+
+# The client fixture waits up to BOOTSTRAP_WAIT_S for HARTOS's routes, inside
+# the first test's setup; pytest.ini's 60 s (thread method) would end the whole
+# run first.  A minute on top for the test itself.
+pytestmark = pytest.mark.timeout(BOOTSTRAP_WAIT_S + 60)
+
 
 @pytest.fixture(scope='module')
 def client():
     try:
         from main import app
         app.config['TESTING'] = True
+        # The social, upload, agent-engine and intelligence routes these
+        # tests call are HARTOS's, registered during its bootstrap; wait for
+        # the whole bootstrap to finish.  If it has not, the tests run anyway:
+        # the route tests then get 404s, and the ones that need a login skip
+        # with "Auth failed".
+        from tests.conftest import hartos_bootstrap_unfinished
+        hartos_bootstrap_unfinished()
         with app.test_client() as c:
             yield c
     except Exception as e:

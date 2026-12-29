@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -30,6 +31,36 @@ if PROJECT_ROOT not in sys.path:
 from tests.hermetic_run import install as _make_this_run_hermetic  # noqa: E402
 
 _make_this_run_hermetic()
+
+
+# ---------------------------------------------------------------------------
+# HARTOS registers its half of Flask's table (social, uploads, agent engine,
+# /api/v1/intelligence, ...) on a thread that `import main` only starts
+# (main.py _start_hartos_bootstrap), so a request made as soon as main is
+# imported finds Nunba's own routes alone and gets a 404 (CI run 47710153497:
+# 4 social routes, no upload routes; run 49234278320 on macOS:
+# /api/v1/intelligence/chat 404).  A test that needs HARTOS's routes waits
+# until the bootstrap says it has finished, which it says even when a step
+# failed; the bound is for a step that hangs, or a bootstrap that never
+# starts.  Measured on the steward's desktop 2026-12-07: finished 11.3 s
+# after `import main` (978 routes); 120 s leaves ten times that for a cold
+# CI runner.
+# ---------------------------------------------------------------------------
+BOOTSTRAP_WAIT_S = 120
+
+
+def hartos_bootstrap_unfinished():
+    """'' once HARTOS's bootstrap has finished, else why it has not."""
+    try:
+        from hartos.hartos_bootstrap import is_bootstrap_complete
+    except ImportError as e:
+        return f'HARTOS bootstrap cannot be imported: {e}'
+    deadline = time.monotonic() + BOOTSTRAP_WAIT_S
+    while not is_bootstrap_complete():
+        if time.monotonic() >= deadline:
+            return f'HARTOS bootstrap not finished after {BOOTSTRAP_WAIT_S} s'
+        time.sleep(0.25)
+    return ''
 
 # ── Layer 1: synthetic CUDA fixtures for GPU-path coverage on CPU runners ──
 # Re-export synthetic_cuda / synthetic_cuda_* fixtures from conftest_cuda_mock

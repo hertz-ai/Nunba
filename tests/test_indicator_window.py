@@ -175,3 +175,22 @@ class TestNoRibbonOnMacOS:
         assert iw.initialize_indicator(server_port=5000) is False
         assert built == [], 'a ribbon was built on macOS'
         assert iw._window_thread is None, 'a ribbon thread was started on macOS'
+
+    @pytest.mark.parametrize('path,func', [
+        ('app.py', 'initialize_indicator'),
+        ('app.py', '_load_indicator'),
+        ('main.py', 'initialize_indicator_window'),
+    ])
+    def test_source_guard_callers_keep_no_macos_copy(self, path, func):
+        """The macOS refusal lives in indicator_window.initialize_indicator
+        only, as its module docstring says; a caller-side copy drifts from it
+        (review of #86)."""
+        import ast
+        with open(os.path.join(PROJECT_ROOT, path), encoding='utf-8') as fh:
+            tree = ast.parse(fh.read())
+        found = [n for n in tree.body
+                 if isinstance(n, ast.FunctionDef) and n.name == func]
+        assert found, f'{path} has no top-level {func}'
+        consts = [c.value for c in ast.walk(found[0])
+                  if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+        assert 'darwin' not in consts
