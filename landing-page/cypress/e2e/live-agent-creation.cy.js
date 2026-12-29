@@ -21,15 +21,21 @@
  *   - Assertions on structure, not content (LLM responses are non-deterministic).
  */
 
-const API = 'http://localhost:5000';
+const API = `${Cypress.env('apiUrl')}`;
 const LANGCHAIN_API = 'http://localhost:6777';
 const LLAMA_API = 'http://localhost:8080';
 
 describe('Live Agent Creation E2E (Requires Local LLM)', () => {
-  // Track service availability for conditional skipping
-  let flaskAvailable = false;
-  let langchainAvailable = false;
-  let llamaAvailable = false;
+  // Probed in before().  A service is "here" when anything answers on its
+  // port (httpStatus gives null only for no answer): a test that needs it
+  // skips when it is not here, and fails when it is here but unhealthy.
+  let langchainHere = false;
+  let llamaHere = false;
+  // /chat has an LLM to answer with: Nunba's own send-gate signal,
+  // /api/llm/status `available` (config.is_llm_server_running): true when a
+  // cloud LLM is configured, or when anything answers llama-server's /health
+  // on its configured port, a model still loading (500/503) included.
+  let chatHasLlm = false;
 
   // =========================================================================
   // Helpers
@@ -46,12 +52,22 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     });
   }
 
-  function seedGuestAuth() {
-    cy.window().then((win) => {
-      win.localStorage.setItem('guest_mode', 'true');
-      win.localStorage.setItem('guest_name', 'Test.Live.Agent');
-      win.localStorage.setItem('guest_user_id', 'cypress-live-user');
-      win.localStorage.setItem('guest_name_verified', 'true');
+  /**
+   * /local as a returning guest's chat (support/e2e.js cy.openLocalChat: a
+   * sealed HART and the speech-consent answer, written before the visit).
+   * Guest auth used to be written after cy.visit and HART was never sealed,
+   * so the page sat on HART onboarding ("What language feels like home?")
+   * with no textarea and 4.1-4.3 timed out (CI run 44481178298, shard 3
+   * screenshots).  openLocalChat also answers /api/llm/status as up, so a
+   * send is not queued behind the engine-boot grace; /chat itself stays live.
+   */
+  function visitChat() {
+    cy.openLocalChat({
+      name: 'CypressLive',
+      onBeforeLoad: (win) => {
+        win.localStorage.setItem('guest_user_id', 'cypress-live-user');
+        win.localStorage.setItem('guest_name_verified', 'true');
+      },
     });
   }
 
@@ -93,44 +109,53 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
   // =========================================================================
   // 1. Backend Health Verification
   // =========================================================================
+  // Probed once, before any test, so a test that needs a service can skip
+  // itself instead of failing when that service is not on this machine
+  // (CI runs this spec against a Flask with no model and no :6777).
+  before(() => {
+    cy.task('httpStatus', {url: `${LANGCHAIN_API}/health`}).then((s) => {
+      langchainHere = s !== null;
+    });
+    cy.task('httpStatus', {url: `${LLAMA_API}/health`}).then((s) => {
+      llamaHere = s !== null;
+    });
+    cy.request({url: `${API}/api/llm/status`, failOnStatusCode: false}).then(
+      (res) => {
+        chatHasLlm = res.status === 200 && res.body?.available === true;
+      },
+    );
+  });
+
   describe('1. Backend Health Verification', () => {
     it('1.1 Flask backend is running on :5000', () => {
       cy.request({
         url: `${API}/backend/health`,
         failOnStatusCode: false,
-        timeout: 300000,
+        timeout: 30000,
       }).then((res) => {
-        if (res.status === 200) {
-          flaskAvailable = true;
-        }
         expect(res.status).to.be.oneOf([200, 400, 404, 500, 503]);
       });
     });
 
-    it('1.2 LangChain service is running on :6777', () => {
-      cy.request({
-        url: `${LANGCHAIN_API}/health`,
-        failOnStatusCode: false,
-        timeout: 300000,
-      }).then((res) => {
-        if (res.status === 200) {
-          langchainAvailable = true;
-        }
-        // Accept any non-connection-refused response
-        expect(res.status).to.be.a('number');
+    // Skipped, not passed, when nothing answers on the port: cy.request
+    // failed these at the network level on a closed port, so the spec's
+    // "gracefully skip" never held.  When something answers, its health must
+    // be 200, so a service up but answering 500 or 503 fails here.
+    it('1.2 LangChain service is running on :6777', function () {
+      if (!langchainHere) {
+        this.skip();
+      }
+      cy.task('httpStatus', {url: `${LANGCHAIN_API}/health`}).then((s) => {
+        expect(s).to.eq(200);
       });
     });
 
-    it('1.3 Llama.cpp is running on :8080', () => {
-      cy.request({
-        url: `${LLAMA_API}/health`,
-        failOnStatusCode: false,
-        timeout: 300000,
-      }).then((res) => {
-        if (res.status === 200) {
-          llamaAvailable = true;
-        }
-        expect(res.status).to.be.a('number');
+    it('1.3 Llama.cpp is running on :8080', function () {
+      if (!llamaHere) {
+        this.skip();
+      }
+      cy.task('httpStatus', {url: `${LLAMA_API}/health`}).then((s) => {
+        expect(s).to.eq(200);
       });
     });
   });
@@ -197,7 +222,16 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
       });
     });
 
-    it('2.4 Explicit create_agent=true returns agent_status', () => {
+    // Needs the model: without one, /chat answers 200 with the model setup
+    // prompt ("Setting up Qwen3.5 9B VL... Click below to start.") and no
+    // prompt_id, which is right for a machine with no model.  Runs when
+    // /api/llm/status says /chat has an LLM: a cloud one, or a llama-server
+    // on its configured port (a still-loading one included, which then
+    // fails here rather than skipping).
+    it('2.4 Explicit create_agent=true returns agent_status', function () {
+      if (!chatHasLlm) {
+        this.skip();
+      }
       const promptId = Date.now();
       backendChat({
         text: 'Create an agent that helps with testing',
@@ -356,11 +390,10 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     });
 
     it('4.1 Demopage loads and sends message to live backend', () => {
-      cy.visit('/local', {timeout: 300000, failOnStatusCode: false});
+      visitChat();
       cy.wait(2000); // Allow time for /prompts fetch (non-blocking)
-      seedGuestAuth();
 
-      cy.get('textarea', {timeout: 300000})
+      cy.get('textarea', {timeout: 30000})
         .first()
         .type('Hello, what can you do?{enter}', {force: true});
 
@@ -373,11 +406,10 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     });
 
     it('4.2 Chat response from live LLM renders in the UI', () => {
-      cy.visit('/local', {timeout: 300000, failOnStatusCode: false});
+      visitChat();
       cy.wait(2000); // Allow time for /prompts fetch (non-blocking)
-      seedGuestAuth();
 
-      cy.get('textarea', {timeout: 300000})
+      cy.get('textarea', {timeout: 30000})
         .first()
         .type('Tell me about Nunba{enter}', {force: true});
 
@@ -390,11 +422,10 @@ describe('Live Agent Creation E2E (Requires Local LLM)', () => {
     });
 
     it('4.3 Agent creation intent from UI triggers creation flow', () => {
-      cy.visit('/local', {timeout: 300000, failOnStatusCode: false});
+      visitChat();
       cy.wait(2000); // Allow time for /prompts fetch (non-blocking)
-      seedGuestAuth();
 
-      cy.get('textarea', {timeout: 300000})
+      cy.get('textarea', {timeout: 30000})
         .first()
         .type('I want to create an agent for writing emails{enter}', {
           force: true,

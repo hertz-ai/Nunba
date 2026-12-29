@@ -24,7 +24,7 @@
  * Storage: `_pending_contacts` dict in chatbot_routes.py:3664.
  */
 
-const NUNBA_BASE = 'http://localhost:5000';
+const NUNBA_BASE = `${Cypress.env('apiUrl')}`;
 // Never a real account: the ask this files is pushed to the target's phones.
 // 10202 was the owner's own account, so every CI run rang the owner's phone with a
 // "Cypress E2E test" consent card (#292, 14 Dec, run 49283864229).  A

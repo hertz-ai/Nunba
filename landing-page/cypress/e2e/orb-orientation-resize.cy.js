@@ -20,17 +20,14 @@
  * "too big".
  */
 
-const APP = Cypress.env('APP_URL') || 'http://localhost:5000';
+const APP = Cypress.env('APP_URL') || `${Cypress.env('apiUrl')}`;
 
 const LANDSCAPE = {w: 1920, h: 1080};
 const PORTRAIT = {w: 646, h: 1327};   // the user's live window, from the screenshot
 
+/** The keys this spec adds to the cy.sealHart seal (support/e2e.js). */
 const seedHart = (win) => {
-  win.localStorage.setItem('hart_sealed', 'true');
-  win.localStorage.setItem('hart_language', 'en');
-  win.localStorage.setItem('hart_name', 'CypressProbe');
   win.localStorage.setItem('hart_emoji', '✨');
-  win.localStorage.setItem('guest_mode', 'true');
   win.localStorage.setItem('guest_user_id', 'cypress-627-probe');
   win.localStorage.setItem('nunba_media_mode', 'audio');
 };
@@ -82,6 +79,7 @@ describe('#627 orb re-sizes on orientation change', () => {
 
     // 1. Landscape, audio (the default seed).
     cy.viewport(LANDSCAPE.w, LANDSCAPE.h);
+    cy.sealHart('CypressProbe');
     cy.visit(`${APP}/local`, {failOnStatusCode: false, onBeforeLoad: seedHart});
     cy.get('canvas', {timeout: 30000}).should('exist');
     assertLiveBundle();

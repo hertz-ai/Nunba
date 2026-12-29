@@ -24,15 +24,9 @@ const FRESH_ACTION = {
 
 describe('LiquidActionBar — nunba:ui_actions transport', () => {
   beforeEach(() => {
-    cy.window({log: false}).then((win) => {
-      win.localStorage.setItem('hart_sealed', 'true');
-      win.localStorage.setItem('hart_name', 'cypress');
-      win.localStorage.setItem('welcome_done', 'true');
-      win.localStorage.setItem('guest_mode', 'true');
-    });
-    cy.intercept('GET', '/api/social/events/stream*', {
-      statusCode: 204, body: '',
-    });
+    cy.sealHart('cypress');
+    cy.then(() => localStorage.setItem('welcome_done', 'true'));
+    // The event stream is closed by cypress/support/e2e.js.
     cy.intercept('GET', '/api/wamp/ticket', {
       statusCode: 200, body: {ticket: 'cypress-bar-ticket'},
     });
