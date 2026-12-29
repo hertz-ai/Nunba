@@ -24,16 +24,23 @@
  *   - No cy.wait() on external cloud API intercepts
  */
 
+// The cloud addresses the app calls, from src/config/apiBase.js where the
+// app defines them, so an intercept cannot drift from the app.
+// OtpAuthModal sends the OTP to AZURE_LOGIN_URL and verifies it at
+// AZURE_OTP_VERIFY_URL.  The OTP intercept used to name mailer's
+// verifyTeacherByPhone, which the modal no longer calls: nothing matched, so
+// every "GET OTP" click went to the real cloud with the test phone number.
+// Only CLOUD_API_URL and MAILER_BASE_URL feed these, never API_BASE_URL, so
+// this copy of apiBase in the spec bundle reaches no local backend.
+import {
+  AZURE_LOGIN_URL as LOGIN_API_URL,
+  AZURE_OTP_VERIFY_URL as VERIFY_OTP_API_URL,
+  RENEW_TOKEN_URL,
+} from '../../src/config/apiBase';
+
 // ---------------------------------------------------------------------------
 // Shared constants
 // ---------------------------------------------------------------------------
-// OtpAuthModal sends the OTP to AZURE_LOGIN_URL (src/config/apiBase.js),
-// ${CLOUD_API_URL}/data/login.  This was mailer's verifyTeacherByPhone, which
-// the modal no longer calls: nothing matched the intercept, so every "GET OTP"
-// click went to the real cloud with the test phone number.
-const LOGIN_API_URL = 'https://azurekong.hertzai.com/data/login';
-const VERIFY_OTP_API_URL = 'https://azurekong.hertzai.com/data/varify_otp';
-const RENEW_TOKEN_URL = 'https://mailer.hertzai.com/refresh_tokens';
 const CHECK_HANDLE_URL = '**/agents/check-handle*';
 
 // Successful OTP-send response (no `detail` field — component treats detail as error)
@@ -1609,7 +1616,6 @@ describe('Authentication Flows E2E', () => {
   // --------------------------------------------------------------------------
   describe('12 - Token Refresh Flow Tests', () => {
     const SOCIAL_API = `${Cypress.env('apiUrl')}/api/social`;
-    const RENEW_TOKEN_ENDPOINT = 'https://mailer.hertzai.com/refresh_tokens';
 
     beforeEach(() => {
       cy.clearLocalStorage();
@@ -1660,7 +1666,7 @@ describe('Authentication Flows E2E', () => {
       // This tests the client-side renewal logic
       // The app checks every 1 second and renews when <= 5 seconds remaining
 
-      cy.intercept('POST', RENEW_TOKEN_ENDPOINT, {
+      cy.intercept('POST', RENEW_TOKEN_URL, {
         statusCode: 200,
         body: {access_token: 'renewed-token-xyz'},
       }).as('renewToken');
@@ -1695,7 +1701,7 @@ describe('Authentication Flows E2E', () => {
 
     it('should handle token refresh failure gracefully', () => {
       // Mock a failed refresh
-      cy.intercept('POST', RENEW_TOKEN_ENDPOINT, {
+      cy.intercept('POST', RENEW_TOKEN_URL, {
         statusCode: 401,
         body: {error: 'Refresh token expired'},
       }).as('renewTokenFail');

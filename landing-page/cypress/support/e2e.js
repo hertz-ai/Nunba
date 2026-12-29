@@ -46,15 +46,16 @@ beforeEach(() => {
 
 // The live event stream (/api/social/events/stream), closed for every test.
 // Each page the app opens holds at least one stream (the admin agent
-// dashboard opens a second), and on CI's Flask (Hypercorn) a stream whose
-// page has gone keeps its worker thread until main.py's _SSE_STREAM_MAX_S
-// (300 s).  A shard opens hundreds: CI run 44481178298, shard 2 reached 128
-// streams, all 128 worker threads, at 08:47:02, and no worker thread logged
-// anything until 08:48:11, while social-pages "rapid navigation" timed out
-// on cy.visit.  What the stream carries breaks specs too: the
-// runner's backend has no model, so its boot pushes an 'llm Failed'
-// setup_progress card into the chat, and a non-empty chat has no empty-chat
-// block (chat-agent-selection 1.1-1.4, CI run 44481178298 shard 3).  No spec
+// dashboard opens a second), and a shard opens hundreds.  Before HARTOS
+// core.serve ended a stream whose client had gone (build_asgi_app's
+// _ClientGone, 17 Dec), each kept a Flask (Hypercorn) worker thread after
+// its page went: CI run 44481178298, shard 2 reached 128 streams, all 128
+// worker threads, at 08:47:02, and no worker thread logged anything until
+// 08:48:11, while social-pages "rapid navigation" timed out on cy.visit.
+// What the stream carries breaks specs too: the runner's backend has no
+// model, so its boot pushes an 'llm Failed' setup_progress card into the
+// chat, and a non-empty chat has no empty-chat block
+// (chat-agent-selection 1.1-1.4, CI run 44481178298 shard 3).  No spec
 // asserts on an event the real backend pushes; specs that need one inject it
 // through window.__realtimeService.
 //

@@ -36,8 +36,8 @@ describe('Realtime Events — SSE Connection', () => {
 
     // fetch, not cy.request: an SSE response never ends, and cy.request
     // waits for the whole body (it timed out at 60 s).  Read the status and
-    // content type, then close our side (the server holds the stream until
-    // its 300 s cap).
+    // content type, then close our side (HARTOS core.serve then ends the
+    // stream on its next piece).
     cy.wrap(
       (async () => {
         const ctl = new AbortController();

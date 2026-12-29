@@ -97,11 +97,8 @@ function stubTheNetwork() {
   }).as('save');
 }
 
+// The keys these tests add to the HART sealed in beforeEach (cy.sealHart).
 const seed = (extra) => (win) => {
-  win.localStorage.setItem('hart_sealed', 'true');
-  win.localStorage.setItem('hart_language', 'en');
-  win.localStorage.setItem('hart_name', 'CypressTest');
-  win.localStorage.setItem('guest_mode', 'true');
   win.localStorage.setItem('guest_user_id', 'cypress_user_001');
   win.localStorage.setItem('nunba_media_mode', 'text');
   if (extra) extra(win);
@@ -144,6 +141,7 @@ describe('switching agent loads its newest 100 messages once, older ones on scro
     saves = [];
     listed = [agentA, agentB];
     cy.clearLocalStorage();
+    cy.sealHart();
     stubTheNetwork();
   });
 

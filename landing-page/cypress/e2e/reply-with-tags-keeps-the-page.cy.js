@@ -40,13 +40,11 @@ describe('A reply that carries tags keeps the page', () => {
   it('types the leaked reply out whole, tags as text, and the page stays', () => {
     stubApis();
     localStorage.removeItem('active_agent_id');
-    localStorage.setItem('hart_sealed', 'true');
-    localStorage.setItem('hart_name', 'CypressTest');
-    localStorage.setItem('guest_mode', 'true');
     localStorage.setItem('guest_user_id', 'cypress_user_001');
+    cy.sealHart();
     cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-    cy.wait('@getPrompts', {timeout: 300000});
-    cy.get('textarea', {timeout: 300000}).first().type('Okay{enter}', {force: true});
+    cy.wait('@getPrompts', {timeout: 30000});
+    cy.get('textarea', {timeout: 30000}).first().type('Okay{enter}', {force: true});
     cy.wait('@postChat', {timeout: 60000});
     // The whole reply, typed to its last word, tags shown as text.
     cy.contains("We'll get there together!", {timeout: 60000});
@@ -69,13 +67,11 @@ describe('A reply that carries tags keeps the page', () => {
       },
     }).as('postPlan');
     localStorage.removeItem('active_agent_id');
-    localStorage.setItem('hart_sealed', 'true');
-    localStorage.setItem('hart_name', 'CypressTest');
-    localStorage.setItem('guest_mode', 'true');
     localStorage.setItem('guest_user_id', 'cypress_user_001');
+    cy.sealHart();
     cy.visit('/local', {timeout: 60000, failOnStatusCode: false});
-    cy.wait('@getPrompts', {timeout: 300000});
-    cy.get('textarea', {timeout: 300000}).first().type('Plan it{enter}', {force: true});
+    cy.wait('@getPrompts', {timeout: 30000});
+    cy.get('textarea', {timeout: 30000}).first().type('Plan it{enter}', {force: true});
     cy.wait('@postPlan', {timeout: 60000});
     cy.contains('Here is my proposed plan:', {timeout: 60000});
     cy.get('body').should('not.contain', 'Something went wrong');
