@@ -5235,7 +5235,12 @@ def hart_seal():
         )
 
         if success:
-            remove_session(user_id)
+            # The ceremony keys its onboarding session by a fresh key per
+            # mount (ceremonySession.js), not by the user id, and sends that
+            # key here; without it the user id is the key.
+            session_key = data.get('session_key')
+            remove_session(session_key if isinstance(session_key, str) and session_key
+                           else user_id)
             return jsonify({'sealed': True, 'name': name, 'display': f'@{name}'})
         else:
             return jsonify({'sealed': False, 'error': 'Name unavailable or already sealed'}), 409
