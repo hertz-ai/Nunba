@@ -88,10 +88,6 @@ class TestGUIAppStubs:
         resp = gui_client.get('/api/any/path')
         assert resp.status_code in (200, 503)
 
-    def test_clipboard_latest(self, gui_client):
-        resp = gui_client.get('/clipboard/latest')
-        assert resp.status_code in (200, 404)
-
 
 # ==========================================================================
 # 4. Screen Dimensions

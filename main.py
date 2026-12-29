@@ -924,6 +924,7 @@ from routes.auth import (  # noqa: E402
     require_local_or_token,
     require_local_or_token_csrf_safe,
     require_local_token_or_device,
+    require_this_machines_page,
 )
 
 # Register Nunba AI health endpoints
@@ -2113,6 +2114,34 @@ def capture_screen_with_cursor():
             'status': 'error',
             'message': 'Failed to capture screenshot: ' + str(e)
         }), 500
+
+# Paste is a click: past this the button answers an empty text.
+CLIPBOARD_READ_WAIT_S = 2.0
+
+
+@app.route('/clipboard/latest', methods=['GET'])
+@require_this_machines_page
+def clipboard_latest():
+    """The chat bar's "Paste from clipboard": the clipboard's text, read when
+    Paste is pressed and kept nowhere.  A clipboard holds passwords, so only
+    the page Nunba serves reads it.  Another machine gets 401.  A page from
+    any other origin gets 403, including another port on localhost or a
+    rebound DNS name (routes.auth.require_this_machines_page).
+
+    The read is HARTOS's ClipboardSync.get_current (pyperclip), bounded by
+    core.subprocess_safe.call_bounded: on macOS and Linux pyperclip runs
+    pbpaste / xclip / xsel with no time limit of its own.  A clipboard that
+    cannot be read, or one that has not answered within
+    CLIPBOARD_READ_WAIT_S, answers an empty text."""
+    from core.subprocess_safe import call_bounded
+
+    def _read():
+        from integrations.remote_desktop.clipboard_sync import ClipboardSync
+        return ClipboardSync().get_current()
+
+    finished, text, _error = call_bounded(
+        _read, CLIPBOARD_READ_WAIT_S, name='nunba-clipboard-read')
+    return jsonify({'text': text if finished and isinstance(text, str) else ''})
 
 @app.route('/indicator/stop', methods=["GET"])
 @require_local_or_token
