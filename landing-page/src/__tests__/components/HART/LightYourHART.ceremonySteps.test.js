@@ -133,6 +133,18 @@ test('the revealed name and its backups come from the session reveal', async () 
   expect(urls).toContain('/api/hart/seal');
 });
 
+test('the seal names the session the steps went to, so the server can remove it', async () => {
+  const { steps } = stubServer();
+  await answerBothQuestions();
+  await wait(14000);                                  // through to the seal
+
+  const sealKeys = global.fetch.mock.calls
+    .filter(([u]) => u === '/api/hart/seal')
+    .map(([, o]) => JSON.parse(o.body).session_key);
+  expect(sealKeys.length).toBeGreaterThan(0);
+  expect(sealKeys[0]).toBe(steps[0].user_id);
+});
+
 test('a failed reveal still shows a name', async () => {
   stubServer({ revealOk: false });
   await answerBothQuestions();

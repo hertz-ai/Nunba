@@ -50,7 +50,8 @@ export async function fetchWithin(url, init = {}, {
  * phase (where select_language does nothing), and a first-run guest with no
  * user id yet still gets one.  It is not an identity or a secret (sealing
  * goes through /api/hart/seal with the real user); it only has to differ
- * between two ceremonies.
+ * between two ceremonies.  The seal sends it as `session_key`, and a
+ * successful seal removes that session on the server.
  */
 export function createCeremonySession({
   baseUrl,

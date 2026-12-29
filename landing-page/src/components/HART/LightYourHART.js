@@ -1145,6 +1145,8 @@ export default function LightYourHART({ userId, onComplete }) {
               locale,
               passion_key: passionKey || '',
               escape_key: escapeKey || '',
+              // The server removes this ceremony's session by it on a seal.
+              session_key: sessionRef.current.key,
             }),
           });
           if (sealResp.ok) {
