@@ -390,6 +390,30 @@ export function postDesktopSignInRecord(body) {
 }
 
 /**
+ * writeCloudLogin — the localStorage keys that make this window a cloud
+ * sign-in: the token, the encrypted user_id and email, and no guest or
+ * pending_cloud_* key (they are mutually exclusive states).
+ *
+ * The one writer of that keyset, for a new sign-in (setAuthFromOtp) and for
+ * a window that takes the desktop's login (useStorageSync's hydrate), so
+ * both end up the same.  Only writes: it never posts to the desktop and
+ * fires no event; each caller does what its own case needs.
+ */
+export function writeCloudLogin({access_token, user_id, email}) {
+  localStorage.setItem('access_token', String(access_token));
+  // Encrypted (CryptoJS.AES) — Agent.js:194 expects these to be encrypted.
+  const enc_user = encrypt(String(user_id));
+  if (enc_user) localStorage.setItem('user_id', enc_user);
+  if (email) {
+    const enc_email = encrypt(String(email));
+    if (enc_email) localStorage.setItem('email_address', enc_email);
+  }
+  ['guest_mode', 'guest_user_id', 'guest_name', 'guest_name_verified',
+   'pending_cloud_user_id', 'pending_cloud_email'].forEach((k) =>
+    localStorage.removeItem(k));
+}
+
+/**
  * setAuthFromOtp — completes a successful Kong OTP verify.
  * Replaces the localStorage block in OtpAuthModal.js:316-336.
  *
@@ -429,27 +453,15 @@ export async function setAuthFromOtp(payload) {
   // (review rv_login1213 M2).
   if (!(await postDesktopSignInRecord(record))) await postDesktopSignInRecord(record);
 
-  localStorage.setItem('access_token', String(access_token));
+  writeCloudLogin({access_token, user_id, email: email_address});
   if (expires_in != null) {
     localStorage.setItem('expire_token', String(expires_in));
-  }
-  // Encrypted (CryptoJS.AES) — Agent.js:194 expects these to be encrypted.
-  const enc_user = encrypt(String(user_id));
-  if (enc_user) localStorage.setItem('user_id', enc_user);
-  if (email_address) {
-    const enc_email = encrypt(String(email_address));
-    if (enc_email) localStorage.setItem('email_address', enc_email);
   }
   if (refresh_token) {
     const enc_refresh = encrypt(String(refresh_token));
     if (enc_refresh) localStorage.setItem('refresh_token', enc_refresh);
   }
   setSessionPhone(phone_number);
-  // Cloud signin clears any prior guest identity and partial-state
-  // sentinels — they are mutually exclusive states.
-  ['guest_mode', 'guest_user_id', 'guest_name', 'guest_name_verified',
-   'pending_cloud_user_id', 'pending_cloud_email'].forEach((k) =>
-    localStorage.removeItem(k));
 
   try {
     window.dispatchEvent(new CustomEvent('nunba:auth_changed', {

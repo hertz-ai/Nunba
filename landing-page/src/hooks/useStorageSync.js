@@ -1,4 +1,4 @@
-import {readAuthSession} from './useAuthSession';
+import {readAuthSession, writeCloudLogin} from './useAuthSession';
 import {encrypt} from '../utils/encryption';
 
 import axios from 'axios';
@@ -123,23 +123,6 @@ export async function restoreDesktopLogin(refused) {
     }));
   } catch (_e) { /* same-origin, never throws */ }
   return true;
-}
-
-// The keyset of a cloud sign-in, as setAuthFromOtp writes it, so
-// readAuthSession resolves status='cloud' and the sidebar shows the email.
-// A cloud sign-in clears any guest identity and pending sentinels (same
-// mutual-exclusion contract as setAuthFromOtp).
-function writeCloudLogin(values) {
-  localStorage.setItem('access_token', values.access_token);
-  const enc_user = encrypt(String(values.user_id));
-  if (enc_user) localStorage.setItem('user_id', enc_user);
-  if (values.email) {
-    const enc_email = encrypt(String(values.email));
-    if (enc_email) localStorage.setItem('email_address', enc_email);
-  }
-  ['guest_mode', 'guest_user_id', 'guest_name',
-   'guest_name_verified', 'pending_cloud_user_id',
-   'pending_cloud_email'].forEach((k) => localStorage.removeItem(k));
 }
 
 /**
@@ -387,7 +370,7 @@ export default function useStorageSync() {
         }
         if (cloudSignin) {
           // CLOUD-AUTH hydration — values from a real OTP cloud
-          // signin.  Mirror setAuthFromOtp's post-OTP keyset so
+          // signin.  The same keyset a new sign-in writes, so
           // readAuthSession matches and the sidebar resolves the
           // email instead of falling to 'Account'.
           writeCloudLogin(values);
