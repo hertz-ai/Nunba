@@ -329,11 +329,22 @@ describe('FeedPage - tabs', () => {
   it('writes the chosen tab into the URL so going back restores it', async () => {
     // The tab lived only in state: opening a post and coming back remounted
     // the feed on "For You".  The URL is what back restores.
-    renderFeedPage();
-    await act(async () => {});
-    await act(async () => {
-      fireEvent.click(screen.getByText('Thought Experiments'));
-    });
+    //
+    // The "Discover a feature" card picks one of its features at random, and
+    // one of them is also called "Thought Experiments".  0.2 picks that one
+    // (second of seven), so the page shows the text twice and the click has
+    // to find the tab itself.
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.2);
+    try {
+      renderFeedPage();
+      await act(async () => {});
+      expect(screen.getAllByText('Thought Experiments')).toHaveLength(2);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('tab', {name: 'Thought Experiments'}));
+      });
+    } finally {
+      random.mockRestore();
+    }
     expect(mockNavigate).toHaveBeenCalledWith({search: '?tab=all'}, {replace: true});
   });
 
